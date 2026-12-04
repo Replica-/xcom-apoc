@@ -639,6 +639,21 @@ class GroundVehicleMover : public VehicleMover
 			return;
 		}
 
+		// A route past a gap (e.g. destroyed road) has been seen to leave a non-finite goal or
+		// velocity, which then raised an error dialog every tick (#1718). Drop the route and
+		// drive home instead.
+		auto isFinite = [](const Vec3<float> &v)
+		{ return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
+		if (!isFinite(vehicle.goalPosition) || !isFinite(vehicle.velocity))
+		{
+			LogWarning("Vehicle {0} has an invalid route, returning home", vehicle.name);
+			vehicle.goalWaypoints.clear();
+			vehicle.goalPosition = vehicle.position;
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			vehicle.setMission(state, VehicleMission::gotoBuilding(state, vehicle));
+			return;
+		}
+
 		auto ticksToMove = ticks;
 		// This is amount of ticks (on average) per 1 tile travelled
 		// a units travels 4 speed per second in tiles, where 4 is ticks_per_sec/tick_scale
@@ -3079,6 +3094,11 @@ float Vehicle::getFiringRange() const
 
 void Vehicle::setPosition(const Vec3<float> &pos)
 {
+	if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+	{
+		LogWarning("Vehicle {0}: ignoring non-finite position", name);
+		return;
+	}
 	this->position = pos;
 	if (!this->tileObject)
 	{
