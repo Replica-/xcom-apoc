@@ -435,7 +435,7 @@ void AgentMission::start(GameState &state, Agent &a)
 							auto distance = glm::length(a.position - (Vec3<float>)b->crewQuarters);
 							if (distance < closestDistance)
 							{
-								distance = closestDistance;
+								closestDistance = distance;
 								closestBuilding = b;
 							}
 						}
@@ -443,6 +443,9 @@ void AgentMission::start(GameState &state, Agent &a)
 					}
 				}
 			}
+			// Don't fall through into Teleport: that would teleport agents whose mission does
+			// not allow it
+			return;
 		}
 		case MissionType::Teleport:
 		{
