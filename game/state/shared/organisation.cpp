@@ -1138,8 +1138,15 @@ void Organisation::RaidMission::execute(GameState &state, StateRef<City> city,
 
 			StateRef<Vehicle> firstVehicleSent;
 
-			int requiredVehicleCount =
-			    (owner->buildings.size() + availableVehicles.size() - 1) / owner->buildings.size();
+			// availableVehicles is keyed by type, so count the vehicles in each list
+			int availableVehicleCount = 0;
+			for (const auto &entry : availableVehicles)
+			{
+				availableVehicleCount += static_cast<int>(entry.second.size());
+			}
+			// Original formula: ceil(vehicles / buildings), capped below
+			const int buildingCount = static_cast<int>(owner->buildings.size());
+			int requiredVehicleCount = (buildingCount + availableVehicleCount - 1) / buildingCount;
 
 			if (requiredVehicleCount > state.organisation_raid_rules.max_attack_vehicles)
 			{
