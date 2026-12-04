@@ -546,24 +546,35 @@ void Organisation::updateHirableAgents(GameState &state)
 	}
 	for (auto &entry : hirableAgentTypes)
 	{
+		// As in the original game (UFO2P.EXE 0x7a5d0), relations don't change how many recruits
+		// come forward: each day brings rand(0..3) new humans of each role (1.5 on average) and
+		// rand(0..1) hybrids and androids (0.5). Hybrids and androids, the agents not available at
+		// the game start, only come while the Mutant Alliance or S.E.L.F. is at least neutral
+		// (relation 0 or more) to X-COM. The daily average is shared out between all the
+		// organisations that offer the type, one roll per possible recruit.
 		int newAgentsCount{0};
-		auto orgRelationToPlayer = this->isRelatedTo(state.getPlayer());
-		if (orgRelationToPlayer != Relation::Hostile)
+		bool special = !entry.first->availableAtTheGameStart;
+		if (!special || this->getRelationTo(state.getPlayer()) >= 0.0f)
 		{
-			const float relationToXcom = this->getRelationTo(state.getPlayer());
-			float chanceForNewAgent{0.0f};
-			if (relationToXcom < 0.0f)
+			int rolls = 0;
+			for (auto &o : state.organisations)
 			{
-				chanceForNewAgent = (50.0f + relationToXcom) * 0.5f;
+				// Organisations without buildings have nowhere to offer recruits
+				if (o.second->buildings.empty() && o.first != state.getCivilian().id)
+				{
+					continue;
+				}
+				auto it = o.second->hirableAgentTypes.find(entry.first);
+				if (it != o.second->hirableAgentTypes.end())
+				{
+					rolls += it->second.second;
+				}
 			}
-			else
-			{
-				chanceForNewAgent = 25.0f + relationToXcom;
-			}
+			// Chance per roll, out of 1000
+			int chance = rolls > 0 ? (special ? 500 : 1500) / rolls : 0;
 			for (int i = 0; i < entry.second.second; i++)
 			{
-				const auto versusRoll = static_cast<float>(randBoundsInclusive(state.rng, 0, 100));
-				if (versusRoll <= chanceForNewAgent)
+				if (randBoundsExclusive(state.rng, 0, 1000) < chance)
 				{
 					newAgentsCount++;
 				}

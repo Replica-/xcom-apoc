@@ -173,4 +173,16 @@ Addresses below are in UFO2P.EXE.
 ### Starting staff (0x79b40 onwards)
 
 - The starting line-up is created in pairs, all as type 0 (human soldier), followed by the scientists (types 1–3).
-- Androids (type 0x0E) and hybrids (type 0x0F) only come from the recruit routine near 0x7a700.
+- OpenApoc already does this: only those types are marked available at the game start.
+
+### Daily recruits (0x7a5d0, called from the daily routine at 0x4aaf0)
+
+- **Leaving:** for each role (soldier, biochemist, physicist, engineer), up to `rand(0..applicants/3 + 1)` applicants leave the pool.
+- **Arriving:** for each role, `min(rand(0..3), limit − (staff + applicants))` new humans arrive.
+  - The limits are at 0x784a0: 100 soldiers and 50 of each scientist.
+- **Hybrids and androids:** each day brings `rand(0..1)` hybrid soldiers if the Mutant Alliance's relation to X-COM is 0 or more. Androids work the same way with S.E.L.F.
+  - Organisation relations are a 28×28 matrix of signed bytes at 0x16ec28.
+- **Relations** never change how many recruits arrive.
+- **OpenApoc now matches the daily averages and the relation rule.** It still offers recruits through each organisation's buildings, with the daily average shared between them. Two things still differ:
+  - Applicants leave with a 33% chance each day, rather than the original's `rand(0..pool/3 + 1)` per role.
+  - The 100/50 staff limits aren't applied.
