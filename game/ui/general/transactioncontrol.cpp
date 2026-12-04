@@ -437,7 +437,23 @@ sp<TransactionControl> TransactionControl::createControl(GameState &state,
 	bool isAmmo = true;
 	bool isBio = false;
 	bool isPerson = false;
-	bool researched = true;
+	// Ammo has no research of its own: as in the original game, it is shown as an unknown
+	// alien artifact until a weapon that fires it has been researched
+	bool usedByAnyWeapon = false;
+	bool usedByResearchedWeapon = false;
+	for (const auto &ve : state.vehicle_equipment)
+	{
+		if (ve.second->ammo_type == vehicleAmmoType)
+		{
+			usedByAnyWeapon = true;
+			if (ve.second->research_dependency.satisfied())
+			{
+				usedByResearchedWeapon = true;
+				break;
+			}
+		}
+	}
+	bool researched = !usedByAnyWeapon || usedByResearchedWeapon;
 	// Expecting all bases to be in one city
 	auto canBuy =
 	    vehicleAmmoType->manufacturer->canPurchaseFrom(state, state.current_base->building, false);
