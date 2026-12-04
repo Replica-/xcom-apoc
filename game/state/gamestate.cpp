@@ -1283,10 +1283,10 @@ void GameState::updateEndOfFiveMinutes()
 		}
 	}
 
-	// Training points are earned every half hour
+	// Training and medical points are earned every half hour
 	if (gameTime.getMinutes() % 30 == 0)
 	{
-		Agent::updateTrainingPoints(*this);
+		Agent::updateHalfHourly(*this);
 	}
 
 	// Detection calculation stops when detection happens

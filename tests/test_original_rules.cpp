@@ -18,7 +18,10 @@
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
+#include <cmath>
 #include <iostream>
+#include <map>
+#include <set>
 #include <vector>
 
 using namespace OpenApoc;
@@ -84,8 +87,8 @@ void testTrainingDaily(GameState &state)
 	for (int hour = 0; hour < 24; hour++)
 	{
 		agent->updateHourly(state);
-		Agent::updateTrainingPoints(state);
-		Agent::updateTrainingPoints(state);
+		Agent::updateHalfHourly(state);
+		Agent::updateHalfHourly(state);
 	}
 	check(sameStats(before, agent->current_stats),
 	      "a day of hourly updates doesn't change any stat");
@@ -97,7 +100,7 @@ void testTrainingDaily(GameState &state)
 		auto prev = agent->current_stats;
 		for (int halfHour = 0; halfHour < 48; halfHour++)
 		{
-			Agent::updateTrainingPoints(state);
+			Agent::updateHalfHourly(state);
 		}
 		agent->updateDaily(state);
 		if (agent->trainingPhysicalPoints != 0)
@@ -130,19 +133,66 @@ void testInjuredDontTrain(GameState &state)
 		return;
 	}
 	agent->assignTraining(TrainingAssignment::Physical);
-	agent->modified_stats.health = std::max(1, agent->current_stats.health - 5);
 	agent->trainingPhysicalPoints = 0;
 	auto before = agent->current_stats;
 	for (int day = 0; day < 30; day++)
 	{
+		// Still wounded today (they heal at midnight)
+		agent->modified_stats.health = std::max(1, agent->current_stats.health - 5);
 		for (int halfHour = 0; halfHour < 48; halfHour++)
 		{
-			Agent::updateTrainingPoints(state);
+			Agent::updateHalfHourly(state);
 		}
 		agent->updateDaily(state);
 	}
 	check(agent->trainingPhysicalPoints == 0, "an injured agent earns no training points");
 	check(sameStats(before, agent->current_stats), "30 days of training change nothing");
+	agent->modified_stats.health = agent->current_stats.health;
+}
+
+void testHealing(GameState &state)
+{
+	std::cout << "Case: healing at midnight\n";
+	auto agent = findTrainableSoldierAtHome(state);
+	if (!agent)
+	{
+		check(false, "found a soldier at their home base");
+		return;
+	}
+	auto base = agent->getBaseIfAtHome();
+	if (base->getCapacityTotal(FacilityType::Capacity::Medical) == 0)
+	{
+		std::cout << "  SKIP: starting base has no medical bay\n";
+		return;
+	}
+	for (auto &a : state.agents)
+	{
+		a.second->modified_stats.health = a.second->current_stats.health;
+		a.second->healingPoints = 0;
+	}
+	agent->trainingAssignment = TrainingAssignment::None;
+	agent->recentlyFought = false;
+	int wounded = std::max(1, agent->current_stats.health - 30);
+	agent->modified_stats.health = wounded;
+
+	for (int halfHour = 0; halfHour < 47; halfHour++)
+	{
+		Agent::updateHalfHourly(state);
+	}
+	check(agent->modified_stats.health == wounded, "nothing heals during the day");
+	Agent::updateHalfHourly(state);
+	check(agent->healingPoints == 960, "a day in a medical bay under capacity earns 960 points");
+	agent->updateDaily(state);
+	check(agent->modified_stats.health == std::min(agent->current_stats.health, wounded + 20),
+	      "midnight heals 960 / 48 = 20 HP");
+	check(agent->healingPoints == 0, "midnight spends the medical points");
+
+	// An agent who fought today doesn't heal until the next day
+	agent->modified_stats.health = wounded;
+	agent->recentlyFought = true;
+	Agent::updateHalfHourly(state);
+	check(agent->healingPoints == 0, "an agent who fought today earns no medical points");
+	agent->recentlyFought = false;
 	agent->modified_stats.health = agent->current_stats.health;
 }
 
@@ -189,7 +239,7 @@ void testOverCapacity(GameState &state)
 		}
 		agent->trainingAssignment = TrainingAssignment::Physical;
 		agent->trainingPhysicalPoints = 0;
-		Agent::updateTrainingPoints(state);
+		Agent::updateHalfHourly(state);
 		return agent->trainingPhysicalPoints;
 	};
 
@@ -205,7 +255,7 @@ void testOverCapacity(GameState &state)
 		a->modified_stats.health = a->current_stats.health - 1;
 	}
 	agent->trainingPhysicalPoints = 0;
-	Agent::updateTrainingPoints(state);
+	Agent::updateHalfHourly(state);
 	check(agent->trainingPhysicalPoints == 20, "wounded trainees don't count towards capacity");
 
 	// 160 points buy one roll at midnight: 8 half hours at capacity, 5 days at six times capacity
@@ -283,6 +333,81 @@ void testVehicleNumbering(GameState &state)
 	      "organisations bought in between");
 }
 
+void testRecruits(GameState &state)
+{
+	std::cout << "Case: daily recruits\n";
+	auto player = state.getPlayer();
+	StateRef<Organisation> mutants = {&state, "ORG_MUTANT_ALLIANCE"};
+	StateRef<Organisation> self = {&state, "ORG_S_E_L_F_"};
+
+	// The starting staff are all human
+	bool allHuman = true;
+	for (auto &a : state.agents)
+	{
+		if (a.second->owner == player && a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->type->id != "AGENTTYPE_X-COM_AGENT_HUMAN")
+		{
+			allHuman = false;
+		}
+	}
+	check(allHuman, "the starting soldiers are all human");
+
+	// Average new recruits of each type a day, over `days` days
+	auto averages = [&](int days)
+	{
+		std::map<UString, int> created;
+		for (int day = 0; day < days; day++)
+		{
+			std::set<UString> before;
+			for (auto &a : state.agents)
+			{
+				before.insert(a.first);
+			}
+			for (auto &o : state.organisations)
+			{
+				o.second->updateHirableAgents(state);
+			}
+			for (auto &a : state.agents)
+			{
+				if (!before.count(a.first))
+				{
+					created[a.second->type->id]++;
+				}
+			}
+		}
+		std::map<UString, float> result;
+		for (auto &c : created)
+		{
+			result[c.first] = (float)c.second / days;
+		}
+		return result;
+	};
+	auto near = [](float value, float expected) { return std::abs(value - expected) < 0.2f; };
+
+	mutants->current_relations[player] = 0;
+	self->current_relations[player] = 30;
+	auto a = averages(400);
+	std::cout << "  per day: human " << a["AGENTTYPE_X-COM_AGENT_HUMAN"] << ", hybrid "
+	          << a["AGENTTYPE_X-COM_AGENT_HYBRID"] << ", android "
+	          << a["AGENTTYPE_X-COM_AGENT_ANDROID"] << ", biochemist "
+	          << a["AGENTTYPE_X-COM_BIOCHEMIST"] << ", engineer " << a["AGENTTYPE_X-COM_MECHANIC"]
+	          << ", physicist " << a["AGENTTYPE_X-COM_QUANTUM_PHYSICIST"] << "\n";
+	check(near(a["AGENTTYPE_X-COM_AGENT_HUMAN"], 1.5f), "1.5 human soldiers a day");
+	check(near(a["AGENTTYPE_X-COM_BIOCHEMIST"], 1.5f) &&
+	          near(a["AGENTTYPE_X-COM_MECHANIC"], 1.5f) &&
+	          near(a["AGENTTYPE_X-COM_QUANTUM_PHYSICIST"], 1.5f),
+	      "1.5 scientists of each kind a day");
+	check(near(a["AGENTTYPE_X-COM_AGENT_HYBRID"], 0.5f) &&
+	          near(a["AGENTTYPE_X-COM_AGENT_ANDROID"], 0.5f),
+	      "half a hybrid and half an android a day, whatever the (non-negative) relation");
+
+	mutants->current_relations[player] = -1;
+	a = averages(100);
+	check(a["AGENTTYPE_X-COM_AGENT_HYBRID"] == 0.0f,
+	      "no hybrids while the Mutant Alliance's relation is below 0");
+	mutants->current_relations[player] = 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -316,9 +441,11 @@ int main(int argc, char **argv)
 
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
+	testHealing(*state);
 	testOverCapacity(*state);
 	testCaps(*state);
 	testVehicleNumbering(*state);
+	testRecruits(*state);
 
 	std::cout << (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

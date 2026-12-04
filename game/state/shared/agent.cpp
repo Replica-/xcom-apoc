@@ -30,6 +30,8 @@ namespace OpenApoc
 static const int TRAINING_POINTS_PER_BATCH = 10;
 static const int TRAINING_BATCHES_PER_HALF_HOUR = 2;
 static const int TRAINING_POINTS_PER_ROLL = 160;
+// Healing uses the same points, earned in medical bays: 960 a day at capacity heal 20 HP
+static const int HEALING_POINTS_PER_HP = 48;
 // Used by trainPhysical() and trainPsi(), which give one roll per day of ticks
 static const unsigned TICKS_PER_PHYSICAL_TRAINING = TICKS_PER_DAY;
 static const unsigned TICKS_PER_PSI_TRAINING = TICKS_PER_DAY;
@@ -1095,6 +1097,15 @@ void Agent::updateDaily(GameState &state)
 {
 	recentlyFought = false;
 
+	// Heal at midnight by the day's medical points / 48, as in the original game; leftover points
+	// are lost
+	if (healingPoints > 0)
+	{
+		modified_stats.health = std::min(
+		    current_stats.health, modified_stats.health + healingPoints / HEALING_POINTS_PER_HP);
+		healingPoints = 0;
+	}
+
 	// Spend training points at midnight, as in the original game. Combat and psi points are kept
 	// apart and both are checked whatever the agent trains now, so switching loses nothing.
 	// The stat growth cheat gives extra rolls.
@@ -1112,7 +1123,7 @@ void Agent::updateDaily(GameState &state)
 	}
 }
 
-void Agent::updateTrainingPoints(GameState &state)
+void Agent::updateHalfHourly(GameState &state)
 {
 	// Agents who train now: at their home base, assigned to training and not wounded
 	auto trainsNow = [&state](const Agent &a) -> StateRef<Base>
@@ -1156,6 +1167,38 @@ void Agent::updateTrainingPoints(GameState &state)
 		                  : agent.trainingPsiPoints;
 		total += points * TRAINING_BATCHES_PER_HALF_HOUR;
 	}
+
+	// Wounded agents at home earn medical points the same way. Agents who fought today count
+	// towards the medical bay's load but don't heal until the next day.
+	auto patientAt = [&state](const Agent &a) -> StateRef<Base>
+	{
+		if (a.owner != state.getPlayer() || a.modified_stats.health >= a.current_stats.health)
+		{
+			return nullptr;
+		}
+		return a.getBaseIfAtHome();
+	};
+	std::map<UString, int> patients;
+	for (auto &a : state.agents)
+	{
+		if (auto base = patientAt(*a.second))
+		{
+			patients[base.id]++;
+		}
+	}
+	for (auto &a : state.agents)
+	{
+		auto &agent = *a.second;
+		auto base = patientAt(agent);
+		if (!base || agent.recentlyFought)
+		{
+			continue;
+		}
+		int capacity = base->getCapacityTotal(FacilityType::Capacity::Medical);
+		int points = std::min(TRAINING_POINTS_PER_BATCH,
+		                      TRAINING_POINTS_PER_BATCH * capacity / patients[base.id]);
+		agent.healingPoints += points * TRAINING_BATCHES_PER_HALF_HOUR;
+	}
 }
 
 StateRef<Base> Agent::getBaseIfAtHome() const
@@ -1173,31 +1216,9 @@ StateRef<Base> Agent::getBaseIfAtHome() const
 	return nullptr;
 }
 
-void Agent::updateHourly(GameState &state)
+void Agent::updateHourly(GameState &)
 {
-	auto base = getBaseIfAtHome();
-	if (!base)
-	{
-		// not in a base
-		return;
-	}
-
-	// Heal
-	if (modified_stats.health < current_stats.health && !recentlyFought)
-	{
-		auto usage = base->getUsage(state, FacilityType::Capacity::Medical);
-		if (usage < 999.f)
-		{
-			usage = std::max(100.f, usage);
-			// As per Roger Wong's guide, healing is 0.8 points an hour
-			healingProgress += 80.0f / usage;
-			if (healingProgress > 1.0f)
-			{
-				healingProgress -= 1.0f;
-				modified_stats.health++;
-			}
-		}
-	}
+	// Healing is earned every half hour and paid at midnight (updateHalfHourly, updateDaily)
 }
 
 void Agent::updateMovement(GameState &state, unsigned ticks)

@@ -106,7 +106,9 @@ class Agent : public StateObject<Agent>,
 	bool recentlyHired = false;
 	bool recentlyTransferred = false;
 	bool recentlyFought = false;
-	float healingProgress = 0.0f;
+	float healingProgress = 0.0f; // No longer used; kept so older saves load
+	// Medical points earned every half hour, healed at midnight (points / 48 HP)
+	int healingPoints = 0;
 
 	void assignTraining(TrainingAssignment assignment);
 
@@ -212,9 +214,9 @@ class Agent : public StateObject<Agent>,
 	// The agent's base, if the agent is in its home building (or a vehicle parked there)
 	StateRef<Base> getBaseIfAtHome() const;
 
-	// Every half hour, agents training at home earn points: two batches of up to 10, less when the
-	// training facilities are over capacity
-	static void updateTrainingPoints(GameState &state);
+	// Every half hour, agents at home earn training points, or medical points if wounded: two
+	// batches of up to 10, less when the facility is over capacity
+	static void updateHalfHourly(GameState &state);
 
 	void trainPhysical(GameState &state, unsigned ticks);
 	void trainPsi(GameState &state, unsigned ticks);

@@ -254,6 +254,7 @@
     <member>recentlyTransferred</member>
     <member>recentlyFought</member>
     <member>healingProgress</member>
+    <member>healingPoints</member>
     <member>owner</member>
     <member>city</member>
     <member>homeBuilding</member>
