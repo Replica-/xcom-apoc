@@ -71,21 +71,70 @@ static const std::list<std::pair<UString, UString>> battlescapeList = {
     {"OpenApoc.Mod", "StunHostileAction"},
 };
 
-// TODO: Implement vanilla mode
-static const std::list<std::pair<UString, UString>> vanillaList = {
-    {"OpenApoc.NewFeature", "PayloadExplosion"},
-    {"OpenApoc.NewFeature", "DisplayUnitPaths"},
-    {"OpenApoc.NewFeature", "AdditionalUnitIcons"},
-    {"OpenApoc.NewFeature", "AllowForceFiringParallel"},
-    {"OpenApoc.NewFeature", "FerryChecksRelationshipWhenBuying"},
-    {"OpenApoc.NewFeature", "AllowSoldierTaxiUse"},
-    {"OpenApoc.NewFeature", "AllowAttackingOwnedVehicles"},
-    {"OpenApoc.NewFeature", "StoreDroppedEquipment"},
-    {"OpenApoc.NewFeature", "EnforceCargoLimits"},
-    {"OpenApoc.NewFeature", "SeedRng"},
-    {"OpenApoc.NewFeature", "AutoReload"},
-    {"OpenApoc.Mod", "RaidHostileAction"},
+// Vanilla mode: the value each option must have to behave like the original game.
+// Every option listed here defaults to the opposite value in OpenApoc, so turning vanilla mode
+// off restores the OpenApoc defaults by inverting these values.
+// Options whose original behaviour is unknown, or that only affect presentation or tuning
+// (GravliftSounds, AlternateVehicleShieldSound, ScrambleOnUnintentionalHit, SkipTurboMovement,
+// formatAsCurrency, IsoOnlyFollow, SeedRng, DebugCommandsVisible and the OpenApoc.Mod values),
+// are left as they are.
+static const std::list<std::pair<UString, bool>> vanillaList = {
+    // Battlescape
+    {"OpenApoc.NewFeature.InstantExplosionDamage", false},
+    {"OpenApoc.NewFeature.NoInstantThrows", false},
+    {"OpenApoc.NewFeature.GravliftLineOfFire", false},
+    {"OpenApoc.NewFeature.PayloadExplosion", false},
+    {"OpenApoc.NewFeature.DisplayUnitPaths", false},
+    {"OpenApoc.NewFeature.AllowForceFiringParallel", false},
+    {"OpenApoc.NewFeature.RunAndKneel", false},
+    {"OpenApoc.NewFeature.AutoReload", false},
+    {"OpenApoc.NewFeature.LoadSameAmmo", false},
+    {"OpenApoc.NewFeature.BattlescapeVertScroll", false},
+    // Cityscape
+    {"OpenApoc.NewFeature.FerryChecksRelationshipWhenBuying", false},
+    {"OpenApoc.NewFeature.AllowManualCityTeleporters", false},
+    {"OpenApoc.NewFeature.AllowManualCargoFerry", false},
+    {"OpenApoc.NewFeature.AllowSoldierTaxiUse", false},
+    {"OpenApoc.NewFeature.AllowAttackingOwnedVehicles", false},
+    {"OpenApoc.NewFeature.CallExistingFerry", false},
+    {"OpenApoc.NewFeature.StoreDroppedEquipment", false},
+    {"OpenApoc.NewFeature.EnforceCargoLimits", true},
+    {"OpenApoc.NewFeature.AllowNearbyVehicleLootPickup", false},
+    {"OpenApoc.NewFeature.AllowBuildingLootDeposit", false},
+    {"OpenApoc.NewFeature.ArmoredRoads", false},
+    {"OpenApoc.NewFeature.CrashingGroundVehicles", false},
+    {"OpenApoc.NewFeature.OpenApocCityControls", false},
+    {"OpenApoc.NewFeature.MarketOnRight", false},
+    {"OpenApoc.NewFeature.CrashingDimensionGate", false},
+    {"OpenApoc.NewFeature.CrashingOutOfFuel", false},
+    {"OpenApoc.NewFeature.ATVUFOMission", false},
+    {"OpenApoc.NewFeature.ShowCurrentDimensionVehicles", false},
+    {"OpenApoc.NewFeature.ShowNonXCOMVehiclesPrefix", false},
+    // General
+    {"OpenApoc.NewFeature.AdditionalUnitIcons", false},
+    {"OpenApoc.NewFeature.AdvancedInventoryControls", false},
+    {"OpenApoc.NewFeature.EnableAgentTemplates", false},
 };
+
+static bool isVanillaMode()
+{
+	for (const auto &option : vanillaList)
+	{
+		if (config().getBool(option.first) != option.second)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static void setVanillaMode(bool vanilla)
+{
+	for (const auto &option : vanillaList)
+	{
+		config().set(option.first, vanilla ? option.second : !option.second);
+	}
+}
 
 // By default, cityscape and battlescape options list treat all options as boolean values
 // But we have some exceptions with different value types that needs to be properly checked
@@ -560,7 +609,12 @@ void MoreOptions::begin()
 {
 	menuform->findControlTyped<Label>("TEXT_FUNDS")->setText(state->getPlayerBalance());
 	loadLists();
+	loadGeneralToggles();
+}
 
+void MoreOptions::loadGeneralToggles()
+{
+	menuform->findControlTyped<CheckBox>("VANILLA_TOGGLE")->setChecked(isVanillaMode());
 	// Left side
 	menuform->findControlTyped<CheckBox>("DEBUGVIS_TOGGLE")
 	    ->setChecked(config().getBool("OpenApoc.NewFeature.DebugCommandsVisible"));
@@ -585,6 +639,30 @@ void MoreOptions::resume() {}
 
 void MoreOptions::finish()
 {
+	saveGeneralToggles();
+	fw().setMouseGrab();
+	saveLists();
+}
+
+void MoreOptions::applyVanillaToggle(bool vanilla)
+{
+	// Keep any edits made on this screen first
+	saveGeneralToggles();
+	saveLists();
+	// setChecked() also raises this event, so ignore it when nothing would change
+	if (vanilla == isVanillaMode())
+	{
+		return;
+	}
+	setVanillaMode(vanilla);
+	menuform->findControlTyped<ListBox>("CITY_NOTIFICATIONS_LIST")->clear();
+	menuform->findControlTyped<ListBox>("BATTLE_NOTIFICATIONS_LIST")->clear();
+	loadLists();
+	loadGeneralToggles();
+}
+
+void MoreOptions::saveGeneralToggles()
+{
 	config().set("OpenApoc.NewFeature.DebugCommandsVisible",
 	             menuform->findControlTyped<CheckBox>("DEBUGVIS_TOGGLE")->isChecked());
 	config().set("OpenApoc.NewFeature.NoScrollSounds",
@@ -599,8 +677,6 @@ void MoreOptions::finish()
 	             menuform->findControlTyped<CheckBox>("SEEDRNG_TOGGLE")->isChecked());
 	config().set("Framework.MouseCapture",
 	             menuform->findControlTyped<CheckBox>("MOUSEGRAB_TOGGLE")->isChecked());
-	fw().setMouseGrab();
-	saveLists();
 }
 
 void MoreOptions::eventOccurred(Event *e)
@@ -623,6 +699,12 @@ void MoreOptions::eventOccurred(Event *e)
 			fw().stageQueueCommand({StageCmd::Command::POP});
 			return;
 		}
+	}
+	if (e->type() == EVENT_FORM_INTERACTION &&
+	    e->forms().EventFlag == FormEventType::CheckBoxChange &&
+	    e->forms().RaisedBy->Name == "VANILLA_TOGGLE")
+	{
+		applyVanillaToggle(std::dynamic_pointer_cast<CheckBox>(e->forms().RaisedBy)->isChecked());
 	}
 }
 

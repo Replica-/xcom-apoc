@@ -53,6 +53,9 @@ class MoreOptions : public Stage
 
 	void saveLists();
 	void loadLists();
+	void saveGeneralToggles();
+	void loadGeneralToggles();
+	void applyVanillaToggle(bool vanilla);
 
 	// Stage control
 	void begin() override;

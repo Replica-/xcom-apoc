@@ -1004,7 +1004,7 @@ void Framework::displaySetIcon(sp<RGBImage> image)
 	SDL_VERSION(&info.version);
 	SDL_GetWindowWMInfo(p->window, &info);
 	HINSTANCE handle = GetModuleHandle(NULL);
-	HICON icon = LoadIcon(handle, L"ALLEGRO_ICON");
+	HICON icon = LoadIconW(handle, L"ALLEGRO_ICON");
 	HWND hwnd = info.info.win.window;
 	SetClassLongPtr(hwnd, GCLP_HICON, (LONG_PTR)icon);
 #else
