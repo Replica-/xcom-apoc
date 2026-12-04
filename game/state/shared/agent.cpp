@@ -20,8 +20,21 @@
 namespace OpenApoc
 {
 
-static const unsigned TICKS_PER_PHYSICAL_TRAINING = 4 * TICKS_PER_HOUR;
-static const unsigned TICKS_PER_PSI_TRAINING = 4 * TICKS_PER_HOUR;
+// Training rules follow https://www.ufopaedia.org/index.php/Training_(Apocalypse):
+// one improvement roll per stat every midnight, chance (max - current)%.
+// Not yet confirmed against the original executable.
+static const unsigned TICKS_PER_PHYSICAL_TRAINING = TICKS_PER_DAY;
+static const unsigned TICKS_PER_PSI_TRAINING = TICKS_PER_DAY;
+// Training caps: accuracy can only be trained to 96, the other combat stats to 100
+static const int TRAINING_MAX_ACCURACY = 96;
+static const int TRAINING_MAX_STAT = 100;
+// Stamina is stored at 20x its displayed value; a training success adds 0.5 displayed
+static const int TRAINING_STAMINA_SCALE = 20;
+static const int TRAINING_STAMINA_GAIN = TRAINING_STAMINA_SCALE / 2;
+// Psionic stats can be trained to 3x their starting value, capped at these
+static const int TRAINING_MAX_PSI_ENERGY = 100;
+static const int TRAINING_MAX_PSI_ATTACK = 100;
+static const int TRAINING_MAX_PSI_DEFENCE = 99;
 
 template <> sp<Agent> StateObject<Agent>::get(const GameState &state, const UString &id)
 {
@@ -1070,22 +1083,63 @@ void Agent::updateEachSecond(GameState &state)
 	}
 }
 
-void Agent::updateDaily(GameState &state [[maybe_unused]]) { recentlyFought = false; }
-
-void Agent::updateHourly(GameState &state)
+void Agent::updateDaily(GameState &state)
 {
-	StateRef<Base> base;
+	recentlyFought = false;
+
+	// Train once a day, at midnight, as in the original game
+	if (trainingAssignment == TrainingAssignment::None)
+	{
+		return;
+	}
+	auto base = getBaseIfAtHome();
+	if (!base)
+	{
+		return;
+	}
+	// Only uninjured agents train
+	if (modified_stats.health < current_stats.health)
+	{
+		return;
+	}
+	auto usage = base->getUsage(state, trainingAssignment == TrainingAssignment::Physical
+	                                       ? FacilityType::Capacity::Training
+	                                       : FacilityType::Capacity::Psi);
+	if (usage < 999.f)
+	{
+		// Over capacity, training slows down in proportion
+		// FIXME: Confirm the original's over-capacity penalty
+		usage = std::max(100.f, usage);
+		auto mult = config().getFloat("OpenApoc.Cheat.StatGrowthMultiplier");
+		if (trainingAssignment == TrainingAssignment::Physical)
+		{
+			trainPhysical(state, TICKS_PER_DAY * 100 / usage * mult);
+		}
+		else
+		{
+			trainPsi(state, TICKS_PER_DAY * 100 / usage * mult);
+		}
+	}
+}
+
+StateRef<Base> Agent::getBaseIfAtHome() const
+{
 	if (currentBuilding == homeBuilding)
 	{
 		// agent is in home building
-		base = currentBuilding->base;
+		return currentBuilding->base;
 	}
-	else if (currentVehicle && currentVehicle->currentBuilding == homeBuilding)
+	if (currentVehicle && currentVehicle->currentBuilding == homeBuilding)
 	{
 		// agent is in a vehicle stationed in home building
-		base = currentVehicle->currentBuilding->base;
+		return currentVehicle->currentBuilding->base;
 	}
+	return nullptr;
+}
 
+void Agent::updateHourly(GameState &state)
+{
+	auto base = getBaseIfAtHome();
 	if (!base)
 	{
 		// not in a base
@@ -1105,27 +1159,6 @@ void Agent::updateHourly(GameState &state)
 			{
 				healingProgress -= 1.0f;
 				modified_stats.health++;
-			}
-		}
-	}
-	// Train
-	if (trainingAssignment != TrainingAssignment::None)
-	{
-		auto usage = base->getUsage(state, trainingAssignment == TrainingAssignment::Physical
-		                                       ? FacilityType::Capacity::Training
-		                                       : FacilityType::Capacity::Psi);
-		if (usage < 999.f)
-		{
-			usage = std::max(100.f, usage);
-			// As per Roger Wong's guide
-			auto mult = config().getFloat("OpenApoc.Cheat.StatGrowthMultiplier");
-			if (trainingAssignment == TrainingAssignment::Physical)
-			{
-				trainPhysical(state, TICKS_PER_HOUR * 100 / usage * mult);
-			}
-			else
-			{
-				trainPsi(state, TICKS_PER_HOUR * 100 / usage * mult);
 			}
 		}
 	}
@@ -1192,29 +1225,31 @@ void Agent::trainPhysical(GameState &state, unsigned ticks)
 	{
 		trainingPhysicalTicksAccumulated -= TICKS_PER_PHYSICAL_TRAINING;
 
-		if (randBoundsExclusive(state.rng, 0, 100) >= current_stats.health)
+		// Each stat improves with chance (max - current)%
+		if (randBoundsExclusive(state.rng, 0, 100) < TRAINING_MAX_STAT - current_stats.health)
 		{
 			current_stats.health++;
 			modified_stats.health++;
 		}
-		if (randBoundsExclusive(state.rng, 0, 100) >= current_stats.accuracy)
+		if (randBoundsExclusive(state.rng, 0, 100) < TRAINING_MAX_ACCURACY - current_stats.accuracy)
 		{
 			current_stats.accuracy++;
 		}
-		if (randBoundsExclusive(state.rng, 0, 100) >= current_stats.reactions)
+		if (randBoundsExclusive(state.rng, 0, 100) < TRAINING_MAX_STAT - current_stats.reactions)
 		{
 			current_stats.reactions++;
 		}
-		if (randBoundsExclusive(state.rng, 0, 100) >= current_stats.speed)
+		if (randBoundsExclusive(state.rng, 0, 100) < TRAINING_MAX_STAT - current_stats.speed)
 		{
 			current_stats.speed++;
 			current_stats.restoreTU();
 		}
-		if (randBoundsExclusive(state.rng, 0, 2000) >= current_stats.stamina)
+		if (randBoundsExclusive(state.rng, 0, TRAINING_MAX_STAT * TRAINING_STAMINA_SCALE) <
+		    TRAINING_MAX_STAT * TRAINING_STAMINA_SCALE - current_stats.stamina)
 		{
-			current_stats.stamina += 20;
+			current_stats.stamina += TRAINING_STAMINA_GAIN;
 		}
-		if (randBoundsExclusive(state.rng, 0, 100) >= current_stats.strength)
+		if (randBoundsExclusive(state.rng, 0, 100) < TRAINING_MAX_STAT - current_stats.strength)
 		{
 			current_stats.strength++;
 		}
@@ -1247,17 +1282,21 @@ void Agent::trainPsi(GameState &state, unsigned ticks)
 		if (randBoundsExclusive(state.rng, 0, 100) <
 		    3 * initial_stats.psi_attack - current_stats.psi_attack)
 		{
-			current_stats.psi_attack += current_stats.psi_energy / 20;
+			current_stats.psi_attack = std::min(
+			    TRAINING_MAX_PSI_ATTACK, current_stats.psi_attack + current_stats.psi_energy / 20);
 		}
 		if (randBoundsExclusive(state.rng, 0, 100) <
 		    3 * initial_stats.psi_defence - current_stats.psi_defence)
 		{
-			current_stats.psi_defence += current_stats.psi_energy / 20;
+			current_stats.psi_defence =
+			    std::min(TRAINING_MAX_PSI_DEFENCE,
+			             current_stats.psi_defence + current_stats.psi_energy / 20);
 		}
 		if (randBoundsExclusive(state.rng, 0, 100) <
 		    3 * initial_stats.psi_energy - current_stats.psi_energy)
 		{
-			current_stats.psi_energy++;
+			current_stats.psi_energy =
+			    std::min(TRAINING_MAX_PSI_ENERGY, current_stats.psi_energy + 1);
 		}
 
 		updateModifiedStats();

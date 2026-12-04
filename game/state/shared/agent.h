@@ -205,6 +205,8 @@ class Agent : public StateObject<Agent>,
 	void updateDaily(GameState &state);
 	void updateHourly(GameState &state);
 	void updateMovement(GameState &state, unsigned ticks);
+	// The agent's base, if the agent is in its home building (or a vehicle parked there)
+	StateRef<Base> getBaseIfAtHome() const;
 
 	void trainPhysical(GameState &state, unsigned ticks);
 	void trainPsi(GameState &state, unsigned ticks);
