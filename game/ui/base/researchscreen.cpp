@@ -186,6 +186,12 @@ void ResearchScreen::begin()
 			    LogError("Agent \"{0}\" already assigned to a lab?", agent->name);
 			    return;
 		    }
+		    // Only agents living at this lab's base can work in it (#1308)
+		    if (!agent->homeBuilding || agent->homeBuilding->base != state->current_base)
+		    {
+			    LogWarning("Agent \"{0}\" does not live at this base", agent->name);
+			    return;
+		    }
 		    agent->lab_assigned = this->viewFacility->lab;
 		    this->viewFacility->lab->assigned_agents.push_back({state.get(), agent});
 		    this->setCurrentLabInfo();
