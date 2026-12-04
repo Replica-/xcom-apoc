@@ -35,6 +35,7 @@
 #include "game/state/shared/organisation.h"
 #include "game/state/shared/projectile.h"
 #include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_projectile.h"
 #include "game/state/tilemap/tileobject_vehicle.h"
 #include "library/strings_format.h"
 #include <ctime>
@@ -42,6 +43,31 @@
 
 namespace OpenApoc
 {
+
+namespace
+{
+// Removes the projectiles fired by, or homing on, the given vehicle
+void removeProjectilesReferringTo(City &city, const UString &vehicleId)
+{
+	for (auto it = city.projectiles.begin(); it != city.projectiles.end();)
+	{
+		const auto &p = *it;
+		if (p->firerVehicle.id == vehicleId || p->trackedVehicle.id == vehicleId)
+		{
+			if (p->tileObject)
+			{
+				p->tileObject->removeFromMap();
+				p->tileObject = nullptr;
+			}
+			it = city.projectiles.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+}
+} // namespace
 
 GameState::GameState() : player(this) {}
 
@@ -195,6 +221,33 @@ void GameState::initState()
 			}
 			vehicle->strategyImages = city_common_image_list->strategyImages;
 			vehicle->setupMover();
+		}
+		// Saves made before dead vehicles' projectiles were cleaned up can still refer to
+		// vehicles that no longer exist (#1013): drop those projectiles
+		for (auto it = c.second->projectiles.begin(); it != c.second->projectiles.end();)
+		{
+			const auto &p = *it;
+			const bool firerMissing =
+			    !p->firerVehicle.id.empty() &&
+			    this->vehicles.find(p->firerVehicle.id) == this->vehicles.end();
+			const bool targetMissing =
+			    !p->trackedVehicle.id.empty() &&
+			    this->vehicles.find(p->trackedVehicle.id) == this->vehicles.end();
+			if (firerMissing || targetMissing)
+			{
+				LogWarning("Removing projectile referring to missing vehicle {0}",
+				           firerMissing ? p->firerVehicle.id : p->trackedVehicle.id);
+				if (p->tileObject)
+				{
+					p->tileObject->removeFromMap();
+					p->tileObject = nullptr;
+				}
+				it = c.second->projectiles.erase(it);
+			}
+			else
+			{
+				++it;
+			}
 		}
 		for (auto &p : c.second->projectiles)
 		{
@@ -990,6 +1043,13 @@ void OpenApoc::GameState::cleanUpDeathNote()
 		{
 			vehicles.erase(name);
 
+			for (const auto &[cityId, city] : cities)
+			{
+				// Remove projectiles still referring to the vehicle, in every city: a dangling
+				// firer or target can't be resolved later, or when the game is loaded (#1013)
+				removeProjectilesReferringTo(*city, name);
+			}
+
 			// Remove vehicle from selection
 			for (const auto &[cityId, city] : cities)
 			{
@@ -1028,44 +1088,17 @@ void OpenApoc::GameState::cleanUpDeathNote()
 		{
 			agents.erase(name);
 
-			// Remove from selection
+			// Remove from selection in every city, including soldiers and civilians: a soldier
+			// who dies in the alien dimension is still selected in the home city (#1712)
 			for (const auto &[cityId, city] : cities)
 			{
-				for (auto it = city->cityViewSelectedBios.begin();
-				     it != city->cityViewSelectedBios.end();)
+				for (auto *selection :
+				     {&city->cityViewSelectedSoldiers, &city->cityViewSelectedCivilians,
+				      &city->cityViewSelectedBios, &city->cityViewSelectedPhysics,
+				      &city->cityViewSelectedEngineers})
 				{
-					if (it->id == name)
-					{
-						it = city->cityViewSelectedBios.erase(it);
-					}
-					else
-					{
-						++it;
-					}
-				}
-				for (auto it = city->cityViewSelectedPhysics.begin();
-				     it != city->cityViewSelectedPhysics.end();)
-				{
-					if (it->id == name)
-					{
-						it = city->cityViewSelectedPhysics.erase(it);
-					}
-					else
-					{
-						++it;
-					}
-				}
-				for (auto it = city->cityViewSelectedEngineers.begin();
-				     it != city->cityViewSelectedEngineers.end();)
-				{
-					if (it->id == name)
-					{
-						it = city->cityViewSelectedEngineers.erase(it);
-					}
-					else
-					{
-						++it;
-					}
+					selection->remove_if([&name](const StateRef<Agent> &agent)
+					                     { return agent.id == name; });
 				}
 			}
 		}
