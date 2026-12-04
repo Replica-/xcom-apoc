@@ -839,7 +839,27 @@ sp<Vehicle> City::createVehicle(GameState &state, StateRef<VehicleType> type,
 {
 	auto v = mksp<Vehicle>();
 	v->type = type;
-	v->name = format("{0} {1}", type->name, ++type->numCreated);
+	if (owner == state.getPlayer())
+	{
+		// As in the original game, X-COM's vehicles are numbered 1, 2, 3... per type,
+		// separately from the other organisations' vehicles
+		if (type->numCreatedByPlayer == 0)
+		{
+			// Saves from before this counter existed: start after the vehicles X-COM owns
+			for (const auto &existing : state.vehicles)
+			{
+				if (existing.second->owner == owner && existing.second->type == type)
+				{
+					type->numCreatedByPlayer++;
+				}
+			}
+		}
+		v->name = format("{0} {1}", type->name, ++type->numCreatedByPlayer);
+	}
+	else
+	{
+		v->name = format("{0} {1}", type->name, ++type->numCreated);
+	}
 	v->city = {&state, id};
 	v->owner = owner;
 	v->health = type->health;

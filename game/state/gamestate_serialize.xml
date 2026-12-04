@@ -1433,6 +1433,7 @@
   <object>
     <name>VehicleType</name>
     <member>numCreated</member>
+    <member>numCreatedByPlayer</member>
     <member>type</member>
     <member>name</member>
     <member>manufacturer</member>

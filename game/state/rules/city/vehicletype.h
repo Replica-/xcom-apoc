@@ -302,6 +302,8 @@ class VehicleType : public StateObject<VehicleType>
 	// FIXME: Should this go somewhere else in the state? If the rules are meant to be immutable
 	// this may be lost after serialisation?
 	mutable unsigned numCreated = 0;
+	// X-COM's vehicles are numbered separately, as in the original game
+	mutable unsigned numCreatedByPlayer = 0;
 
 	Type type = Type::Flying;
 	bool isGround() const;
