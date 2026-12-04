@@ -97,6 +97,10 @@ class Agent : public StateObject<Agent>,
 	// Training
 	unsigned trainingPhysicalTicksAccumulated = 0;
 	unsigned trainingPsiTicksAccumulated = 0;
+	// Training points earned every half hour, spent on a training roll at midnight (as in the
+	// original game)
+	int trainingPhysicalPoints = 0;
+	int trainingPsiPoints = 0;
 	TrainingAssignment trainingAssignment = TrainingAssignment::None;
 
 	bool recentlyHired = false;
@@ -207,6 +211,10 @@ class Agent : public StateObject<Agent>,
 	void updateMovement(GameState &state, unsigned ticks);
 	// The agent's base, if the agent is in its home building (or a vehicle parked there)
 	StateRef<Base> getBaseIfAtHome() const;
+
+	// Every half hour, agents training at home earn points: two batches of up to 10, less when the
+	// training facilities are over capacity
+	static void updateTrainingPoints(GameState &state);
 
 	void trainPhysical(GameState &state, unsigned ticks);
 	void trainPsi(GameState &state, unsigned ticks);

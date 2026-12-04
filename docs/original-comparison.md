@@ -86,7 +86,7 @@ Counts are approximate. The types are:
   - (B) Hyperworms get unlimited reaction attacks (#1324).
 - **Line of sight:** (D) line of sight doesn't work as in the original (#356). There are also several bugs where targets can't be shot through doorways, under stairs or around grav-lifts.
 - **Mechanics:**
-  - (D) Agents train far too fast because of a ticks-per-second mismatch (#613, #997).
+  - Fixed: agents trained far too fast (#613). Training now follows the original executable (see section 4).
   - (B) HE rounds and their blast sizes are wrong (#1336, #685).
   - (D) Base turret weapons differ (#750, #1561).
   - (D) Megapol autocannon and armour stats differ (#1216, #428).
@@ -137,3 +137,40 @@ Counts are approximate. The types are:
 6. **UI and audio:** end screens, graphs, briefing text, dynamic music.
 
 The way to verify each item is to run the original in DOSBox (`dosbox.exe` in the install) beside OpenApoc and compare the same scenario.
+
+## 4. Rules read from the original executable
+
+The original's 32-bit programs (`UFOEXE/UFO2P.EXE` for the city, `TACEXE/TACP.EXE` for battles) are DOS/4GW LE images. The scripts in `tools/re/` (kept out of git) unpack them so a disassembler can read them at the original addresses:
+
+- `le_flatten.py` unpacks the image and applies its fixups.
+- `find_functions.py` lists likely function starts.
+- `le_to_pe.py` wraps the result as a PE file that Ghidra or objdump can open.
+
+Text is stored in blocks and looked up by block and index; in UFO2P the lookup is at 0x63800, with its block table at 0xf3794.
+
+Addresses below are in UFO2P.EXE.
+
+### Training and healing (0x6bec0, 0x6c020)
+
+- **Earning points:** every 30 game minutes, each agent at their home base earns points, in two batches (two calls).
+  - A wounded agent earns medical points. A healthy one earns points for the training they're assigned.
+  - Each batch is worth `min(10, 10 × capacity / agents using it)`. Every facility type here holds 10.
+  - Only healthy agents at home count as trainees, and only wounded agents at home count as patients.
+- **At midnight:**
+  - With 160 combat points or more, the agent makes one roll for each combat stat, and the points go back to 0. Psi points work the same way. Combat and psi points are kept separately.
+  - Healing adds `medical points / 48` HP, and the medical points go back to 0.
+  - So agents train once a day, unless their facility is more than five times over capacity. Healing is 20 HP a day at capacity.
+- **Combat rolls:** each stat goes up by one if `rand(0..99) >= stat`.
+  - Accuracy is stored as inaccuracy and goes down while above 4, so it caps at 96.
+  - Stamina rolls 0–199 against a half-point scale.
+- **Psi rolls:** a stat goes up if `rand(0..99) < 3 × initial − current`.
+  - Attack and defence gain `energy / 20`; energy gains 1.
+  - Caps: energy 100, attack 100, defence 99.
+- **Androids** don't train.
+- **2×2 facilities** are counted once.
+  - The original bug: their other three grid cells are miscounted against the base ten places further on in the base list. OpenApoc doesn't copy it.
+
+### Starting staff (0x79b40 onwards)
+
+- The starting line-up is created in pairs, all as type 0 (human soldier), followed by the scientists (types 1–3).
+- Androids (type 0x0E) and hybrids (type 0x0F) only come from the recruit routine near 0x7a700.

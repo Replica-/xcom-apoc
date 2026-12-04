@@ -247,6 +247,8 @@
     <member>rank</member>
     <member>trainingPhysicalTicksAccumulated</member>
     <member>trainingPsiTicksAccumulated</member>
+    <member>trainingPhysicalPoints</member>
+    <member>trainingPsiPoints</member>
     <member>trainingAssignment</member>
     <member>recentlyHired</member>
     <member>recentlyTransferred</member>

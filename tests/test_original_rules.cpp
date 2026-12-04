@@ -1,6 +1,8 @@
 // Checks rules that were changed to match the original X-COM: Apocalypse:
 // - agents train once a day, not hourly (#613)
-// - injured agents don't train
+// - training points: 2 x min(10, 10 x capacity / trainees) a half hour, 160 buy a roll at
+//   midnight (UFO2P.EXE 0x6bec0, 0x6c020)
+// - injured agents don't train, and don't count towards a facility's load
 // - trained accuracy stops at 96 and psi stats at their hard caps
 // - X-COM's vehicles are numbered per type, separately from other organisations (#1404)
 
@@ -17,6 +19,7 @@
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
 #include <iostream>
+#include <vector>
 
 using namespace OpenApoc;
 
@@ -74,20 +77,34 @@ void testTrainingDaily(GameState &state)
 	}
 	agent->assignTraining(TrainingAssignment::Physical);
 	agent->modified_stats.health = agent->current_stats.health;
+	agent->trainingPhysicalPoints = 0;
 
-	// Hourly updates never train
+	// Hourly updates and half-hourly points never train
 	auto before = agent->current_stats;
 	for (int hour = 0; hour < 24; hour++)
 	{
 		agent->updateHourly(state);
+		Agent::updateTrainingPoints(state);
+		Agent::updateTrainingPoints(state);
 	}
-	check(sameStats(before, agent->current_stats), "24 hourly updates don't change any stat");
+	check(sameStats(before, agent->current_stats),
+	      "a day of hourly updates doesn't change any stat");
+	check(agent->trainingPhysicalPoints >= 160, "a day of training earns a roll's 160 points");
 
 	// Each midnight is one roll: every stat rises by at most one step
 	for (int day = 0; day < 30; day++)
 	{
 		auto prev = agent->current_stats;
+		for (int halfHour = 0; halfHour < 48; halfHour++)
+		{
+			Agent::updateTrainingPoints(state);
+		}
 		agent->updateDaily(state);
+		if (agent->trainingPhysicalPoints != 0)
+		{
+			check(false, "midnight spends the training points");
+			return;
+		}
 		auto &now = agent->current_stats;
 		bool oneStep = now.health - prev.health <= 1 && now.accuracy - prev.accuracy <= 1 &&
 		               now.reactions - prev.reactions <= 1 && now.speed - prev.speed <= 1 &&
@@ -114,13 +131,97 @@ void testInjuredDontTrain(GameState &state)
 	}
 	agent->assignTraining(TrainingAssignment::Physical);
 	agent->modified_stats.health = std::max(1, agent->current_stats.health - 5);
+	agent->trainingPhysicalPoints = 0;
 	auto before = agent->current_stats;
 	for (int day = 0; day < 30; day++)
 	{
+		for (int halfHour = 0; halfHour < 48; halfHour++)
+		{
+			Agent::updateTrainingPoints(state);
+		}
 		agent->updateDaily(state);
 	}
+	check(agent->trainingPhysicalPoints == 0, "an injured agent earns no training points");
 	check(sameStats(before, agent->current_stats), "30 days of training change nothing");
 	agent->modified_stats.health = agent->current_stats.health;
+}
+
+void testOverCapacity(GameState &state)
+{
+	std::cout << "Case: over-capacity training\n";
+	auto agent = findTrainableSoldierAtHome(state);
+	if (!agent)
+	{
+		check(false, "found a trainable soldier at their home base");
+		return;
+	}
+	auto base = agent->getBaseIfAtHome();
+	int capacity = base->getCapacityTotal(FacilityType::Capacity::Training);
+	if (capacity == 0)
+	{
+		std::cout << "  SKIP: starting base has no training area\n";
+		return;
+	}
+	// Everyone else at the base stops training
+	for (auto &a : state.agents)
+	{
+		a.second->trainingAssignment = TrainingAssignment::None;
+	}
+
+	// Fill the training area to `count` trainees and return the points one of them earns in a
+	// half hour
+	std::vector<StateRef<Agent>> extra;
+	auto pointsWith = [&](int count)
+	{
+		while ((int)extra.size() + 1 < count)
+		{
+			// Same type as the agent, so they can train (androids can't)
+			auto a = state.agent_generator.createAgent(state, state.getPlayer(), agent->type);
+			a->homeBuilding = agent->homeBuilding;
+			a->currentBuilding = agent->homeBuilding;
+			a->modified_stats.health = a->current_stats.health;
+			extra.push_back(a);
+		}
+		for (int i = 0; i < (int)extra.size(); i++)
+		{
+			extra[i]->trainingAssignment =
+			    i + 1 < count ? TrainingAssignment::Physical : TrainingAssignment::None;
+		}
+		agent->trainingAssignment = TrainingAssignment::Physical;
+		agent->trainingPhysicalPoints = 0;
+		Agent::updateTrainingPoints(state);
+		return agent->trainingPhysicalPoints;
+	};
+
+	check(pointsWith(capacity) == 20, "at capacity, a half hour earns 2 x 10 points");
+	check(pointsWith(capacity * 2) == 10, "at double capacity, it earns 2 x 5 points");
+	check(pointsWith(capacity * 5) == 4, "at five times capacity, it earns 2 x 2 points");
+	check(pointsWith(capacity * 6) == 2, "at six times capacity, it earns 2 x 1 point");
+
+	// A wounded trainee doesn't count towards the facility's load
+	pointsWith(capacity * 2);
+	for (auto &a : extra)
+	{
+		a->modified_stats.health = a->current_stats.health - 1;
+	}
+	agent->trainingPhysicalPoints = 0;
+	Agent::updateTrainingPoints(state);
+	check(agent->trainingPhysicalPoints == 20, "wounded trainees don't count towards capacity");
+
+	// 160 points buy one roll at midnight: 8 half hours at capacity, 5 days at six times capacity
+	agent->trainingPhysicalPoints = 159;
+	agent->updateDaily(state);
+	check(agent->trainingPhysicalPoints == 159, "159 points don't buy a roll");
+	agent->trainingPhysicalPoints = 960;
+	agent->updateDaily(state);
+	check(agent->trainingPhysicalPoints == 0, "midnight spends all the points on one roll");
+
+	for (auto &a : extra)
+	{
+		a->trainingAssignment = TrainingAssignment::None;
+		a->modified_stats.health = a->current_stats.health;
+	}
+	agent->trainingAssignment = TrainingAssignment::None;
 }
 
 void testCaps(GameState &state)
@@ -215,6 +316,7 @@ int main(int argc, char **argv)
 
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
+	testOverCapacity(*state);
 	testCaps(*state);
 	testVehicleNumbering(*state);
 

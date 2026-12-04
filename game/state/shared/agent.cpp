@@ -16,13 +16,21 @@
 #include "library/strings_format.h"
 #include <algorithm>
 #include <glm/glm.hpp>
+#include <map>
 
 namespace OpenApoc
 {
 
-// Training rules follow https://www.ufopaedia.org/index.php/Training_(Apocalypse):
-// one improvement roll per stat every midnight, chance (max - current)%.
-// Not yet confirmed against the original executable.
+// Training rules, as in the original executable (UFO2P.EXE, routines at 0x6bec0 and 0x6c020):
+// - every half hour, each healthy agent training at home earns two batches of
+//   min(10, 10 * capacity / trainees) points, so 20 points at or under capacity
+// - at midnight, an agent with 160 points or more makes one improvement roll per stat, chance
+//   (max - current)%, and their points go back to 0
+// So agents train once a day unless their facility is more than five times over capacity.
+static const int TRAINING_POINTS_PER_BATCH = 10;
+static const int TRAINING_BATCHES_PER_HALF_HOUR = 2;
+static const int TRAINING_POINTS_PER_ROLL = 160;
+// Used by trainPhysical() and trainPsi(), which give one roll per day of ticks
 static const unsigned TICKS_PER_PHYSICAL_TRAINING = TICKS_PER_DAY;
 static const unsigned TICKS_PER_PSI_TRAINING = TICKS_PER_DAY;
 // Training caps: accuracy can only be trained to 96, the other combat stats to 100
@@ -1087,38 +1095,66 @@ void Agent::updateDaily(GameState &state)
 {
 	recentlyFought = false;
 
-	// Train once a day, at midnight, as in the original game
-	if (trainingAssignment == TrainingAssignment::None)
+	// Spend training points at midnight, as in the original game. Combat and psi points are kept
+	// apart and both are checked whatever the agent trains now, so switching loses nothing.
+	// The stat growth cheat gives extra rolls.
+	auto mult = config().getFloat("OpenApoc.Cheat.StatGrowthMultiplier");
+	unsigned rolls = std::max(1u, (unsigned)mult);
+	if (trainingPhysicalPoints >= TRAINING_POINTS_PER_ROLL)
 	{
-		return;
+		trainingPhysicalPoints = 0;
+		trainPhysical(state, TICKS_PER_PHYSICAL_TRAINING * rolls);
 	}
-	auto base = getBaseIfAtHome();
-	if (!base)
+	if (trainingPsiPoints >= TRAINING_POINTS_PER_ROLL)
 	{
-		return;
+		trainingPsiPoints = 0;
+		trainPsi(state, TICKS_PER_PSI_TRAINING * rolls);
 	}
-	// Only uninjured agents train
-	if (modified_stats.health < current_stats.health)
+}
+
+void Agent::updateTrainingPoints(GameState &state)
+{
+	// Agents who train now: at their home base, assigned to training and not wounded
+	auto trainsNow = [&state](const Agent &a) -> StateRef<Base>
 	{
-		return;
-	}
-	auto usage = base->getUsage(state, trainingAssignment == TrainingAssignment::Physical
-	                                       ? FacilityType::Capacity::Training
-	                                       : FacilityType::Capacity::Psi);
-	if (usage < 999.f)
-	{
-		// Over capacity, training slows down in proportion
-		// FIXME: Confirm the original's over-capacity penalty
-		usage = std::max(100.f, usage);
-		auto mult = config().getFloat("OpenApoc.Cheat.StatGrowthMultiplier");
-		if (trainingAssignment == TrainingAssignment::Physical)
+		if (a.owner != state.getPlayer() || a.trainingAssignment == TrainingAssignment::None ||
+		    !a.type->canTrain || a.modified_stats.health < a.current_stats.health)
 		{
-			trainPhysical(state, TICKS_PER_DAY * 100 / usage * mult);
+			return nullptr;
 		}
-		else
+		return a.getBaseIfAtHome();
+	};
+	auto capacityOf = [](TrainingAssignment t)
+	{
+		return t == TrainingAssignment::Physical ? FacilityType::Capacity::Training
+		                                         : FacilityType::Capacity::Psi;
+	};
+
+	// The original counts only the agents training now, not everyone assigned
+	std::map<std::pair<UString, TrainingAssignment>, int> trainees;
+	for (auto &a : state.agents)
+	{
+		if (auto base = trainsNow(*a.second))
 		{
-			trainPsi(state, TICKS_PER_DAY * 100 / usage * mult);
+			trainees[{base.id, a.second->trainingAssignment}]++;
 		}
+	}
+	for (auto &a : state.agents)
+	{
+		auto &agent = *a.second;
+		auto base = trainsNow(agent);
+		if (!base)
+		{
+			continue;
+		}
+		int count = trainees[{base.id, agent.trainingAssignment}];
+		int capacity = base->getCapacityTotal(capacityOf(agent.trainingAssignment));
+		int points =
+		    std::min(TRAINING_POINTS_PER_BATCH, TRAINING_POINTS_PER_BATCH * capacity / count);
+		auto &total = agent.trainingAssignment == TrainingAssignment::Physical
+		                  ? agent.trainingPhysicalPoints
+		                  : agent.trainingPsiPoints;
+		total += points * TRAINING_BATCHES_PER_HALF_HOUR;
 	}
 }
 

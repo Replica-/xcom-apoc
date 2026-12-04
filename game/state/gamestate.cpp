@@ -1283,6 +1283,12 @@ void GameState::updateEndOfFiveMinutes()
 		}
 	}
 
+	// Training points are earned every half hour
+	if (gameTime.getMinutes() % 30 == 0)
+	{
+		Agent::updateTrainingPoints(*this);
+	}
+
 	// Detection calculation stops when detection happens
 	for (auto &b : current_city->buildings)
 	{
