@@ -771,7 +771,11 @@ void AEquipment::fire(GameState &state, Vec3<float> targetPosition, StateRef<Bat
 		float velocityZ = 0.0f;
 		if (!getVelocityForLaunch(*unit, targetPosition, velocityXY, velocityZ))
 		{
-			LogError("Firing a launcher with no valid trajectory?");
+			// The target can move out of reach (or the shot is led to a point with no arc)
+			// after the shot was checked. Skip this shot without using ammo; leaving the
+			// weapon ready made the unit retry and log this every tick (#693)
+			LogWarning("Firing a launcher with no valid trajectory, skipping the shot");
+			readyToFire = false;
 			return;
 		}
 		// Throw item (accuracy applied inside)
