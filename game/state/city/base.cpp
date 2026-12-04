@@ -80,9 +80,13 @@ Base::Base(GameState &state, StateRef<Building> building) : building(building)
 
 void Base::die(GameState &state, bool collapse)
 {
-	fw().pushEvent(new GameSomethingDiedEvent(
-	    GameEventType::BaseDestroyed, name,
-	    collapse ? /*by collapsing building*/ "" : "byEnemyForces", building->crewQuarters));
+	// A base lost in battle is reported once the battle is over (GameState::updateAfterBattle)
+	if (!state.current_battle)
+	{
+		fw().pushEvent(new GameSomethingDiedEvent(
+		    GameEventType::BaseDestroyed, name,
+		    collapse ? /*by collapsing building*/ "" : "byEnemyForces", building->crewQuarters));
+	}
 
 	for (auto &b : building->city->buildings)
 	{

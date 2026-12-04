@@ -3997,6 +3997,25 @@ bool CityView::handleGameStateEvent(Event *e)
 				// Never pause for these
 				break;
 			}
+			case GameEventType::BaseDestroyed:
+			{
+				// As in the original game, report a lost base in a message box titled with its
+				// name
+				auto diedEvent = dynamic_cast<GameSomethingDiedEvent *>(e);
+				if (diedEvent)
+				{
+					setUpdateSpeed(CityUpdateSpeed::Pause);
+					fw().stageQueueCommand(
+					    {StageCmd::Command::PUSH,
+					     mksp<MessageBox>(
+					         diedEvent->name,
+					         diedEvent->byHostileForces
+					             ? tr("X-COM base destroyed by hostile forces")
+					             : tr("X-COM base destroyed due to collapsing building"),
+					         MessageBox::ButtonOptions::Ok)});
+				}
+				break;
+			}
 			case GameEventType::VehicleWithAlienLootInBaseWithNoContainment:
 			{
 				const auto vehicleEvent = dynamic_cast<GameVehicleEvent *>(e);

@@ -380,7 +380,7 @@ GameSomethingDiedEvent::GameSomethingDiedEvent(GameEventType type, UString name,
 
 GameSomethingDiedEvent::GameSomethingDiedEvent(GameEventType type, UString name, UString actor,
                                                Vec3<int> location)
-    : GameEvent(type), location(location)
+    : GameEvent(type), name(name), byHostileForces(actor.length() > 0), location(location)
 {
 	switch (type)
 	{

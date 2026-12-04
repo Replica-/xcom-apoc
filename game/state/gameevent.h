@@ -105,6 +105,10 @@ class GameSomethingDiedEvent : public GameEvent
 {
   public:
 	UString messageInner;
+	// Name of what died, e.g. the base name for BaseDestroyed
+	UString name;
+	// True if destroyed by hostile forces rather than collapse or accident
+	bool byHostileForces = false;
 	Vec3<int> location;
 
 	GameSomethingDiedEvent(GameEventType type, UString name, UString actor, Vec3<int> location);
