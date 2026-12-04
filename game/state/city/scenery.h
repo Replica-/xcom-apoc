@@ -61,7 +61,9 @@ class Scenery : public SupportedMapPart, public std::enable_shared_from_this<Sce
 	bool applyDamage(GameState &state, int power, StateRef<Organisation> attackerOrg = nullptr);
 	// Handles scenery ceasing to exist (fatal damage or fell on something)
 	// Forced to destroy regardless of damaged types
-	void die(GameState &state, bool forced = false);
+	// countAsCityDamage: false if the damage must not lower X-COM's score (another
+	// organisation did it)
+	void die(GameState &state, bool forced = false, bool countAsCityDamage = true);
 	// Collapses mappart immediately
 	void collapse(GameState &state);
 	// Whether mappart is queued to collapse

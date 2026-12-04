@@ -1231,11 +1231,15 @@ bool Scenery::applyDamage(GameState &state, int power, StateRef<Organisation> at
 	}
 
 	updateRelationWithAttacker(state, attackerOrg, true);
-	die(state, false);
+	// As in the original game, only damage done by X-COM or the aliens (including organisations
+	// they have taken over) counts against X-COM's score
+	const bool countAsCityDamage = !attackerOrg || attackerOrg == state.getPlayer() ||
+	                               attackerOrg == state.getAliens() || attackerOrg->takenOver;
+	die(state, false, countAsCityDamage);
 	return false;
 }
 
-void Scenery::die(GameState &state, bool forced)
+void Scenery::die(GameState &state, bool forced, bool countAsCityDamage)
 {
 	if (falling)
 	{
@@ -1399,7 +1403,7 @@ void Scenery::die(GameState &state, bool forced)
 		{
 			building->buildingPartChange(state, initialPosition, false);
 		}
-		if (city.id != "CITYMAP_ALIEN")
+		if (city.id != "CITYMAP_ALIEN" && countAsCityDamage)
 		{
 			state.totalScore.cityDamage -= type->value;
 			state.weekScore.cityDamage -= type->value;
