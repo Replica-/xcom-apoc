@@ -2525,14 +2525,22 @@ void BattleUnit::updateIdling(GameState &state)
 	if (missions.empty() && isConscious())
 	{
 		// Sanity checks
+		// A cancelled mission (e.g. a brainsucker jump whose target fell unconscious, or a move
+		// with no path after a failed shot) can leave a turn or body change orphaned. Repair it
+		// instead of raising an error every tick (#746, #1707)
 		if (goalFacing != facing)
 		{
-			LogError("Unit {0} ({1}) turning without a mission, wtf?", id, agent->type->id);
+			LogWarning("Unit {0} ({1}) turning without a mission, cancelling the turn", id,
+			           agent->type->id);
+			goalFacing = facing;
+			turning_animation_ticks_remaining = 0;
 		}
 		if (target_body_state != current_body_state)
 		{
-			LogError("Unit {0} ({1}) changing body state without a mission, wtf?", id,
-			         agent->type->id);
+			LogWarning("Unit {0} ({1}) changing body state without a mission, finishing it", id,
+			           agent->type->id);
+			setBodyState(state, agent->isBodyStateAllowed(target_body_state) ? target_body_state
+			                                                                 : current_body_state);
 		}
 
 		// Reach goal before everything else
