@@ -1246,7 +1246,12 @@ BattleView::BattleView(sp<GameState> gameState)
 	    ->addCallback(FormEventType::CheckBoxSelected,
 	                  [this](Event *)
 	                  {
-		                  this->lastSpeed = this->updateSpeed;
+		                  // This runs after setUpdateSpeed() has already paused: never record
+		                  // Pause as the speed to return to (#1343)
+		                  if (this->updateSpeed != BattleUpdateSpeed::Pause)
+		                  {
+			                  this->lastSpeed = this->updateSpeed;
+		                  }
 		                  this->updateSpeed = BattleUpdateSpeed::Pause;
 	                  });
 	baseForm->findControl("BUTTON_SPEED1")
@@ -1394,10 +1399,18 @@ void BattleView::render()
 
 void BattleView::setUpdateSpeed(BattleUpdateSpeed updateSpeed)
 {
-	if (this->updateSpeed == updateSpeed)
+	// Never resume to Pause: fall back to the mode's normal speed (#1343)
+	if (updateSpeed == BattleUpdateSpeed::Pause && this->updateSpeed == BattleUpdateSpeed::Pause)
 	{
 		return;
 	}
+	// Set the speed directly as well as through the radio buttons: their callbacks run later,
+	// and if a button was already checked they never run, leaving the speed out of step
+	if (updateSpeed == BattleUpdateSpeed::Pause)
+	{
+		lastSpeed = this->updateSpeed;
+	}
+	this->updateSpeed = updateSpeed;
 	switch (updateSpeed)
 	{
 		case BattleUpdateSpeed::Pause:
@@ -3124,9 +3137,17 @@ bool BattleView::handleKeyDown(Event *e)
 			return true;
 		case SDLK_SPACE:
 			if (updateSpeed != BattleUpdateSpeed::Pause)
+			{
 				setUpdateSpeed(BattleUpdateSpeed::Pause);
+			}
 			else
-				setUpdateSpeed(lastSpeed);
+			{
+				// lastSpeed starts as Pause in turn-based mode: resume at the normal speed
+				setUpdateSpeed(lastSpeed != BattleUpdateSpeed::Pause ? lastSpeed
+				               : battle.mode == Battle::Mode::TurnBased
+				                   ? BattleUpdateSpeed::Speed2
+				                   : BattleUpdateSpeed::Speed1);
+			}
 			return true;
 		case SDLK_F1:
 			if (config().getBool("OpenApoc.NewFeature.DebugCommandsVisible"))
