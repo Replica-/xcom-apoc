@@ -4115,7 +4115,10 @@ void BattleUnit::startMoving(GameState &state)
 	                              : missions.front()->getNextMovementState(state, *this);
 	if (targetMovementMode == MovementState::None)
 	{
-		if (movement_mode == MovementMode::Running && current_body_state != BodyState::Prone)
+		// Only standing (or flying) units can run: there are no running frames while kneeling
+		// or prone (#1320)
+		if (movement_mode == MovementMode::Running &&
+		    (current_body_state == BodyState::Standing || current_body_state == BodyState::Flying))
 		{
 			targetMovementMode = MovementState::Running;
 		}
@@ -5508,6 +5511,12 @@ void BattleUnit::setMovementState(MovementState state)
 		                                                 state, facing) != 0)
 		{
 			setHandState(HandState::AtEase);
+		}
+		else if (state == MovementState::Running)
+		{
+			// No running animation in this body state: walk instead
+			setMovementState(MovementState::Normal);
+			return;
 		}
 		else
 		{
