@@ -2241,7 +2241,8 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 						break;
 				}
 				// Have a chance to drop items in hand
-				if (moraleState != MoraleState::Berserk)
+				// Units without an inventory (base turrets) have built-in weapons and never drop
+				if (moraleState != MoraleState::Berserk && agent->type->inventory)
 				{
 					if (randBool(state.rng))
 					{
@@ -5816,7 +5817,8 @@ bool BattleUnit::cancelMissions(GameState &state, bool forced)
 		std::list<sp<AEquipment>> equipToDrop;
 		for (auto &m : missions)
 		{
-			if (m->item && m->item->ownerAgent)
+			// Units without an inventory (base turrets) have built-in weapons and never drop
+			if (m->item && m->item->ownerAgent && agent->type->inventory)
 			{
 				equipToDrop.push_back(m->item);
 			}
