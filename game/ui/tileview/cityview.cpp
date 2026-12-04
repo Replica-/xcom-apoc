@@ -47,6 +47,7 @@
 #include "game/state/tilemap/tileobject_projectile.h"
 #include "game/state/tilemap/tileobject_scenery.h"
 #include "game/state/tilemap/tileobject_vehicle.h"
+#include "game/ui/base/aliencontainmentscreen.h"
 #include "game/ui/base/basescreen.h"
 #include "game/ui/base/researchscreen.h"
 #include "game/ui/base/vequipscreen.h"
@@ -3999,17 +4000,19 @@ bool CityView::handleGameStateEvent(Event *e)
 			case GameEventType::VehicleWithAlienLootInBaseWithNoContainment:
 			{
 				const auto vehicleEvent = dynamic_cast<GameVehicleEvent *>(e);
-				auto &vehicle = vehicleEvent->vehicle;
-				auto &cargo = vehicle->cargo;
-				auto &missions = vehicle->missions;
-				const auto &currentBuilding = vehicle->currentBuilding;
+				// The callbacks run after this event is gone, so capture by value
+				auto vehicle = vehicleEvent->vehicle;
+				auto currentBuilding = vehicle->currentBuilding;
 				const auto &currentBase = currentBuilding->base;
+				auto gameState = state;
 
 				// Do nothing to keep aliens on board
 				// Aliens are not destroyed and not stored into base
 				std::function<void()> keepOnBoardOption = std::function<void()>(
-				    [&]
+				    [vehicle, currentBuilding, gameState]() mutable
 				    {
+					    auto &missions = vehicle->missions;
+					    auto &state = gameState;
 					    // We are not allowed to call vehicle->clearMissions from here since it will
 					    // raise an exception.
 					    // We also need to add an offerService mission, otherwise
@@ -4025,13 +4028,18 @@ bool CityView::handleGameStateEvent(Event *e)
 
 				// Destroy all aliens in vehicle
 				std::function<void()> destroyOption = std::function<void()>(
-				    [&]
+				    [vehicle]() mutable
 				    {
+					    auto &cargo = vehicle->cargo;
 					    for (auto it = cargo.begin(); it != cargo.end();)
 					    {
 						    if (it->type == Cargo::Type::Bio)
 						    {
 							    it = cargo.erase(it);
+						    }
+						    else
+						    {
+							    ++it;
 						    }
 					    }
 				    });
@@ -4068,6 +4076,21 @@ bool CityView::handleGameStateEvent(Event *e)
 	}
 	switch (gameEvent->type)
 	{
+		case GameEventType::TransferArrived:
+		{
+			// As in the original game, when alien specimens arrive and containment is over
+			// capacity, the player must destroy specimens before carrying on
+			auto gameBaseEvent = dynamic_cast<GameBaseEvent *>(e);
+			if (gameBaseEvent && gameBaseEvent->flag && gameBaseEvent->base &&
+			    gameBaseEvent->base->getUsage(*state, FacilityType::Capacity::Aliens) > 100.f)
+			{
+				setUpdateSpeed(CityUpdateSpeed::Pause);
+				state->current_base = gameBaseEvent->base;
+				fw().stageQueueCommand(
+				    {StageCmd::Command::PUSH, mksp<AlienContainmentScreen>(state, true)});
+			}
+			break;
+		}
 		case GameEventType::AlienTakeover:
 		{
 			// FIXME: Proper takeover message
