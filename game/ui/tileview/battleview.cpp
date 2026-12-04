@@ -1678,7 +1678,9 @@ void BattleView::update()
 			}
 			auto item = unit->agent->getFirstItemInSlot(right ? EquipmentSlotType::RightHand
 			                                                  : EquipmentSlotType::LeftHand);
-			if (!item->inUse)
+			// The hand can be empty while still selected, e.g. the item was dropped or
+			// destroyed (#779)
+			if (!item || !item->inUse)
 			{
 				continue;
 			}
