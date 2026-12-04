@@ -84,7 +84,7 @@
     <value>
       <type>Weapon</type>
       <id>AEQUIPMENTTYPE_X-COM_BASE_TURRET_LASER</id>
-      <name>X-Com Base Turret's Laser</name>
+      <name>X-Com Base Turret's Plasma</name>
       <equipscreen_sprite>PCK:xcom3/ufodata/pequip.pck:xcom3/ufodata/pequip.tab:9:xcom3/tacdata/tactical.pal</equipscreen_sprite>
       <equipscreen_size>
         <x>2</x>
@@ -132,16 +132,16 @@
         <entry/>
         <entry>bulletsprites/battle/09.png</entry>
       </projectile_sprites>
-      <damage>26</damage>
+      <damage>42</damage>
       <accuracy>95</accuracy>
-      <fire_delay>42</fire_delay>
+      <fire_delay>84</fire_delay>
       <tail_size>36</tail_size>
       <range>1200</range>
       <ttl>3600</ttl>
-      <explosion_graphic>DOODAD_22_LASER</explosion_graphic>
-      <fire_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/sniper.raw:22050</fire_sfx>
-      <impact_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/zaphit.raw:22050</impact_sfx>
-      <damage_type>DAMAGETYPE_LASER_BEAM</damage_type>
+      <explosion_graphic>DOODAD_23_PLASMA</explosion_graphic>
+      <fire_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/megapol.raw:22050</fire_sfx>
+      <impact_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/meghit.raw:22050</impact_sfx>
+      <damage_type>DAMAGETYPE_PLASMA</damage_type>
       <trigger_type>Timed</trigger_type>
     </value>
   </entry>
@@ -197,13 +197,13 @@
         <entry>bulletsprites/battle/23.png</entry>
         <entry>bulletsprites/battle/50.png</entry>
       </projectile_sprites>
-      <damage>70</damage>
-      <accuracy>75</accuracy>
+      <damage>50</damage>
+      <accuracy>50</accuracy>
       <fire_delay>40</fire_delay>
       <tail_size>35</tail_size>
       <range>1000</range>
       <ttl>3000</ttl>
-      <explosion_graphic>DOODAD_25_DEVASTATOR</explosion_graphic>
+      <explosion_graphic>DOODAD_24_DISRUPTOR</explosion_graphic>
       <fire_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/disruptr.raw:22050</fire_sfx>
       <damage_type>DAMAGETYPE_DISRUPTOR_BEAM</damage_type>
       <trigger_type>Timed</trigger_type>
