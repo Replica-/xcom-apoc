@@ -467,9 +467,11 @@ sp<TileObjectBattleUnit> Tile::getUnitIfPresent(bool onlyConscious, bool mustOcc
 {
 	if (checkLargeSpace)
 	{
-		for (int x = -1; x >= 0; x++)
+		// Check the 2x2x2 space a large unit occupies (the loops used to be written x >= 0 and
+		// never ran)
+		for (int x = -1; x <= 0; x++)
 		{
-			for (int y = -1; y >= 0; y++)
+			for (int y = -1; y <= 0; y++)
 			{
 				for (int z = 0; z <= 1; z++)
 				{
