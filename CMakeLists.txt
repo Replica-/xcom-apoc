@@ -134,6 +134,11 @@ ADD_EXECUTABLE(${CMAKE_PROJECT_NAME} game/main.cpp ${sources}
 endif()
 
 
+if(MINGW)
+	# game/main.cpp uses SDL_main; see framework/CMakeLists.txt
+	find_package(SDL2 CONFIG REQUIRED)
+	target_link_libraries(${CMAKE_PROJECT_NAME} SDL2::SDL2main SDL2::SDL2)
+endif()
 target_link_libraries(${CMAKE_PROJECT_NAME} OpenApoc_Library)
 target_link_libraries(${CMAKE_PROJECT_NAME} OpenApoc_Framework)
 target_link_libraries(${CMAKE_PROJECT_NAME} OpenApoc_Forms)

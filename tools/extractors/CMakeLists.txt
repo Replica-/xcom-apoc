@@ -79,6 +79,11 @@ add_executable(OpenApoc_DataExtractor ${DATAEXTRACTOR_SOURCE_FILES}
 
 set( EXECUTABLE_OUTPUT_PATH ${CMAKE_BINARY_DIR}/bin )
 
+if(MINGW)
+	# main.cpp uses SDL_main; see framework/CMakeLists.txt
+	find_package(SDL2 CONFIG REQUIRED)
+	target_link_libraries(OpenApoc_DataExtractor SDL2::SDL2main SDL2::SDL2)
+endif()
 target_link_libraries(OpenApoc_DataExtractor OpenApoc_Library)
 target_link_libraries(OpenApoc_DataExtractor OpenApoc_Framework)
 target_link_libraries(OpenApoc_DataExtractor OpenApoc_GameState)

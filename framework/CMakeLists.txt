@@ -221,8 +221,13 @@ target_include_directories(OpenApoc_Framework PUBLIC ${GLM_INCLIDE_DIR})
 #Require SDL2 for input/graphics/sound/pretty much everything
 if(WIN32)
 	find_package(SDL2 CONFIG REQUIRED)
-	# SDL2main must come before SDL2 for GNU ld (MinGW); MSVC does not care about the order
-	target_link_libraries(OpenApoc_Framework PUBLIC SDL2::SDL2main SDL2::SDL2)
+	if(MINGW)
+		# With GNU ld, SDL2main forces in a WinMain that needs SDL_main, which only programs
+		# including SDL_main.h define. Those programs link SDL2main themselves.
+		target_link_libraries(OpenApoc_Framework PUBLIC SDL2::SDL2)
+	else()
+		target_link_libraries(OpenApoc_Framework PUBLIC SDL2::SDL2 SDL2::SDL2main)
+	endif()
 	#Workaround vcpkg bug
 	set_target_properties(SDL2::SDL2 SDL2::SDL2main PROPERTIES
 		MAP_IMPORTED_CONFIG_MINSIZEREL Release
