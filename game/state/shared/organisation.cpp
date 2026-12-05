@@ -12,6 +12,7 @@
 #include "game/state/rules/city/baselayout.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "library/strings.h"
+#include "library/strings_format.h"
 #include <algorithm>
 
 // Uncomment to turn off org missions
@@ -312,6 +313,26 @@ void Organisation::purchase(GameState &state, const StateRef<Building> &buyer,
 	owner->balance -= count * price;
 }
 
+// As in the original game (UFO2P.EXE 0x636d0, called with 9 and 3): the sum of three rolls of
+// 0-9, less (4 - difficulty) * 9 / 4, rerolled until it is 0-9. Higher difficulties pick from
+// the right of the mission tables, where the more hostile missions are.
+int Organisation::rollRaidMissionColumn(GameState &state)
+{
+	const int bias = (4 - std::clamp(state.difficulty, 0, 4)) * 9 / 4;
+	while (true)
+	{
+		int column = -bias;
+		for (int roll = 0; roll < 3; roll++)
+		{
+			column += randBoundsInclusive(state.rng, 0, 9);
+		}
+		if (column >= 0 && column <= 9)
+		{
+			return column;
+		}
+	}
+}
+
 void Organisation::setRaidMissions(GameState &state, StateRef<City> city)
 {
 	OrganisationRaid &rules = state.organisation_raid_rules;
@@ -330,9 +351,32 @@ void Organisation::setRaidMissions(GameState &state, StateRef<City> city)
 		return;
 	}
 
+	// As in the original game (UFO2P.EXE 0x92550): the missions come from a table, a row for each
+	// manpower band and ten columns. Militarized organisations use 0x1277a8, the rest 0x1277c6.
+	using RT = OrganisationRaid::Type;
+	static const RT militaryMissions[3][10] = {
+	    {RT::Treaty, RT::Incite, RT::Treaty, RT::Incite, RT::Treaty, RT::Incite, RT::Attack,
+	     RT::Raid, RT::UnauthorizedVehicle, RT::Raid},
+	    {RT::Treaty, RT::Incite, RT::Attack, RT::UnauthorizedVehicle, RT::Treaty, RT::Attack,
+	     RT::Attack, RT::Raid, RT::Raid, RT::Storm},
+	    {RT::Incite, RT::Treaty, RT::Attack, RT::UnauthorizedVehicle, RT::Raid, RT::Raid, RT::Raid,
+	     RT::Storm, RT::UnauthorizedVehicle, RT::UnauthorizedVehicle}};
+	static const RT otherMissions[3][10] = {
+	    {RT::Treaty, RT::Treaty, RT::Treaty, RT::Treaty, RT::Incite, RT::Incite, RT::Treaty,
+	     RT::Incite, RT::Treaty, RT::Raid},
+	    {RT::Treaty, RT::Treaty, RT::Incite, RT::Treaty, RT::Incite, RT::Treaty, RT::Incite,
+	     RT::Incite, RT::Incite, RT::Raid},
+	    {RT::Treaty, RT::Incite, RT::Treaty, RT::Treaty, RT::Treaty, RT::Incite, RT::Incite,
+	     RT::Attack, RT::Attack, RT::Raid}};
+
 	for (const auto &org : state.organisations)
 	{
 		const StateRef<Organisation> otherOrg{&state, org.first};
+		// The original never sends missions against the aliens (0x92680)
+		if (otherOrg == state.getAliens())
+		{
+			continue;
+		}
 		if (isRelatedTo(otherOrg) == Relation::Hostile)
 		{
 			// every time (for every hostile org) pick a new building
@@ -342,8 +386,20 @@ void Organisation::setRaidMissions(GameState &state, StateRef<City> city)
 				continue;
 			}
 
-			if (std::max(1.0f, long_term_relations[otherOrg] - current_relations[otherOrg]) >
-			    randBoundsInclusive(state.rng, 0, rules.nextRaidTimer))
+			// The original has 10 mission slots for the whole city (0x92340)
+			int pending = 0;
+			for (const auto &o : state.organisations)
+			{
+				auto it = o.second->raid_missions.find(city);
+				if (it != o.second->raid_missions.end())
+				{
+					pending += static_cast<int>(it->second.size());
+				}
+			}
+
+			if (pending < OrganisationRaid::MAX_PENDING_MISSIONS &&
+			    std::max(1.0f, long_term_relations[otherOrg] - current_relations[otherOrg]) >
+			        randBoundsInclusive(state.rng, 0, rules.nextRaidTimer))
 			{
 				rules.nextRaidTimer = 80 - 2 * state.difficulty;
 
@@ -366,24 +422,15 @@ void Organisation::setRaidMissions(GameState &state, StateRef<City> city)
 				                         sourceBuilding->currentWorkforce /
 				                         std::max(1.0f, targetGuards);
 
-				auto &raidMissionChance = rules.neutral_low_manpower;
-				if (guardRatio > 2)
+				// Row (0x92797): weaker than the target, up to twice as strong, or stronger.
+				// Megapol never uses the strongest row.
+				int row = 0;
+				if (guardRatio >= 1)
 				{
-					raidMissionChance =
-					    (militarized) ? rules.military_high_manpower : rules.neutral_high_manpower;
+					row = guardRatio > 2 && id != "ORG_MEGAPOL" ? 2 : 1;
 				}
-				else if (guardRatio > 1)
-				{
-					raidMissionChance =
-					    (militarized) ? rules.military_normal : rules.neutral_normal;
-				}
-				else if (militarized)
-				{
-					raidMissionChance = rules.military_low_manpower;
-				}
-
-				const OrganisationRaid::Type mission =
-				    probabilityMapRandomizer(state.rng, raidMissionChance);
+				const RT mission = (militarized ? militaryMissions
+				                                : otherMissions)[row][rollRaidMissionColumn(state)];
 
 				if (mission != OrganisationRaid::Type::None)
 				{
@@ -700,7 +747,12 @@ float Organisation::updateRelations(StateRef<Organisation> &playerOrg)
 
 void Organisation::updateDailyInfiltrationHistory()
 {
+	// The original keeps 55 days besides the current value (UFO2P.EXE 0x6fdd0)
 	infiltrationHistory.push_front(this->infiltrationValue);
+	while (infiltrationHistory.size() > INFILTRATION_HISTORY_DAYS)
+	{
+		infiltrationHistory.pop_back();
+	}
 }
 
 void Organisation::updateTakeOver(GameState &state, unsigned int ticks)
@@ -822,6 +874,92 @@ void Organisation::updateVehicleAgentPark(GameState &state)
 	}
 }
 
+int Organisation::buyCombatVehicles(GameState &state)
+{
+	if (vehicleShoppingList.empty())
+	{
+		return 0;
+	}
+	std::list<StateRef<Building>> homes;
+	for (auto &b : buildings)
+	{
+		if (b->city.id != "CITYMAP_HUMAN")
+		{
+			continue;
+		}
+		// Aim for at least 8 vehicles per building, as with the rest of the vehicle park
+		for (auto i = 0; i <= std::max(0, 8 - (int)b->currentVehicles.size()); i++)
+		{
+			homes.emplace_back(b);
+		}
+	}
+	if (homes.empty())
+	{
+		return 0;
+	}
+
+	// Every organisation it is hostile to (bar the aliens and the civilians) raises the share
+	int percent = vehicleBudgetPercent;
+	for (auto &o : state.organisations)
+	{
+		if (o.first == id || o.first == state.getAliens().id || o.first == state.getCivilian().id)
+		{
+			continue;
+		}
+		if (getRelationTo({&state, o.first}) <= VEHICLE_BUY_ENEMY_RELATION)
+		{
+			percent += VEHICLE_BUY_PERCENT_PER_ENEMY;
+		}
+	}
+	if (balance <= 0 || percent <= 0)
+	{
+		return 0;
+	}
+	int64_t budget = (int64_t)balance * percent / 100;
+	const int64_t startingBudget = budget;
+
+	std::map<StateRef<VehicleType>, int> owned;
+	for (auto &v : state.vehicles)
+	{
+		if (v.second->owner.id == id)
+		{
+			owned[v.second->type]++;
+		}
+	}
+
+	for (int pick = 0; pick < VEHICLE_BUY_PICKS; pick++)
+	{
+		auto type =
+		    vehicleShoppingList[randBoundsExclusive(state.rng, 0, (int)vehicleShoppingList.size())];
+		auto limit = vehicleBuyLimit.find(type);
+		if (limit == vehicleBuyLimit.end() || owned[type] >= limit->second)
+		{
+			continue;
+		}
+		int price = 0;
+		auto economy = state.economy.find(type.id);
+		if (economy != state.economy.end())
+		{
+			price = economy->second.currentPrice > 0 ? economy->second.currentPrice
+			                                         : economy->second.basePrice;
+		}
+		if (budget < price)
+		{
+			continue;
+		}
+		budget -= price;
+		owned[type]++;
+
+		StateRef<Building> building = pickRandom(state.rng, homes);
+		auto v = building->city->placeVehicle(state, type, {&state, id}, building);
+		v->homeBuilding = {&state, building};
+	}
+
+	const int spent = (int)(startingBudget - budget);
+	balance -= spent;
+	return spent;
+}
+
 float Organisation::getRelationTo(const StateRef<Organisation> &other) const
 {
 	if (other == this)
@@ -910,13 +1048,58 @@ void Organisation::establishRelation(StateRef<Organisation> other, float relatio
 
 Organisation::Relation Organisation::isRelatedTo(const StateRef<Organisation> &other) const
 {
-	float x = this->getRelationTo(other);
-	// FIXME: Make the thresholds read from serialized GameState?
-	if (x < -50)
+	return getRelationBand(this->getRelationTo(other));
+}
+
+Organisation::Relation Organisation::isLongTermRelatedTo(const StateRef<Organisation> &other) const
+{
+	if (other == this)
+	{
+		return Relation::Allied;
+	}
+	auto it = long_term_relations.find(other);
+	return getRelationBand(it == long_term_relations.end() ? getRelationTo(other) : it->second);
+}
+
+UString Organisation::getRelationText(const StateRef<Organisation> &other) const
+{
+	// As in the original game (UFO2P.EXE 0x93c60): the text names the long-term relation, with
+	// "formerly" when the current relation has left that band
+	const bool former = isRelatedTo(other) != isLongTermRelatedTo(other);
+	UString text;
+	switch (isLongTermRelatedTo(other))
+	{
+		case Relation::Allied:
+			text = former ? tr("{0}: formerly allied with: {1}") : tr("{0}: allied with: {1}");
+			break;
+		case Relation::Friendly:
+			text = former ? tr("{0}: formerly friendly with: {1}") : tr("{0}: friendly with: {1}");
+			break;
+		case Relation::Neutral:
+			text =
+			    former ? tr("{0}: formerly neutral towards: {1}") : tr("{0}: neutral towards: {1}");
+			break;
+		case Relation::Unfriendly:
+			text = former ? tr("{0}: formerly unfriendly towards: {1}")
+			              : tr("{0}: unfriendly towards: {1}");
+			break;
+		case Relation::Hostile:
+			text =
+			    former ? tr("{0}: formerly hostile towards: {1}") : tr("{0}: hostile towards: {1}");
+			break;
+	}
+	return format(text, name, other->name);
+}
+
+Organisation::Relation Organisation::getRelationBand(float x)
+{
+	// As in the original game (UFO2P.EXE 0x940e0): allied above 74, friendly above 24, neutral
+	// above -25, unfriendly above -50, hostile at -50 or below
+	if (x <= -50)
 	{
 		return Relation::Hostile;
 	}
-	else if (x < -25)
+	else if (x <= -25)
 	{
 		return Relation::Unfriendly;
 	}
@@ -1110,6 +1293,11 @@ void Organisation::RaidMission::execute(GameState &state, StateRef<City> city,
 	{
 		case OrganisationRaid::Type::Attack:
 		{
+			// The original skips an attack on an X-COM building (UFO2P.EXE 0x929fe)
+			if (target->owner == state.player)
+			{
+				break;
+			}
 			target->owner->adjustRelationTo(state, owner, -5.0f);
 			owner->adjustRelationTo(state, target->owner, +2.0f);
 			fw().pushEvent(
@@ -1166,84 +1354,57 @@ void Organisation::RaidMission::execute(GameState &state, StateRef<City> city,
 		break;
 		case OrganisationRaid::Type::UnauthorizedVehicle:
 		{
-			// Initialize the map
-			std::map<StateRef<VehicleType>, std::list<StateRef<Vehicle>>> availableVehicles;
-
-			// Search for available vehicles
+			// As in the original game (UFO2P.EXE 0x92ef5): two passes, each sending one craft of
+			// the first armed flyer type the organisation has more than one of
+			std::map<StateRef<VehicleType>, std::vector<StateRef<Vehicle>>> availableVehicles;
 			for (auto &b : owner->buildings)
 			{
 				if (b->city != city)
 				{
 					continue;
 				}
-
 				for (auto &v : b->currentVehicles)
 				{
 					if (v->owner == owner)
 					{
-						auto mapIterator = availableVehicles.find(v->type);
-						if (mapIterator != availableVehicles.end())
-						{
-							mapIterator->second.emplace_back(v);
-						}
-						else
-						{
-							std::list<StateRef<Vehicle>> newList{{v}};
-							availableVehicles.emplace(v->type, std::move(newList));
-						}
+						availableVehicles[v->type].push_back(v);
 					}
 				}
 			}
 
 			StateRef<Vehicle> firstVehicleSent;
-
-			// availableVehicles is keyed by type, so count the vehicles in each list
-			int availableVehicleCount = 0;
-			for (const auto &entry : availableVehicles)
+			StateRef<VehicleType> lastTypeSent;
+			for (int pass = 0; pass < state.organisation_raid_rules.max_attack_vehicles; pass++)
 			{
-				availableVehicleCount += static_cast<int>(entry.second.size());
-			}
-			// Original formula: ceil(vehicles / buildings), capped below
-			const int buildingCount = static_cast<int>(owner->buildings.size());
-			int requiredVehicleCount = (buildingCount + availableVehicleCount - 1) / buildingCount;
-
-			if (requiredVehicleCount > state.organisation_raid_rules.max_attack_vehicles)
-			{
-				requiredVehicleCount = state.organisation_raid_rules.max_attack_vehicles;
-			}
-
-			// Send vehicles on mission
-			for (auto &type : state.organisation_raid_rules.attack_vehicle_types)
-			{
-				auto it = availableVehicles.find(type);
-				if (it != availableVehicles.end())
+				lastTypeSent.clear();
+				for (auto &type : state.organisation_raid_rules.attack_vehicle_types)
 				{
-					while (!it->second.empty() && requiredVehicleCount > 0)
+					auto it = availableVehicles.find(type);
+					if (it == availableVehicles.end() || it->second.size() <= 1)
 					{
-						auto v = it->second.front();
-						it->second.pop_front();
-						if (!firstVehicleSent)
-						{
-							firstVehicleSent = v;
-						}
-
-						v->altitude = Vehicle::Altitude::High;
-						v->setMission(state, VehicleMission::attackBuilding(state, *v, target));
-						v->addMission(
-						    state, VehicleMission::snooze(state, *v, 10 * TICKS_PER_SECOND), true);
-						v->addMission(state,
-						              VehicleMission::gotoBuilding(state, *v, v->currentBuilding),
-						              true);
-
-						--requiredVehicleCount;
+						continue;
 					}
-				}
+					auto v = pickRandom(state.rng, it->second);
+					it->second.erase(std::find(it->second.begin(), it->second.end(), v));
+					if (!firstVehicleSent)
+					{
+						firstVehicleSent = v;
+					}
+					lastTypeSent = type;
 
-				if (requiredVehicleCount <= 0)
+					v->altitude = Vehicle::Altitude::High;
+					v->setMission(state, VehicleMission::attackBuilding(state, *v, target));
+					v->addMission(state, VehicleMission::snooze(state, *v, 10 * TICKS_PER_SECOND),
+					              true);
+					v->addMission(
+					    state, VehicleMission::gotoBuilding(state, *v, v->currentBuilding), true);
 					break;
+				}
 			}
 
-			if (firstVehicleSent)
+			// The original gives no message when the last pass sent a police hovercar (0x93080)
+			if (firstVehicleSent &&
+			    !(lastTypeSent && lastTypeSent.id == "VEHICLETYPE_POLICE_HOVERCAR"))
 			{
 				fw().pushEvent(
 				    new GameVehicleEvent(GameEventType::UnauthorizedVehicle, firstVehicleSent));
@@ -1260,6 +1421,32 @@ void Organisation::RaidMission::execute(GameState &state, StateRef<City> city,
 				                        -50.0f - owner->getRelationTo(target->owner));
 				fw().pushEvent(
 				    new GameBuildingEvent(GameEventType::OrganisationTreatySigned, target, owner));
+			}
+		}
+		break;
+		case OrganisationRaid::Type::Incite:
+		{
+			// As in the original game (UFO2P.EXE 0x930cd): the target's relation to the
+			// organisation the attacker likes least (the aliens if none is lower) drops by 25, if
+			// the target likes the attacker more than it
+			StateRef<Organisation> worst = state.getAliens();
+			for (auto &o : state.organisations)
+			{
+				StateRef<Organisation> other{&state, o.first};
+				if (other == state.getCivilian())
+				{
+					continue;
+				}
+				if (owner->getRelationTo(other) < owner->getRelationTo(worst))
+				{
+					worst = other;
+				}
+			}
+			auto victim = target->owner;
+			if (worst != owner && victim && victim != worst &&
+			    victim->getRelationTo(owner) > victim->getRelationTo(worst))
+			{
+				victim->adjustRelationTo(state, worst, -25.0f);
 			}
 		}
 		break;

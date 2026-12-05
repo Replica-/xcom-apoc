@@ -28,6 +28,29 @@ BattleExplosion::BattleExplosion(Vec3<int> position, StateRef<DamageType> damage
       locationsVisited({position}), damageType(damageType), depletionRate(depletionRate),
       ownerUnit(ownerUnit), ownerOrganisation(ownerOrg)
 {
+	this->depletionRate = getOriginalDepletionRate(power, depletionRate);
+}
+
+int BattleExplosion::getOriginalDepletionRate(int power, int depletionRate)
+{
+	// As in the original game (TACP.EXE 0x7c600): an explosion loses at least a tenth of its
+	// power (plus one) for each tile, so no blast reaches past ten tiles
+	if (10 * depletionRate < power)
+	{
+		return power / 10 + 1;
+	}
+	return depletionRate;
+}
+
+int BattleExplosion::getStepLossSixteenths(Vec3<int> dir)
+{
+	// As in the original game (TACP.EXE table at 0x293178): a step loses the depletion rate times
+	// 16/16 straight, 22/16 diagonally, 26/16 up or down, 30/16 up or down and straight, and
+	// 34/16 up or down and diagonally
+	static const int table[27] = {34, 30, 34, 30, 26, 30, 34, 30, 34, 22, 16, 22, 16, 0,
+	                              16, 22, 16, 22, 34, 30, 34, 30, 26, 30, 34, 30, 34};
+	auto clampStep = [](int v) { return v < 0 ? -1 : (v > 0 ? 1 : 0); };
+	return table[(clampStep(dir.z) + 1) * 9 + (clampStep(dir.y) + 1) * 3 + clampStep(dir.x) + 1];
 }
 
 void BattleExplosion::die(GameState &state)
@@ -83,16 +106,10 @@ void BattleExplosion::update(GameState &state, unsigned int ticks)
 void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos, int damage)
 {
 	auto tile = map.getTile(pos);
-	// Explosions with no hazard spawn smoke with half ttl
-	if (!damageType->hazardType)
-	{
-		StateRef<DamageType> dtSmoke = {&state, "DAMAGETYPE_SMOKE"};
-		state.current_battle->placeHazard(state, ownerOrganisation, ownerUnit, dtSmoke, pos,
-		                                  dtSmoke->hazardType->getLifetime(state), damage, 2,
-		                                  false);
-	}
+	// Map parts this explosion breaks here
+	int partsBroken = 0;
 	// Explosions with no custom explosion doodad spawn hazards when dealing damage
-	else if (!damageType->explosionDoodad)
+	if (damageType->hazardType && !damageType->explosionDoodad)
 	{
 		state.current_battle->placeHazard(state, ownerOrganisation, ownerUnit, damageType, pos,
 		                                  damageType->hazardType->getLifetime(state), damage, 1,
@@ -120,6 +137,14 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 						// Nothing, map parts are not damaged by fire at explosion time
 						break;
 					default:
+						// Explosive damage to map parts has no random spread, so this is what
+						// applyDamage will decide
+						if (mp->tileObject && !mp->falling && damageType->explosive &&
+						    damageType->dealDamage(damage, mp->type->damageModifier) >
+						        mp->type->constitution)
+						{
+							partsBroken++;
+						}
 						mp->applyDamage(state, damage, damageType);
 						break;
 				}
@@ -181,6 +206,42 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 					auto i = std::static_pointer_cast<TileObjectBattleItem>(obj)->getItem();
 					i->applyDamage(state, damage, damageType);
 				}
+			}
+		}
+	}
+	// As in the original game (TACP.EXE 0x7d23e): an explosion with no gas or fire of its own
+	// leaves smoke only where it breaks map parts, 15 for each, up to 63
+	if (!damageType->hazardType && partsBroken > 0)
+	{
+		StateRef<DamageType> dtSmoke = {&state, "DAMAGETYPE_SMOKE"};
+		sp<BattleHazard> existingHazard;
+		for (auto &obj : tile->ownedObjects)
+		{
+			if (obj->getType() == TileObject::Type::Hazard)
+			{
+				existingHazard = std::static_pointer_cast<TileObjectBattleHazard>(obj)->getHazard();
+				break;
+			}
+		}
+		if (!existingHazard)
+		{
+			auto hazard = state.current_battle->placeHazard(
+			    state, ownerOrganisation, ownerUnit, dtSmoke, pos,
+			    dtSmoke->hazardType->getLifetime(state),
+			    std::min(SMOKE_MAX_POWER, SMOKE_PER_BROKEN_PART * partsBroken), 2, false);
+			if (hazard)
+			{
+				hazard->densityGas = true;
+				hazard->updateAgeFromDensity();
+			}
+		}
+		else if (existingHazard->hazardType == dtSmoke->hazardType)
+		{
+			existingHazard->power = std::min(
+			    SMOKE_MAX_POWER, existingHazard->power + SMOKE_PER_BROKEN_PART * partsBroken);
+			if (existingHazard->densityGas)
+			{
+				existingHazard->updateAgeFromDensity();
 			}
 		}
 	}
@@ -254,9 +315,10 @@ void BattleExplosion::expand(GameState &state, const TileMap &map, const Vec3<in
 	         }},
 	    };
 
+	// As in the original game (TACP.EXE 0x7c020), an explosion goes on spreading while it has any
+	// power left
 	if (to.x < 0 || to.x >= map.size.x || to.y < 0 || to.y >= map.size.y || to.z < 0 ||
-	    to.z >= map.size.z || nextPower < 2 * depletionRate ||
-	    locationsVisited.find(to) != locationsVisited.end())
+	    to.z >= map.size.z || nextPower <= 0 || locationsVisited.find(to) != locationsVisited.end())
 	{
 		return;
 	}
@@ -293,7 +355,7 @@ void BattleExplosion::expand(GameState &state, const TileMap &map, const Vec3<in
 	}
 	// FIXME: Actually read this option
 	int distance = (1 + (dir.x != 0 ? 1 : 0) + (dir.y != 0 ? 1 : 0) + (dir.z != 0 ? 2 : 0));
-	nextPower -= depletionRate * distance / 2;
+	nextPower -= depletionRate * getStepLossSixteenths(dir) / 16;
 
 	// If we reach the tile, and our type has no range dissipation, just apply power
 	int thisPower = nextPower - depletionThis;
@@ -351,11 +413,25 @@ void BattleExplosion::grow(GameState &state)
 		// Deal damage and expand in four straight directions
 		for (auto &pos : locationsToExpand[0])
 		{
-			if (damageType->hazardType && damageType->explosionDoodad)
+			// As in the original game (TACP.EXE 0x7ca96, 0x7cbc1, 0x7ccf1): a gas cloud only fills
+			// a tile the explosion reaches with power over 24
+			if (damageType->hazardType && damageType->explosionDoodad &&
+			    (damageType->blockType != DamageType::BlockType::Gas ||
+			     pos.second.y > GAS_MIN_POWER))
 			{
-				state.current_battle->placeHazard(
+				bool gas = damageType->blockType == DamageType::BlockType::Gas;
+				// As in the original game (TACP.EXE 0x7ca96): a gas tile's density is the
+				// explosion's power there, up to 63, and it then spreads by density
+				auto hazard = state.current_battle->placeHazard(
 				    state, ownerOrganisation, ownerUnit, damageType, pos.first,
-				    damageType->hazardType->getLifetime(state), pos.second.x);
+				    damageType->hazardType->getLifetime(state),
+				    gas ? std::min(pos.second.y, (int)BattleHazard::MAX_GAS_DENSITY)
+				        : pos.second.x);
+				if (hazard && gas)
+				{
+					hazard->densityGas = true;
+					hazard->updateAgeFromDensity();
+				}
 			}
 			if (damageInTheEnd)
 			{

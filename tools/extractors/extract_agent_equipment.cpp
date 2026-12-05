@@ -404,6 +404,7 @@ void InitialGameStateExtractor::extractAgentEquipment(GameState &state) const
 	{
 		auto e = mksp<AEquipmentType>();
 		auto edata = data_t.agent_equipment->get(i);
+		e->listOrder = i;
 
 		e->name = data_u.agent_equipment_names->get(i);
 		UString id = format("{0}{1}", AEquipmentType::getPrefix(), canon_string(e->name));

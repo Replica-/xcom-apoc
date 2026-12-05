@@ -113,6 +113,8 @@ class Organisation : public StateObject<Organisation>
 	int income = 0;
 	unsigned int rebuildingRate = 0;
 	int infiltrationValue = 0;
+	// Daily values, newest first; the original keeps 55 (UFO2P.EXE 0x6fdd0)
+	static constexpr size_t INFILTRATION_HISTORY_DAYS = 55;
 	std::list<int> infiltrationHistory;
 	// Modified for all infiltration attempts at this org
 	int infiltrationSpeed = 0;
@@ -139,12 +141,23 @@ class Organisation : public StateObject<Organisation>
 	std::map<StateRef<City>, std::list<RaidMission>> raid_missions;
 	std::map<StateRef<City>, std::list<RecurringMission>> recurring_missions;
 	std::map<StateRef<VehicleType>, int> vehiclePark;
+	// Combat vehicles are bought, not topped up (UFO2P.EXE 0x967e0): each hour the organisation
+	// spends this share of its money, plus 2% for every organisation it is hostile to, on picks
+	// from its shopping list, each one bought if it is under its limit and still affordable.
+	static constexpr int VEHICLE_BUY_PICKS = 50;
+	static constexpr int VEHICLE_BUY_PERCENT_PER_ENEMY = 2;
+	static constexpr float VEHICLE_BUY_ENEMY_RELATION = -50.0f;
+	int vehicleBudgetPercent = 0;
+	std::vector<StateRef<VehicleType>> vehicleShoppingList;
+	std::map<StateRef<VehicleType>, int> vehicleBuyLimit;
 	// Hirable agent types, min and max growth per day
 	std::map<StateRef<AgentType>, std::pair<int, int>> hirableAgentTypes;
 
 	Organisation() = default;
 
 	void setRaidMissions(GameState &state, StateRef<City> city);
+	// The column of the original's raid mission tables (UFO2P.EXE 0x636d0)
+	static int rollRaidMissionColumn(GameState &state);
 	void updateMissions(GameState &state);
 	void updateHirableAgents(GameState &state);
 	// Each day some applicants for X-COM jobs give up waiting, as in the original game
@@ -152,6 +165,8 @@ class Organisation : public StateObject<Organisation>
 	void updateInfiltration(GameState &state);
 	void updateTakeOver(GameState &state, unsigned int ticks);
 	void updateVehicleAgentPark(GameState &state);
+	// Returns how much was spent
+	int buyCombatVehicles(GameState &state);
 	void updateDailyInfiltrationHistory();
 	float updateRelations(StateRef<Organisation> &playerOrg);
 
@@ -173,6 +188,11 @@ class Organisation : public StateObject<Organisation>
 	              StateRef<VehicleType> vehicleType, int count);
 
 	Relation isRelatedTo(const StateRef<Organisation> &other) const;
+	// The band of the long-term relation, which the original's relation text names
+	Relation isLongTermRelatedTo(const StateRef<Organisation> &other) const;
+	static Relation getRelationBand(float relation);
+	// "Megapol: formerly friendly with: X-COM", as the original words it
+	UString getRelationText(const StateRef<Organisation> &other) const;
 	bool isPositiveTo(const StateRef<Organisation> &other) const;
 	bool isNegativeTo(const StateRef<Organisation> &other) const;
 	// Calculate the cost of a bribe.

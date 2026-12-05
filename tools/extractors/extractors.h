@@ -52,6 +52,8 @@ class InitialGameStateExtractor
 	/* extractBulletSprites() returns a list of images, so doesn't affect a GameState */
 	std::map<UString, sp<Image>> extractBulletSpritesCity() const;
 	std::map<UString, sp<Image>> extractBulletSpritesBattle() const;
+	/* The Overspawn's body frames, composed from its animation parts, as raw palette data */
+	std::vector<uint8_t> extractOverspawnSprites() const;
 
 	// Though this takes a gamestate, that's just used to hang StateRef<>s off
 	sp<BattleMapTileset> extractTileSet(GameState &state, const UString &name) const;
@@ -92,6 +94,7 @@ class InitialGameStateExtractor
 	void extractAgentTypes(GameState &state) const;
 	void extractAgentBodyTypes(GameState &state) const;
 	void extractVehicles(GameState &state) const;
+	void extractOverspawn(GameState &state) const;
 	void extractOrganisations(GameState &state) const;
 	void extractFacilities(GameState &state) const;
 	void extractBaseLayouts(GameState &state) const;

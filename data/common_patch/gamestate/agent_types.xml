@@ -1039,7 +1039,7 @@
     <key>AGENTTYPE_X-COM_BASE_TURRET_LASER</key>
     <value>
       <id>AGENTTYPE_X-COM_BASE_TURRET_LASER</id>
-      <name>X-COM Laser Base Turret</name>
+      <name>X-COM Plasma Base Turret</name>
       <role>Soldier</role>
       <possible_genders>
         <entry>Male</entry>
@@ -1066,7 +1066,7 @@
       </portraits>
       <min_stats>
         <health>500</health>
-        <accuracy>60</accuracy>
+        <accuracy>40</accuracy>
         <reactions>44</reactions>
         <speed>60</speed>
         <stamina>80</stamina>
@@ -1078,7 +1078,7 @@
       </min_stats>
       <max_stats>
         <health>500</health>
-        <accuracy>60</accuracy>
+        <accuracy>40</accuracy>
         <reactions>44</reactions>
         <speed>60</speed>
         <stamina>80</stamina>
@@ -1105,23 +1105,23 @@
       <armor>
         <entry>
           <key>Legs</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>Body</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>LeftArm</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>RightArm</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>Helmet</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
       </armor>
       <damage_modifier>DAMAGEMODIFIER_GUN_EMPLACEMENT</damage_modifier>
@@ -1163,7 +1163,7 @@
       </portraits>
       <min_stats>
         <health>500</health>
-        <accuracy>60</accuracy>
+        <accuracy>40</accuracy>
         <reactions>44</reactions>
         <speed>60</speed>
         <stamina>80</stamina>
@@ -1175,7 +1175,7 @@
       </min_stats>
       <max_stats>
         <health>500</health>
-        <accuracy>60</accuracy>
+        <accuracy>40</accuracy>
         <reactions>44</reactions>
         <speed>60</speed>
         <stamina>80</stamina>
@@ -1202,23 +1202,23 @@
       <armor>
         <entry>
           <key>Legs</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>Body</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>LeftArm</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>RightArm</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
         <entry>
           <key>Helmet</key>
-          <value>0</value>
+          <value>35</value>
         </entry>
       </armor>
       <damage_modifier>DAMAGEMODIFIER_GUN_EMPLACEMENT</damage_modifier>

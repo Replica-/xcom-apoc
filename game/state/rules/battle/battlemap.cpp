@@ -586,8 +586,77 @@ bool placeSector(GameState &state, std::vector<sp<BattleMapSector>> &sec_map,
 }
 } // namespace
 
+Vec3<int> BattleMap::getOriginalBattleSize(GameState &state,
+                                           const std::list<StateRef<Agent>> &participants) const
+{
+	// As in the original game (UFO2P.EXE 0xb44c0, called from the generator at 0xb101a): each
+	// map has four sizes in chunks (table 0xdffbc, by map number). A battle with at least 30
+	// units, counting civilians as half, uses the third; 15 or more the second; fewer the
+	// first. The fourth is only used by the scenario editor.
+	static const std::map<int, std::array<Vec3<int>, 3>> sizes = {
+	    {1, {{{2, 2, 1}, {3, 2, 1}, {2, 2, 2}}}},  {2, {{{2, 2, 1}, {2, 3, 1}, {3, 3, 1}}}},
+	    {3, {{{2, 2, 1}, {2, 2, 1}, {3, 2, 1}}}},  {4, {{{2, 2, 1}, {3, 2, 1}, {3, 3, 2}}}},
+	    {5, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}},  {6, {{{3, 2, 1}, {3, 2, 1}, {3, 3, 1}}}},
+	    {7, {{{3, 2, 2}, {3, 2, 2}, {3, 3, 2}}}},  {8, {{{2, 2, 1}, {3, 2, 1}, {3, 3, 1}}}},
+	    {10, {{{2, 2, 1}, {2, 3, 1}, {3, 3, 1}}}}, {11, {{{2, 2, 1}, {3, 2, 1}, {3, 3, 1}}}},
+	    {12, {{{2, 2, 1}, {2, 2, 1}, {3, 2, 1}}}}, {14, {{{2, 2, 1}, {3, 2, 1}, {3, 3, 1}}}},
+	    {15, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}}, {18, {{{2, 2, 1}, {3, 2, 1}, {3, 2, 1}}}},
+	    {19, {{{3, 2, 1}, {3, 3, 1}, {3, 4, 1}}}}, {20, {{{2, 1, 1}, {2, 2, 1}, {2, 2, 1}}}},
+	    {21, {{{2, 2, 1}, {3, 2, 1}, {3, 3, 1}}}}, {22, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}},
+	    {23, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}}, {25, {{{1, 2, 1}, {2, 2, 1}, {2, 2, 1}}}},
+	    {26, {{{2, 1, 1}, {2, 2, 1}, {2, 2, 1}}}}, {27, {{{2, 2, 1}, {2, 3, 1}, {3, 3, 1}}}},
+	    {28, {{{1, 1, 1}, {1, 1, 1}, {1, 2, 1}}}}, {30, {{{1, 1, 1}, {2, 1, 1}, {2, 1, 1}}}},
+	    {32, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}}, {33, {{{2, 1, 1}, {3, 1, 1}, {4, 1, 1}}}},
+	    {35, {{{1, 1, 1}, {1, 2, 1}, {1, 3, 1}}}}, {36, {{{2, 1, 1}, {2, 2, 1}, {3, 2, 1}}}},
+	    {38, {{{2, 2, 2}, {2, 2, 2}, {2, 2, 2}}}}, {39, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}},
+	    {40, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}}, {41, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}},
+	    {42, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}}, {43, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}},
+	    {44, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}}, {45, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}},
+	    {46, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}}, {47, {{{3, 3, 1}, {3, 3, 1}, {3, 3, 1}}}},
+	    {48, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}, {50, {{{2, 2, 1}, {2, 2, 1}, {3, 2, 1}}}},
+	    {51, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}, {52, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}},
+	    {53, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}, {54, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}},
+	    {55, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}, {56, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}},
+	    {57, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}, {58, {{{2, 2, 1}, {2, 2, 1}, {2, 2, 1}}}}};
+
+	// The map's number is the start of its name, as in BATTLEMAP_28slums
+	const UString prefix = "BATTLEMAP_";
+	if (id.length() < prefix.length() + 2 || id.substr(0, prefix.length()) != prefix)
+	{
+		return {0, 0, 0};
+	}
+	const auto digits = id.substr(prefix.length(), 2);
+	if (!isdigit((unsigned char)digits[0]) || !isdigit((unsigned char)digits[1]))
+	{
+		return {0, 0, 0};
+	}
+	auto entry = sizes.find((digits[0] - '0') * 10 + (digits[1] - '0'));
+	if (entry == sizes.end())
+	{
+		return {0, 0, 0};
+	}
+
+	// 0x244524 counts every unit but civilians, 0x24452c the civilians
+	int others = 0;
+	int civilians = 0;
+	for (auto &a : participants)
+	{
+		if (a->owner == state.getCivilian())
+		{
+			civilians++;
+		}
+		else
+		{
+			others++;
+		}
+	}
+	const int count = others + civilians / 2;
+	const int sizeClass = count >= 30 ? 2 : (count >= 15 ? 1 : 0);
+	return entry->second[sizeClass];
+}
+
 bool BattleMap::generateMap(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> &size,
-                            GameState &state, GenerationSize genSize)
+                            GameState &state, GenerationSize genSize, const Vec3<int> *forcedSize)
 {
 	// Vanilla had vertical stacking of sectors planned, but not implemented. I will implement both
 	// algorithms because I think that would be great to have. We could make it an extended game
@@ -636,6 +705,12 @@ bool BattleMap::generateMap(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int>
 	// Vertical stacking is also randomized, and disabled if the map does not allow it
 	allow_vertical_stacking =
 	    allow_vertical_stacking && max_battle_size.z > 1 && randBool(state.rng);
+	// The original's size says whether the map is stacked
+	if (forcedSize)
+	{
+		size_mod = 0;
+		allow_vertical_stacking = forcedSize->z > 1;
+	}
 	// This switch is only relevant if we're vertically stacking
 	require_only_largest_mandatory_sector =
 	    require_only_largest_mandatory_sector && allow_vertical_stacking;
@@ -671,7 +746,7 @@ bool BattleMap::generateMap(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int>
 	}
 
 	// Determine size in chunks
-	size = this->max_battle_size;
+	size = forcedSize ? *forcedSize : this->max_battle_size;
 
 	// Apply vertical stacking flag
 	if (!allow_vertical_stacking)
@@ -1477,41 +1552,67 @@ sp<Battle> BattleMap::createBattle(GameState &state, StateRef<Organisation> prop
 	// Step 01 - 03 : Generate Map
 	sp<Battle> b;
 	sp<Battle> lastB;
+	auto lastDoors = doors;
 	int genSize = 0;
 	GenerationSize genSizeEnum;
-	do
+	// First the size the original game would choose for this many units (#1572). If that map
+	// can't be made or has too little room, fall back to OpenApoc's sizes.
+	if (mission_type != Battle::MissionType::BaseDefense)
 	{
-		// Step 01: Generate map layout
+		auto originalSize = getOriginalBattleSize(state, agents);
+		if (originalSize.x > 0 &&
+		    generateMap(sec_map, size, state, GenerationSize::Normal, &originalSize))
+		{
+			b = fillMap(doors, spawnCivilians, sec_map, size, state, propertyOwner,
+			            target_organisation, agents, player_craft, mission_type,
+			            mission_location_building, mission_location_vehicle);
+			if (!b->initialMapCheck(state, agents))
+			{
+				lastB = b;
+				b = nullptr;
+				lastDoors = doors;
+				doors = std::vector<std::list<std::pair<Vec3<int>, sp<BattleMapPart>>>>(2);
+			}
+		}
+	}
+	while (!b)
+	{
 		genSizeEnum = (GenerationSize)genSize;
 		if (mission_type == Battle::MissionType::BaseDefense)
 		{
 			generateBase(sec_map, size, state, mission_location_building);
 		}
-		else
+		else if (!generateMap(sec_map, size, state, genSizeEnum))
 		{
-			if (!generateMap(sec_map, size, state, genSizeEnum))
+			if (genSizeEnum == GenerationSize::VeryLarge)
 			{
-				continue;
+				break;
 			}
+			genSize++;
+			continue;
 		}
-
-		// Step 02: Fill map with map parts
 		b = fillMap(doors, spawnCivilians, sec_map, size, state, propertyOwner, target_organisation,
 		            agents, player_craft, mission_type, mission_location_building,
 		            mission_location_vehicle);
-
-		// Step 03: Ensure enough space exists
 		if (!b->initialMapCheck(state, agents))
 		{
 			lastB = b;
 			b = nullptr;
+			lastDoors = doors;
+			doors = std::vector<std::list<std::pair<Vec3<int>, sp<BattleMapPart>>>>(2);
 		}
-	} while (!b && genSizeEnum != GenerationSize::VeryLarge && ++genSize);
+		if (genSizeEnum == GenerationSize::VeryLarge)
+		{
+			break;
+		}
+		genSize++;
+	}
 	if (!b)
 	{
 		if (lastB)
 		{
 			b = lastB;
+			doors = lastDoors;
 		}
 		else
 		{

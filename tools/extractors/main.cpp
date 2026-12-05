@@ -8,6 +8,8 @@
 #include "library/strings_format.h"
 #include "tools/extractors/extractors.h"
 #include <SDL_main.h>
+#include <filesystem>
+#include <fstream>
 #include <list>
 
 using namespace OpenApoc;
@@ -129,6 +131,20 @@ std::map<UString, std::function<void(const InitialGameStateExtractor &e)>> thing
 	     {
 		     auto path = outputPath.get() + "/" + sprite_pair.first;
 		     fw().data->writeImage(path, sprite_pair.second);
+	     }
+     }},
+    {"overspawn_sprites",
+     [](const InitialGameStateExtractor &e)
+     {
+	     auto raw = e.extractOverspawnSprites();
+	     auto dir = outputPath.get() + "/overspawn";
+	     std::error_code error;
+	     std::filesystem::create_directories(dir, error);
+	     std::ofstream out(dir + "/overspawn.raw", std::ios::binary);
+	     out.write(reinterpret_cast<const char *>(raw.data()), raw.size());
+	     if (!out)
+	     {
+		     LogError("Failed to write the Overspawn's frames to \"{0}\"", dir);
 	     }
      }},
     {"battle_bullet_sprites",

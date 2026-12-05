@@ -20,6 +20,7 @@
 #include "game/state/shared/organisation.h"
 #include "library/sp.h"
 #include "library/strings_format.h"
+#include <algorithm>
 
 namespace OpenApoc
 {
@@ -277,31 +278,7 @@ void UfopaediaCategoryView::setFormStats()
 
 						if (ref != player)
 						{
-							UString relation;
-							switch (ref->isRelatedTo(player))
-							{
-								case Organisation::Relation::Allied:
-									relation = format(tr("{0}: allied towards: {1}"), ref->name,
-									                  player->name);
-									break;
-								case Organisation::Relation::Friendly:
-									relation = format(tr("{0}: friendly towards: {1}"), ref->name,
-									                  player->name);
-									break;
-								case Organisation::Relation::Neutral:
-									relation = format(tr("{0}: neutral towards: {1}"), ref->name,
-									                  player->name);
-									break;
-								case Organisation::Relation::Unfriendly:
-									relation = format(tr("{0}: unfriendly towards: {1}"), ref->name,
-									                  player->name);
-									break;
-								case Organisation::Relation::Hostile:
-									relation = format(tr("{0}: hostile towards: {1}"), ref->name,
-									                  player->name);
-									break;
-							}
-							orgLabels[0]->setText(relation);
+							orgLabels[0]->setText(ref->getRelationText(player));
 							orgLabels[3]->setText(tr("Alien Infiltration"));
 							orgValues[3]->setText(format("{0}%", ref->infiltrationValue / 2));
 						}
@@ -448,6 +425,45 @@ void UfopaediaCategoryView::setFormStats()
 				case UfopaediaEntry::Data::Equipment:
 				{
 					StateRef<AEquipmentType> ref = {state.get(), data_id};
+					if (ref->type == AEquipmentType::Type::Armor)
+					{
+						// As in the original game (UFO2P.EXE 0x8b89f): the whole set's weight,
+						// then each piece with its armour value, in the item table's order
+						std::vector<StateRef<AEquipmentType>> pieces;
+						for (auto &t : state->agent_equipment)
+						{
+							if (t.second->type == AEquipmentType::Type::Armor &&
+							    t.second->manufacturer == ref->manufacturer)
+							{
+								pieces.emplace_back(state.get(), t.first);
+							}
+						}
+						std::sort(
+						    pieces.begin(), pieces.end(),
+						    [](const StateRef<AEquipmentType> &a, const StateRef<AEquipmentType> &b)
+						    {
+							    return a->listOrder != b->listOrder ? a->listOrder < b->listOrder
+							                                        : a.id < b.id;
+						    });
+						int weight = 0;
+						for (auto &piece : pieces)
+						{
+							weight += piece->weight;
+						}
+						statsLabels[row]->setText(tr("Weight"));
+						statsValues[row++]->setText(Strings::fromInteger(weight));
+						statsLabels[row++]->setText(tr("Protection"));
+						for (auto &piece : pieces)
+						{
+							if (row >= statsLabels.size())
+							{
+								break;
+							}
+							statsLabels[row]->setText(tr(piece->name));
+							statsValues[row++]->setText(Strings::fromInteger(piece->armor));
+						}
+						break;
+					}
 					statsLabels[row]->setText(tr("Weight"));
 					statsValues[row++]->setText(Strings::fromInteger(ref->weight));
 					statsLabels[row]->setText(tr("Size"));
@@ -500,10 +516,6 @@ void UfopaediaCategoryView::setFormStats()
 						statsValues[row++]->setText(tr("Depends on clip"));
 						statsLabels[row]->setText(tr("Fire Rate"));
 						statsValues[row++]->setText(tr("Depends on clip"));
-					}
-					else if (ref->type == AEquipmentType::Type::Armor)
-					{
-						// FIXME: Not implemented
 					}
 					break;
 				}

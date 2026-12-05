@@ -74,6 +74,7 @@
     <member>fundingTerminated</member>
     <member>firstDetection</member>
     <member>nextInvasion</member>
+    <member>alienMassAttack</member>
   </object>
   <object external="true">
     <name>BattleMapTileset</name>
@@ -513,6 +514,7 @@
     <member>missionCounter</member>
     <member>currentPlannedPath</member>
     <member>subvert</member>
+    <member>overspawn</member>
     <member>attackCrashed</member>
     <member>cancelled</member>
   </object>
@@ -854,12 +856,19 @@
     <member>healingBodyPart</member>
     <member>isHealing</member>
     <member>woundTicksAccumulated</member>
+    <member>healingTicksAccumulated</member>
+    <member>secondHealingBodyPart</member>
+    <member>isSecondHealing</member>
+    <member>secondHealingTicksAccumulated</member>
+    <member>firedSinceRegen</member>
     <member>regenTicksAccumulated</member>
     <member>stunDamage</member>
     <member>enzymeDebuffTicksAccumulated</member>
     <member>fireDebuffTicksAccumulated</member>
     <member>enzymeDebuffIntensity</member>
+    <member>enzymeAttacker</member>
     <member>fireDebuffTicksRemaining</member>
+    <member>burningStrength</member>
     <member>moraleState</member>
     <member>moraleStateTicksRemaining</member>
     <member>moraleTicksAccumulated</member>
@@ -884,6 +893,7 @@
     <member>firing_animation_ticks_remaining</member>
     <member>current_hand_state</member>
     <member>target_hand_state</member>
+    <member>holdingAim</member>
     <member>movement_ticks_passed</member>
     <member>movement_sounds_played</member>
     <member>current_movement_state</member>
@@ -935,6 +945,8 @@
     <member>ticksUntilVisible</member>
     <member>frameChangeTicksAccumulated</member>
     <member>nextUpdateTicksAccumulated</member>
+    <member>densityGas</member>
+    <member>densityUpdates</member>
     <member>ownerOrganisation</member>
     <member>ownerUnit</member>
   </object>
@@ -1247,6 +1259,7 @@
     <member>store_space</member>
     <member>armor</member>
     <member>score</member>
+    <member>listOrder</member>
     <member>research_dependency</member>
     <member>two_handed</member>
     <member>bioStorage</member>
@@ -1296,6 +1309,7 @@
     <member>equipscreen_size</member>
     <member>manufacturer</member>
     <member>store_space</member>
+    <member>listOrder</member>
     <member>users</member>
     <member>speed</member>
     <member>projectile_sprites</member>
@@ -1358,6 +1372,7 @@
     <value>Storm</value>
     <value>UnauthorizedVehicle</value>
     <value>Treaty</value>
+    <value>Incite</value>
   </enum>
   <object>
     <name>OrganisationRaid</name>
@@ -1436,6 +1451,9 @@
     <member>raid_missions</member>
     <member>recurring_missions</member>
     <member>vehiclePark</member>
+    <member>vehicleBudgetPercent</member>
+    <member>vehicleShoppingList</member>
+    <member>vehicleBuyLimit</member>
     <member>hirableAgentTypes</member>
   </object>
   <object>
@@ -1468,6 +1486,9 @@
     <member>directional_shadow_sprites</member>
     <member>animation_sprites</member>
     <member>crashed_sprite</member>
+    <member>eatsScenery</member>
+    <member>walk_sprites</member>
+    <member>eat_sprites</member>
     <member>height</member>
     <member>size</member>
     <member>voxelMaps</member>

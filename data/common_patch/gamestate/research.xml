@@ -17,6 +17,14 @@
       </value>
     </entry>
 	<entry>
+      <!-- Completed when the Overspawn is destroyed in the city (UFO2P.EXE 0x57d5b) -->
+      <key>RESEARCH_UNLOCK_OVERSPAWN_AUTOPSY</key>
+      <value>
+		<man_hours>1</man_hours>
+        <hidden>true</hidden>
+      </value>
+    </entry>
+	<entry>
       <key>RESEARCH_UNLOCK_UFO_TYPE_1</key>
       <value>
 		<man_hours>1</man_hours>
@@ -1169,16 +1177,9 @@
       <value>
         <order>10370</order>
         <ufopaedia_entry>PAEDIAENTRY_OVERSPAWN_AUTOPSY</ufopaedia_entry>
-		<dependencies>
-		<items>
-		<agentItemsRequired>
-		<entry><key>AEQUIPMENTTYPE_OVERSPAWN_DEAD</key><value>1</value></entry>
-		</agentItemsRequired>
-		<agentItemsConsumed>
-		<entry><key>AEQUIPMENTTYPE_OVERSPAWN_DEAD</key><value>1</value></entry>
-		</agentItemsConsumed>
-		</items>
-		</dependencies>
+		<!-- As in the original: destroying the Overspawn makes this topic available at once
+		     (UFO2P.EXE 0x57d5b sets topic 34's available flag), with no body to bring home -->
+		<dependencies><research><entry><type>All</type><topics><entry>RESEARCH_UNLOCK_OVERSPAWN_AUTOPSY</entry></topics></entry></research></dependencies>
       </value>
     </entry>
     <entry>

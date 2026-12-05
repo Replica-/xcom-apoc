@@ -40,14 +40,20 @@ namespace OpenApoc
 
 static const unsigned TICKS_REGEN_PER_TURN = TICKS_PER_TURN * 3;
 static const unsigned TICKS_PER_PSI_CHECK = TICKS_PER_SECOND / 2;
-// FIXME: Seems to correspond to vanilla behavior, but ensure it's right
-static const unsigned TICKS_PER_WOUND_EFFECT = TICKS_PER_TURN;
-static const unsigned TICKS_PER_ENZYME_EFFECT = TICKS_PER_SECOND / 9;
+// As in the original game (TACP.EXE 0x22210): a unit loses 1 HP per fatal wound every 100 ticks.
+// In turn-based play the original runs 400 ticks after each round (0xb6f80), so 4 times a turn.
+static const unsigned TICKS_PER_WOUND_EFFECT = 100 * TICKS_MULTIPLIER;
+static const unsigned TICKS_OF_WOUNDS_PER_TURN = 400 * TICKS_MULTIPLIER;
+// A medikit in real time closes one fatal wound every 150 ticks (TACP.EXE 0xa3834)
+static const unsigned TICKS_PER_MEDIKIT_HEAL = 150 * TICKS_MULTIPLIER;
+// As in the original game (TACP.EXE 0xb7001)
+static const unsigned TICKS_PER_ENZYME_EFFECT = 6 * TICKS_MULTIPLIER;
 static const unsigned TICKS_PER_FIRE_EFFECT = TICKS_PER_SECOND;
 // FIXME: Ensure correct
 static const unsigned TICKS_PER_LOWMORALE_STATE = TICKS_PER_TURN;
-// FIXME: Ensure correct
-static const unsigned LOWMORALE_CHECK_INTERVAL = TICKS_PER_TURN;
+// As in the original game (TACP.EXE 0x65609): every 100 ticks in real time; once a turn in
+// turn-based play
+static const unsigned LOWMORALE_CHECK_INTERVAL = 100 * TICKS_MULTIPLIER;
 // How frequently unit tracks its target
 static const unsigned LOS_CHECK_INTERVAL_TRACKING = TICKS_PER_SECOND / 4;
 // How many ticks to skip after weapon that was ready to fire could not fire
@@ -244,8 +250,17 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	BodyPart healingBodyPart = BodyPart::Body;
 	// Is using a medikit
 	bool isHealing = false;
-	// Ticks towards next wound damage or medikit heal application
+	// Ticks towards next wound damage
 	unsigned int woundTicksAccumulated = 0;
+	// Ticks towards next medikit heal application
+	unsigned int healingTicksAccumulated = 0;
+	// As in the original game (TACP.EXE unit bytes +0x480 to +0x486), a medikit in each hand
+	// treats a second body part at the same time, on its own timer
+	BodyPart secondHealingBodyPart = BodyPart::Body;
+	bool isSecondHealing = false;
+	unsigned int secondHealingTicksAccumulated = 0;
+	// Fired a weapon since the last second's stamina update (TACP.EXE unit byte +0x104)
+	bool firedSinceRegen = false;
 	// Ticks towards next regeneration of stats (psi, stamina, stun)
 	unsigned int regenTicksAccumulated = 0;
 	// Stun damage acquired
@@ -254,10 +269,21 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	unsigned int enzymeDebuffTicksAccumulated = 0;
 	// Enzyme debuff intensity remaining
 	int enzymeDebuffIntensity = 0;
+	// Who applied the enzyme, credited with what it does (TACP.EXE unit word +0x25c)
+	StateRef<BattleUnit> enzymeAttacker;
 	// Ticks accumulated towards next fire hit
 	unsigned int fireDebuffTicksAccumulated = 0;
-	// Fire debuff intensity remaining
+	// Fire debuff intensity remaining (kept for old saves; burningStrength drives burning now)
 	unsigned int fireDebuffTicksRemaining = 0;
+	// How hard the unit is burning (TACP.EXE unit byte +0x82): each second it deals
+	// (strength + 19) / 20 damage and drops by 4
+	int burningStrength = 0;
+	static constexpr int BURNING_LOSS_PER_SECOND = 4;
+	// Fire is lit on a unit only by a blast stronger than this (TACP.EXE 0x7d0c5)
+	static constexpr int BURNING_MIN_BLAST = 24;
+	// The peak of the original's fire curve (TACP.EXE 0x293050), for a unit lit by standing in
+	// fire, as OpenApoc's fire doesn't follow that curve
+	static constexpr int BURNING_FROM_FIRE = 75;
 	// State of unit's morale
 	MoraleState moraleState = MoraleState::Normal;
 	// How much time unit has to spend in low morale state
@@ -284,6 +310,39 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	ReserveShotMode reserve_shot_mode = ReserveShotMode::None;
 	KneelingMode reserve_kneel_mode = KneelingMode::None;
 
+	// Body state the behaviour AI wants while the unit idles in a fight: popping up from cover to
+	// shoot or ducking behind it, as the original does with its own field for it (TACP.EXE unit
+	// +0x228, set by 0x6a730). It overrides the stance the modes above would give, and is dropped
+	// when the unit moves or its stance modes change. Not saved: it is only kept during a fight
+	bool aiStanceSet = false;
+	BodyState aiStance = BodyState::Standing;
+	void setAIStance(BodyState state);
+	void clearAIStance() { aiStanceSet = false; }
+
+	// More of the original's behaviour AI state, none of it saved (it only lasts through a fight):
+	// The AI has the unit run whatever its movement mode (TACP.EXE unit +0x21e set to 2 while the
+	// player's mode, +0x224, stays as it is)
+	bool aiRunning = false;
+	// Until this tick the unit follows the player's last order before its behaviour takes over
+	// (+0x28a, counted down every tick)
+	uint64_t aiObeyUntil = 0;
+	// Where the player last sent the unit, or where it started (+0xd2/+0xd4); -1 if not known yet
+	Vec3<int> orderedPosition = {-1, -1, -1};
+	// The spot the AI picked for the unit to fight from (+0x2a0, found by 0x673a0)
+	bool aiSpotSet = false;
+	Vec3<int> aiSpot = {0, 0, 0};
+	// The player ordered an attack on focusUnit, and the AI hasn't acted on it yet
+	bool aiAttackOrdered = false;
+	// The player gave a move order whose destination the AI hasn't read yet
+	bool aiMoveOrdered = false;
+	// The AI moved the unit away from where the player sent it, to take it back there once the
+	// fight is over (the original resumes the move to the unit's goal, 0x66e10)
+	bool aiDisplaced = false;
+	// The behaviour setting as the original numbers it (+0x222): 0 evasive, 1 normal, 2 aggressive
+	int originalBehaviour() const;
+	// The player gave the unit an order: to move to a place, or to attack its focus
+	void notifyPlayerOrder(GameState &state, bool attack, Vec3<int> target = {-1, -1, -1});
+
 	// Body
 
 	// Time, in game ticks, until body animation is finished
@@ -305,6 +364,9 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	unsigned int firing_animation_ticks_remaining = 0;
 	HandState current_hand_state = HandState::AtEase;
 	HandState target_hand_state = HandState::AtEase;
+	// The player readied the weapon (right click in fire mode, #1395): keep it raised until the
+	// unit moves
+	bool holdingAim = false;
 
 	// Movement
 
@@ -402,6 +464,11 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	int getAttackCost(GameState &state, AEquipment &item, Vec3<int> tile);
 	// Set unit's focus (RT)
 	void setFocus(GameState &state, StateRef<BattleUnit> unit);
+	// Turn to face the target and raise the weapon in hand without firing (#1395). Returns false
+	// if the unit holds nothing it can fire.
+	bool readyWeapon(GameState &state, Vec3<int> target);
+	// Whether the unit holds a weapon it can fire
+	bool hasFirableWeaponInHand(GameState &state) const;
 	// Start attacking a unit
 	bool startAttacking(GameState &state, StateRef<BattleUnit> unit,
 	                    WeaponStatus status = WeaponStatus::FiringBothHands);
@@ -420,9 +487,16 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Clear LOF means no friendly fire and no map part in between
 	// Clear LOS means nothing in between
 	bool hasLineToUnit(const sp<BattleUnit> unit, bool useLOS = false) const;
+	// True if no unit of this unit's side (or a neutral one) is in the line of fire to the target;
+	// map parts in the way don't count, as the shot just hits them
+	bool hasUnitLineToUnit(const sp<BattleUnit> unit) const;
 	// Clear LOF means no friendly fire and no map part in between
 	// Clear LOS means nothing in between
 	bool hasLineToPosition(Vec3<float> targetPosition, bool useLOS = false) const;
+	// Line of fire from a given point instead of the muzzle
+	bool hasLineFromPosition(Vec3<float> from, Vec3<float> targetPosition) const;
+	// Where the muzzle would be in the given body state
+	Vec3<float> getMuzzleLocation(BodyState bodyState) const;
 
 	// Psi
 	// Get chance of psi attack to succeed
@@ -446,6 +520,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	bool useItem(GameState &state, sp<AEquipment> item);
 	// Use medikit on bodypart
 	bool useMedikit(GameState &state, BodyPart part);
+	// Medikits held in the unit's hands
+	int countMedikitsInHand() const;
 	// Use brainsucker ability
 	bool useBrainsucker(GameState &state);
 	// Use unit spawner (suicide)
@@ -593,6 +669,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	             bool ignoreShootReserve = false, bool allowInterrupt = false);
 	// Spend all remaining TUs for the unit
 	void spendRemainingTU(GameState &state, bool allowInterrupt = false);
+	// Turn-based: the gas and burning doses for spending this many TU (original's 0xbae4e)
+	void applyGasDoses(GameState &state, int timeUnits);
 	// Do routine that must be done at unit's turn start
 	// Called after updateTB was called
 	void beginTurn(GameState &state);

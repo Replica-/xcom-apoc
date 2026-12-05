@@ -45,6 +45,7 @@ void dumpOptionsToLog()
 	dumpOption(screenScaleXOption);
 	dumpOption(screenScaleYOption);
 	dumpOption(screenAutoScale);
+	dumpOption(screenUIScaleOption);
 	dumpOption(languageOption);
 	dumpOption(mouseCaptureOption);
 
@@ -233,6 +234,9 @@ ConfigOptionBool screenAutoScale(
     "Framework.Screen", "AutoScale",
     tr("Automatically scale up game viewport for modern screens (overrides ScaleX and ScaleY)"),
     false);
+ConfigOptionInt screenUIScaleOption(
+    "Framework.Screen", "UIScale",
+    tr("Draw the game's screens this much larger (percent, 100 is the original size)"), 120);
 ConfigOptionString languageOption("Framework", "Language",
                                   tr("The language used ingame (empty for system default)"), "");
 

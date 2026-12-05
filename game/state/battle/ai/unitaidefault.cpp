@@ -98,9 +98,14 @@ std::tuple<AIDecision, bool> UnitAIDefault::think(GameState &state, BattleUnit &
 			auto &enemies = state.current_battle->visibleEnemies[u.owner];
 			auto e1 = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
 			auto e2 = u.agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
+			// In turn-based play an evasive unit doesn't fire when it reacts, as in the original
+			// (TACP.EXE 0xbd3e0): it only turns to face the enemy
+			const bool evasiveReaction =
+			    !realTime && u.owner != state.current_battle->currentActiveOrganisation &&
+			    u.behavior_mode == BattleUnit::BehaviorMode::Evasive;
 			// Cannot or forbidden to attack:	Turn to enemy
 			if (u.fire_permission_mode == BattleUnit::FirePermissionMode::CeaseFire ||
-			    ((!e1 || !e1->canFire(state)) && (!e2 || !e2->canFire(state))))
+			    evasiveReaction || ((!e1 || !e1->canFire(state)) && (!e2 || !e2->canFire(state))))
 			{
 				if (ticksAutoTurnAvailable <= state.gameTime.getTicks() && !u.isMoving())
 				{

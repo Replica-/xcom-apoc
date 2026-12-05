@@ -434,8 +434,13 @@ void AEquipment::updateInner(GameState &state, unsigned int ticks)
 		}
 		else
 		{
+			// As in the original game (TACP.EXE 0x65b69), a disruptor shield regains a point
+			// every second
+			const unsigned interval = type->type == AEquipmentType::Type::DisruptorShield
+			                              ? TICKS_PER_SECOND
+			                              : TICKS_PER_RECHARGE;
 			recharge_ticks_accumulated += ticks;
-			if (recharge_ticks_accumulated > TICKS_PER_RECHARGE)
+			if (recharge_ticks_accumulated > interval)
 			{
 				recharge_ticks_accumulated = 0;
 				ammo += payload->recharge;

@@ -75,6 +75,11 @@ class Framework
 	void displaySetIcon(sp<RGBImage> icon);
 	bool displayHasWindow() const;
 	void *getWindowHandle() const;
+	// Switch the window between windowed and full screen (Alt+Enter). The game keeps its
+	// display size and is stretched to fill the window.
+	void displayToggleFullscreen();
+	// Pick up a new window size after the window changed
+	void displayWindowSizeChanged();
 
 	// Map coordinates from window to display, for scaled displays
 	int coordWindowToDisplayX(int x) const;

@@ -409,7 +409,8 @@ void Framework::run(sp<Stage> initialStage)
 			{
 				RendererSurfaceBinding scaleBind(*this->renderer, p->defaultSurface);
 				this->renderer->clear();
-				this->renderer->drawScaled(p->scaleSurface, {0, 0}, p->windowSize);
+				this->renderer->drawScaled(p->scaleSurface, {0, 0},
+				                           Vec2<int>(p->defaultSurface->size));
 			}
 			{
 				this->renderer->flush();
@@ -548,6 +549,23 @@ void Framework::translateSdlEvents()
 				// FIXME: Do nothing?
 				break;
 			case SDL_KEYDOWN:
+				if ((e.key.keysym.mod & KMOD_ALT) && e.key.keysym.sym == SDLK_F4)
+				{
+					// Alt+F4 quits
+					fwE = new DisplayEvent(EVENT_WINDOW_CLOSED);
+					pushEvent(up<Event>(fwE));
+					break;
+				}
+				if ((e.key.keysym.mod & KMOD_ALT) &&
+				    (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER))
+				{
+					// Alt+Enter switches between windowed and full screen
+					if (!e.key.repeat)
+					{
+						displayToggleFullscreen();
+					}
+					break;
+				}
 				fwE = new KeyboardEvent(EVENT_KEY_DOWN);
 				fwE->keyboard().KeyCode = e.key.keysym.sym;
 				fwE->keyboard().ScanCode = e.key.keysym.scancode;
@@ -665,6 +683,9 @@ void Framework::translateSdlEvents()
 				// Window events get special treatment
 				switch (e.window.event)
 				{
+					case SDL_WINDOWEVENT_SIZE_CHANGED:
+						displayWindowSizeChanged();
+						break;
 					case SDL_WINDOWEVENT_RESIZED:
 						// FIXME: Do we care about SDL_WINDOWEVENT_SIZE_CHANGED?
 						fwE = new DisplayEvent(EVENT_WINDOW_RESIZE);
@@ -908,8 +929,11 @@ void Framework::displayInitialise()
 	int scaleX = Options::screenScaleXOption.get();
 	int scaleY = Options::screenScaleYOption.get();
 	const bool autoScale = Options::screenAutoScale.get();
+	// UI scale: percent by which everything is drawn larger (the game draws to a smaller
+	// surface that is stretched to the window)
+	const int uiScale = std::clamp(Options::screenUIScaleOption.get(), 50, 400);
 
-	if (scaleX != 100 || scaleY != 100 || autoScale)
+	if (scaleX != 100 || scaleY != 100 || autoScale || uiScale != 100)
 	{
 		float scaleXFloat = (float)scaleX / 100.0f;
 		float scaleYFloat = (float)scaleY / 100.0f;
@@ -919,6 +943,8 @@ void Framework::displayInitialise()
 			scaleYFloat = scaleXFloat = (float)referenceWidth / p->windowSize.x;
 			LogInfo("Autoscaling enabled, scaling by ({0},{1})", scaleXFloat, scaleYFloat);
 		}
+		scaleXFloat *= 100.0f / (float)uiScale;
+		scaleYFloat *= 100.0f / (float)uiScale;
 
 		p->displaySize.x = (int)((float)p->windowSize.x * scaleXFloat);
 		p->displaySize.y = (int)((float)p->windowSize.y * scaleYFloat);
@@ -938,6 +964,47 @@ void Framework::displayInitialise()
 		p->displaySize = p->windowSize;
 	}
 	this->cursor.reset(new ApocCursor(this->data->loadPalette("xcom3/tacdata/tactical.pal")));
+}
+
+void Framework::displayToggleFullscreen()
+{
+	if (!p->window)
+	{
+		return;
+	}
+	const bool fullscreen = SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN;
+	if (SDL_SetWindowFullscreen(p->window, fullscreen ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
+	{
+		LogWarning("Failed to switch full screen: {0}", SDL_GetError());
+		return;
+	}
+	displayWindowSizeChanged();
+}
+
+void Framework::displayWindowSizeChanged()
+{
+	if (!p->window || !p->defaultSurface)
+	{
+		return;
+	}
+	int width, height;
+	SDL_GetWindowSize(p->window, &width, &height);
+	int drawWidth, drawHeight;
+	SDL_GL_GetDrawableSize(p->window, &drawWidth, &drawHeight);
+	if (width <= 0 || height <= 0 || drawWidth <= 0 || drawHeight <= 0)
+	{
+		return;
+	}
+	p->windowSize = {width, height};
+	p->defaultSurface->size = {(unsigned)drawWidth, (unsigned)drawHeight};
+	// The game's screen keeps its size: once the window differs it is drawn to its own
+	// surface and stretched to fit
+	if (!p->scaleSurface && (p->defaultSurface->size.x != (unsigned)p->displaySize.x ||
+	                         p->defaultSurface->size.y != (unsigned)p->displaySize.y))
+	{
+		p->scaleSurface = mksp<Surface>(p->displaySize);
+	}
+	setMouseGrab();
 }
 
 void Framework::displayShutdown()

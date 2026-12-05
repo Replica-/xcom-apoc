@@ -105,12 +105,12 @@ void InGameOptions::loadList()
 	{
 		auto checkBox = mksp<CheckBox>(fw().data->loadImage("BUTTON_CHECKBOX_TRUE"),
 		                               fw().data->loadImage("BUTTON_CHECKBOX_FALSE"));
-		checkBox->Size = {240, listControl->ItemSize};
+		checkBox->Size = {listControl->Size.x, listControl->ItemSize};
 		UString full_name = p.first + "." + p.second;
 		checkBox->setData(mksp<UString>(full_name));
 		checkBox->setChecked(config().getBool(full_name));
 		auto label = checkBox->createChild<Label>(config().describe(p.first, p.second), font);
-		label->Size = {216, listControl->ItemSize};
+		label->Size = {listControl->Size.x - 24, listControl->ItemSize};
 		label->Location = {24, 0};
 		label->ToolTipText = config().describe(p.first, p.second);
 		label->ToolTipFont = font;

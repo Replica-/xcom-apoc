@@ -45,6 +45,9 @@ class VEquipmentType : public StateObject<VEquipmentType>
 	Vec2<int> equipscreen_size = {0, 0};
 	StateRef<Organisation> manufacturer;
 	int store_space = 0;
+	// Position in the original game's equipment table; the equipment screen lists items in this
+	// order (#740). Types that aren't in that table come after it.
+	int listOrder = 100000;
 	std::set<User> users;
 
 	// Weapons

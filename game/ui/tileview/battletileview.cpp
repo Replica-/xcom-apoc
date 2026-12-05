@@ -414,6 +414,17 @@ void BattleTileView::eventOccurred(Event *e)
 
 void BattleTileView::render()
 {
+	if (hideDisplay)
+	{
+		// The "not your turn" screen isn't part of the map, so it isn't zoomed
+		renderMap();
+		return;
+	}
+	renderZoomed(*fw().renderer, [this]() { renderMap(); });
+}
+
+void BattleTileView::renderMap()
+{
 	Renderer &r = *fw().renderer;
 	r.clear();
 	r.setPalette(this->pal);

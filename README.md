@@ -2,9 +2,9 @@
 
 ## This fork: closer to the original game
 
-The `vanilla-mode` branch of this fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
+This fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
 
-Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle.
+Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music` and `test_overspawn` also run with `ctest`. `test_battle_ai`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
 
 **Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
 
@@ -21,11 +21,32 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
   * organisations are taken over at the original's chance and pace;
   * aliens grow in buildings and lay Queenspawn eggs;
   * aliens move between neighbouring buildings;
-  * alien buildings are spotted on the original's timers.
+  * alien buildings are spotted on the original's timers;
+  * a landing UFO adds at most 100 aliens of each type to a building;
+  * a crashed UFO left to self-destruct sends its aliens into the nearest building (#433);
+  * the infiltration graph shows the original's 56 days as curves, at the original's scale (#1211, #1537).
+* **Relations:** the relation bands match the original (−50 is hostile, −25 unfriendly). The bribe screen and Ufopaedia name the long-term relation, and say "formerly" when the current one has moved away from it (#1457).
+* **Organisation vehicles:** organisations buy their combat vehicles every hour with their own money, at the original's budget shares and limits, instead of getting made-up fleets for free.
+* **Organisation missions and illegal flyers:** attacks, raids, treaties and illegal flyers come from the original's mission tables, which lean more hostile on harder difficulties. At most 10 are pending in the city, and an illegal flyer mission sends at most 2 craft, so the city no longer fills with illegal flyers later in the game (#1714).
+* **UFO launches:** after the first one, UFO missions come every 24 to 72 hours, as in the original, instead of every 24 to 96. Destroying the alien Control Chamber brings the original's counterattack: the next launch sends up to 20 UFOs of every type but the probe to attack the city, if the aliens have at least 10 (#263). Destroying the Control Chamber is also what stops the alien fleet growing, as in the original; upstream had picked the Organic Factory.
+* **The Overspawn:** Overspawn missions now drop the original's giant creature instead of just attacking. An Alien Mothership flies over a building and leaves the Overspawn on open ground beside it. It then walks from building to building, eating through any walls in its way; each tile it eats counts as an attack on the building's owner and as damage to the city. Every armed craft in the city fires at it, whatever its owner thinks of the aliens. Once it's destroyed, by anyone, the Overspawn Autopsy can be researched straight away, as in the original; there's no body to bring home. Its look in the game hasn't been checked yet. It needs the data extracted again, which the build does.
+* **Defence arrays:** a Laser or Plasma Defence Array now shoots down incoming missiles even when the craft carries other weapons too. Before, it only worked if it was the last weapon fitted (#1088). As in the original, it goes for the nearest missile aimed at your own or an allied craft, whoever fired it, and leaves missiles aimed at others alone. It never fires at craft.
+* **Damaged craft:** an X-COM craft with no target heads home when a hit takes it below its attack mode's share of its constitution (75% evasive, 50% defensive, 25% standard, 15% aggressive), with the original's "returning to base as damaged" message.
 * **Score:**
   * the "Alien Buildings Destroyed" category;
   * the final score on the end screens;
   * each promotion makes an agent worth 2 more points.
+* **Mission briefings:** the briefing screen shows the original's text and picture for each kind of mission, read from your own copy of the game (#549).
+* **End of the game:** after the final message, the original's defeat or victory movie plays.
+* **Alien takeover:** when the aliens take over an organisation, the original's ALIEN TAKEOVER message is shown instead of a one-line notice.
+* **Equipment screens:** base stores are listed in the original's order, each weapon followed by its ammo, instead of alphabetically.
+* **Alien containment:** when new specimens put containment over capacity, the game pauses until you destroy some, as in the original (#369).
+* **Unresearched alien items** show as "Alien Artifact", vehicle ammo included (#735).
+* **Vehicle numbers:** X-COM's vehicles are numbered per type, separately from other organisations' (#1404).
+* **City damage:** damage done by other organisations is no longer blamed on X-COM (#776).
+* **Raids** are sized by the number of vehicles, not of vehicle types (#999).
+* **Lost bases:** a message box says when an X-COM base is destroyed (#1198).
+* **Equipment templates:** applying one with no suitable clips in stores gives an unloaded weapon, not one that claims to be loaded with 0 rounds.
 * **Fixes:** many city crashes and wrong behaviours, from issues on the OpenApoc tracker.
 
 **Battles:**
@@ -36,17 +57,57 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
   * destroyed equipment isn't counted as lost.
 * **Damage:**
   * armour wears down by the original's formula, including aliens' natural armour;
-  * a hit that breaks a shield goes through;
-  * hits to the head or an arm are capped at a third of the unit's health;
-  * fatal wound chances follow the original.
+  * a hit that breaks a shield goes through, and shields recharge a point a second in real time;
+  * hits to a leg or an arm are capped at a third of the unit's health;
+  * natural armour is read in the original's body-part order, which had the legs and head swapped;
+  * fatal wound chances follow the original;
+  * wounded units bleed at the original's rate, 4 times a turn in turn-based play, and medikits heal on their own timer, never past maximum health. In turn-based play a medikit closes a wound but heals no health, as in the original. With a medikit in each hand, two body parts are treated at once.
+* **Mind shield:** holding one adds 30 psi defence, as in the original, and the bonus wears off slowly once it's put away.
+* **Entropy enzyme:** it eats armour first, then carried items (not the aliens' own weapons), then the body, at the original's rate.
 * **Stun and explosions:** stun weapons follow their own rules, and stun builds up to at most 255. Explosions add a separate stun hit.
+* **Blast size:** explosions spread as far as in the original. They lose at least a tenth of their power each tile, and diagonal and vertical steps cost what they did in the original. Blasts no longer stop a tile short. Gas only fills tiles where the blast is strong enough. High explosive leaves smoke only where it breaks walls and objects, not a cloud over the whole blast.
+* **Gas:** smoke, alien gas and stun gas spread as in the original. Each tile holds a density of up to 63, shares it with a random neighbour every 2 seconds, and thins as it spreads, instead of lasting a fixed time. Units in gas take the original's dose every second: a little stun from smoke, damage from alien gas, heavy stun from stun gas. In turn-based play the doses come as a unit spends its time units, 25 for a whole turn, as in the original. Stun gas also hides units, at half smoke's strength.
+* **Burning:** a unit set alight burns at the blast's strength, taking a little less damage each second until it goes out, instead of 5–10 damage a second for 20 seconds. Smoke and gas help put it out.
+* **Battle map size:** a building's map is the size the original picks for the number of units in the battle, from its own table, instead of nearly always the smallest that fits. Bigger fights get bigger maps (#1572). Alien buildings use the original's extra filler rooms (the 59ALIEN1 and 60ALIEN2 sectors), which OpenApoc never loaded, so they're the original's 3×3 size.
+* **Readying a weapon:** with a weapon selected, a right click turns the agent to the spot and raises the weapon without firing, as in the original. It stays raised until the agent moves (#1395).
+* **Where X-COM start:** each squad enters from its own side of the map while there's one free, within 6 tiles of that edge, as in the original, instead of all squads possibly starting at the same edge.
+* **Battle music:** the music follows the fighting, as in the original (#618). While none of your units can see an enemy, it plays the tense pieces; once one is in sight it switches straight to the action pieces, and it only calms down again after a piece has played for about 26 seconds. Pieces are picked from the original's tables and never repeat back to back. The Action music switch on the in-game Options screen turns the action pieces off. A change of mood fades the music out and the new piece in at the original's rate: about 3 seconds out into action music, 5 into tension.
+* **UFO doors:** the Bomber's and Escort's doors now open and close as a unit walks through, like the other UFOs' doors. Their map data didn't say which picture the door opens into (#1351).
+* **Base turrets:** they fire a Megapol plasma gun or a disruptor gun with the original's stats, and have its accuracy and armour, instead of much stronger made-up weapons.
+* **Starting weapons:** they come loaded, the autocannon with AP rounds, as in the original.
+* **Ufopaedia armour pages:** they show the set's total weight and each piece's protection, as the original does, instead of nothing (#428).
 * **Firing accuracy:** the health, both-hands and Brainsucker penalties follow the original.
+* **Ducking behind cover:** in real time a unit on the normal behaviour setting that stands behind cover and sees an enemy pops up to fire, kneeling if that's enough to get a line of fire and standing if not. When it has nothing left to shoot it ducks back down, kneeling, or lying down behind low cover if its stance is set to prone or kneeling. About a second and a half after the enemy is gone it goes back to the stance you set. This is the original's "normal" behaviour, which aliens use too.
+* **Evasive and aggressive agents:** the behaviour setting now does what it did in the original in real time.
+  * An evasive agent facing an enemy falls back, at a run, to the best spot near it to fight from, picked by the original's own search. That's a tile next to cover that hides it from the enemies facing it, not far from where you sent it. It runs whenever it moves in a fight, without changing the movement mode you set.
+  * An aggressive agent you've ordered to attack an enemy (right-click) goes after it until it can shoot, then stops and fires.
+  * Any agent ordered to attack an enemy it can't shoot from where it stands now moves towards it; before, it just stood there.
+  * After you give an order in a fight, the agent follows it for a moment before its setting takes over again: 1.7 seconds when evasive, 2.8 normal, 3.9 aggressive.
+  * A normal agent in a fight moves to the best spot next to it and holds it while it has an enemy. If it has no line of fire from there, it steps out to the next tile that has one, fires, and runs back when there's nothing left to shoot. Once the fight is over it walks back to where you sent it.
 * **Morale:**
   * wounds and deaths change morale as in the original;
   * units panic at morale 30 or less;
-  * the panic, freeze or berserk state depends on how low morale is.
-* **Matching rules:** reaction fire, recovery each second and psi attack chances were checked against the original and already matched.
-* **Fixes:** several battle crashes, units getting stuck, and wrong turret and autocannon weapons.
+  * the panic, freeze or berserk state depends on how low morale is;
+  * Multiworm eggs, Chrysalises, Queenspawn and base turrets freeze instead of panicking.
+* **Difficulty:** aliens and other units the battle creates get more health, reactions, stamina, accuracy, psi and natural armour on harder difficulties, as in the original.
+* **Time units:**
+  * a fatal leg wound costs 10 TU each turn, and a unit never has fewer than 10;
+  * a new turn-based battle starts every unit with a quarter of its TU, so the side that doesn't move first reacts weakly on the first turn;
+  * stamina comes back at the start of each turn by the original's formula, much faster than before, and less for the TU spent.
+* **After a battle:** bravery improves by the original's rule. Speed doesn't improve, because the original loses that gain.
+* **Firing at a seen target:** a unit ordered to attack a unit it can see fires even over low cover, and the shot hits the cover, as in the original (#357). It still won't shoot through its own side's units.
+* **AI grenades:** before throwing an explosive, the AI checks what the blast would do at the target and holds back if it would hit its own side, as the original does by stance (#340).
+* **Reaction fire:** in turn-based play a reacting unit fires once and hands the turn back, as in the original, instead of firing until a TU limit runs out. This also stops Hyperworms biting endlessly (#1324).
+* **Evasive units in reactions:** in turn-based play a unit set to evasive doesn't return fire when it reacts on the other side's turn; it turns to face the enemy instead, as in the original. Normal and aggressive units still fire.
+* **Matching rules:** who gets to react, recovery each second and psi attack chances were checked against the original and already matched.
+* **Fixes:** several battle crashes, units getting stuck, and a destroyed turret's gun turning up in base stores.
+
+**Controls and window** (conveniences, not from the original):
+* **Zoom:** the mouse wheel zooms the city map in and out around the mouse, from half size to three times. In battle the wheel changes which floors are shown, and Ctrl and the wheel zoom (the wheel alone zooms if the "vertical scroll" option is off).
+* **Alt+Enter** switches between a window and full screen. **Alt+F4** quits.
+* **No console window:** on Windows the game starts without the black console window. The log is still written to the log file.
+* **UI scale:** the game's screens are drawn 20% larger by default. Change it under More Options > General (50% to 300%, 100% is the original size); it takes effect after a restart. It is `Framework.Screen.UIScale` in the settings file.
+* **More Options in tabs:** the screen is wider and split into Battlescape, Cityscape, Interface, Tweaks and General tabs, with one long list per tab. The number options on the Tweaks tab (tile repair, repair cost) now show their arrows and names; before, they were cut off.
 
 
 > OpenApoc is an open-source re-implementation of the original [X-COM: Apocalypse](https://www.ufopaedia.org/index.php/Apocalypse), that requires the original files to run, licensed under the GPL3 and written in C++ / SDL2. It was originally founded by PmProg in July 2014, and has since grown a significant [community](https://www.ufopaedia.org/index.php/Credits_(OpenApoc)).

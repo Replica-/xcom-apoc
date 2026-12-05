@@ -64,6 +64,8 @@ void BribeScreen::updateInfo()
 			bribe = 0;
 			LogError(offer);
 	}
+	// The text names the long-term relation, as in the original game
+	relationship = organisation->getRelationText(state->getPlayer());
 
 	if (organisation->takenOver)
 	{

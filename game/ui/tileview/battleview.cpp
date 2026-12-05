@@ -1300,7 +1300,7 @@ BattleView::~BattleView() = default;
 void BattleView::begin()
 {
 	BattleTileView::begin();
-	fw().jukebox->play(JukeBox::PlayList::Tactical);
+	music.start(*state, battle);
 	uiTabsRT[0]->findControl("BUTTON_LAYER_1")->setVisible(maxZDraw >= 1);
 	uiTabsRT[0]->findControl("BUTTON_LAYER_2")->setVisible(maxZDraw >= 2);
 	uiTabsRT[0]->findControl("BUTTON_LAYER_3")->setVisible(maxZDraw >= 3);
@@ -1444,6 +1444,8 @@ void BattleView::update()
 
 	// Parent update
 	BattleTileView::update();
+
+	music.update(*state, battle);
 
 	// Update debug menu
 	if (!config().getBool("OpenApoc.NewFeature.DebugCommandsVisible"))
@@ -1733,7 +1735,9 @@ void BattleView::update()
 						if (unit->fatalWounds[p] > 0)
 						{
 							medikitBodyParts[right][p]
-							                [unit->isHealing && p == unit->healingBodyPart]
+							                [(unit->isHealing && p == unit->healingBodyPart) ||
+							                 (unit->isSecondHealing &&
+							                  p == unit->secondHealingBodyPart)]
 							                    ->setVisible(true);
 						}
 					}
@@ -2554,6 +2558,12 @@ void BattleView::orderMove(Vec3<int> target, bool strafe, bool demandGiveWay)
 	                                u->agent->getAllowedFacings(), u->goalFacing))
 	           : 0;
 
+	// The behaviour AI follows the player's order for a while before it takes over again
+	for (auto &unit : battle.battleViewSelectedUnits)
+	{
+		unit->notifyPlayerOrder(*state, false, target);
+	}
+
 	if (battle.battleViewGroupMove && battle.battleViewSelectedUnits.size() > 1 && !runAway)
 	{
 		battle.groupMove(*state, battle.battleViewSelectedUnits, target, facingDelta,
@@ -2721,7 +2731,6 @@ void BattleView::orderUse(bool right, bool automatic)
 		// Usable items that have no automatic mode
 		case AEquipmentType::Type::MotionScanner:
 		case AEquipmentType::Type::MediKit:
-		case AEquipmentType::Type::MindShield:
 			if (automatic)
 			{
 				break;
@@ -2734,7 +2743,8 @@ void BattleView::orderUse(bool right, bool automatic)
 		case AEquipmentType::Type::Spawner:
 			unit->useItem(*state, item);
 			break;
-		// Items that do nothing
+		// Items that do nothing (a mind shield works just by being held, as in the original)
+		case AEquipmentType::Type::MindShield:
 		case AEquipmentType::Type::AlienDetector:
 		case AEquipmentType::Type::Ammo:
 		case AEquipmentType::Type::Armor:
@@ -2974,6 +2984,8 @@ void BattleView::orderFocus(StateRef<BattleUnit> u)
 	for (auto &unit : battle.battleViewSelectedUnits)
 	{
 		unit->setFocus(*state, u);
+		// An attack order: the unit goes after the target (TACP.EXE 0x3df95)
+		unit->notifyPlayerOrder(*state, true);
 	}
 }
 
@@ -3049,7 +3061,7 @@ void BattleView::eventOccurred(Event *e)
 			// cursor
 			// on top of the ground
 			setSelectedTilePosition(screenToTileCoords(
-			    Vec2<float>((float)e->mouse().X, (float)e->mouse().Y + 4) - screenOffset,
+			    screenToViewCoords(e->mouse().X, e->mouse().Y) + Vec2<float>{0, 4} - screenOffset,
 			    (float)getZLevel() - 1.0f));
 			// do not return, pass on to allow scrolling
 			break;
@@ -3622,9 +3634,20 @@ bool BattleView::handleKeyDown(Event *e)
 
 void BattleView::handleMouseScroll(Event *e)
 {
-	if (config().getBool("OpenApoc.NewFeature.BattlescapeVertScroll"))
+	int wheelDelta = e->mouse().WheelVertical;
+	if (modifierLCtrl || modifierRCtrl ||
+	    !config().getBool("OpenApoc.NewFeature.BattlescapeVertScroll"))
 	{
-		int wheelDelta = e->mouse().WheelVertical;
+		// Ctrl and the wheel zoom the map in and out around the mouse (and so does the wheel
+		// alone when it isn't set to change floors)
+		if (wheelDelta != 0)
+		{
+			zoomBy(wheelDelta > 0 ? 1 : -1, {e->mouse().X, e->mouse().Y});
+		}
+		return;
+	}
+	// The wheel changes which floors are shown
+	{
 		if (wheelDelta > 0)
 		{
 			setZLevel(getZLevel() + 1);
@@ -3679,7 +3702,7 @@ bool BattleView::handleMouseDown(Event *e)
 	{
 		Vec2<float> screenOffset = {getScreenOffset().x, getScreenOffset().y};
 		auto clickTile =
-		    screenToTileCoords(Vec2<float>{e->mouse().X, e->mouse().Y} - screenOffset, 0.0f);
+		    screenToTileCoords(screenToViewCoords(e->mouse().X, e->mouse().Y) - screenOffset, 0.0f);
 		setScreenCenterTile(Vec2<float>{clickTile.x, clickTile.y});
 		return true;
 	}
@@ -4037,6 +4060,13 @@ bool BattleView::handleMouseDown(Event *e)
 					}
 					case Event::MouseButton::Right:
 					{
+						// As in the original game (#1395): with a weapon selected, a right click
+						// readies it, turning to face the spot with the weapon raised
+						auto aimAt = attackTarget ? (Vec3<int>)attackTarget->position : t;
+						for (auto &unit : battle.battleViewSelectedUnits)
+						{
+							unit->readyWeapon(*state, aimAt);
+						}
 						if (selectionState != BattleSelectionState::FireAny)
 						{
 							selectionState = BattleSelectionState::Normal;
@@ -4711,6 +4741,7 @@ AgentEquipmentInfo BattleView::createItemOverlayInfo(bool rightHand)
 						break;
 				}
 				a.selected = e->inUse || e->primed ||
+				             e->type->type == AEquipmentType::Type::MindShield ||
 				             (u->psiStatus != PsiStatus::NotEngaged && e->type == u->psiItem) ||
 				             (selectionState == BattleSelectionState::FireRight && rightHand) ||
 				             (selectionState == BattleSelectionState::FireLeft && !rightHand) ||

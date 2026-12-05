@@ -49,6 +49,16 @@ class BattleExplosion : public std::enable_shared_from_this<BattleExplosion>
 	            int power);
 	void die(GameState &state);
 
+	// A gas explosion fills only the tiles it reaches with more power than this
+	static constexpr int GAS_MIN_POWER = 24;
+	// Smoke a high explosive leaves for each map part it breaks, and the most it leaves in a tile
+	static constexpr int SMOKE_PER_BROKEN_PART = 15;
+	static constexpr int SMOKE_MAX_POWER = 63;
+	// The depletion rate the original game uses for an explosion of this power and rate
+	static int getOriginalDepletionRate(int power, int depletionRate);
+	// What a step in this direction costs, in sixteenths of the depletion rate
+	static int getStepLossSixteenths(Vec3<int> dir);
+
 	void update(GameState &state, unsigned int ticks);
 
 	BattleExplosion(Vec3<int> position, StateRef<DamageType> damageType, int power,

@@ -46,6 +46,8 @@ class UFO2P
 	std::unique_ptr<StrTab> alien_building_names;
 
 	std::unique_ptr<DataChunk<VehicleData>> vehicle_data;
+	// Vehicle entry 33, the Overspawn, follows the 33 normal vehicles
+	std::unique_ptr<DataChunk<VehicleData>> overspawn_data;
 
 	std::unique_ptr<DataChunk<OrganisationData>> organisation_data;
 	std::unique_ptr<DataChunk<OrgRaidLootData>> organisation_raid_loot_data;

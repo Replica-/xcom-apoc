@@ -83,13 +83,13 @@ void TileObjectBattleUnit::draw(Renderer &r, TileTransform &transform, Vec2<floa
 			    unit->getBodyAnimationFrame(), unit->getHandAnimationFrame(),
 			    unit->getDistanceTravelled(), firingAngle, visible, unit->isCloaked());
 			// Unit on fire
-			if (unit->fireDebuffTicksRemaining > 0)
+			if (unit->burningStrength > 0)
 			{
 				Vec2<float> transformedScreenPos = screenPosition;
 				sp<Image> sprite;
 
-				int age = unit->fireDebuffTicksRemaining;
-				int maxLifetime = 5 * TICKS_PER_TURN;
+				int age = unit->burningStrength;
+				int maxLifetime = 256;
 				int frame = std::min(unit->burningDoodad->frames.size() - 1,
 				                     unit->burningDoodad->frames.size() * age / maxLifetime);
 				sprite = unit->burningDoodad->frames[frame].image;

@@ -1051,6 +1051,9 @@ void InitialGameStateExtractor::extractVehicles(GameState &state) const
 				break;
 		}
 	}
+
+	// The Overspawn follows the other vehicles in the table but is drawn and moves differently
+	extractOverspawn(state);
 }
 
 } // namespace OpenApoc

@@ -10,6 +10,12 @@
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/battle/battle.h"
+#include "game/state/battle/battledoor.h"
+#include "game/state/battle/battleexplosion.h"
+#include "game/state/battle/battlehazard.h"
+#include "game/state/battle/battlescanner.h"
+#include "game/state/battle/battleunit.h"
+#include "game/state/city/agentmission.h"
 #include "game/state/city/base.h"
 #include "game/state/city/building.h"
 #include "game/state/city/city.h"
@@ -17,10 +23,16 @@
 #include "game/state/city/facility.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/gamestate.h"
+#include "game/state/rules/aequipmenttype.h"
+#include "game/state/rules/agenttype.h"
+#include "game/state/rules/battle/battlemap.h"
+#include "game/state/rules/battle/battlemapsector.h"
+#include "game/state/rules/battle/battlemaptileset.h"
 #include "game/state/rules/city/facilitytype.h"
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
+#include <climits>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -775,6 +787,732 @@ void testArmorKind(GameState &state)
 	check(kind("AGENTTYPE_ANTHROPOD") == 1, "Anthropods have natural armour and limbs");
 	check(kind("AGENTTYPE_BRAINSUCKER") == 2, "Brainsuckers have no limbs");
 	check(kind("AGENTTYPE_QUEENSPAWN") == 2, "the Queenspawn has no limbs");
+	// Natural armour is stored legs, body, left arm, right arm, head (TACP.EXE 0x1fefe); the
+	// Skeletoid's is 14, 16, 14, 14, 15
+	StateRef<AgentType> skeletoid = {&state, "AGENTTYPE_SKELETOID"};
+	check(skeletoid->armor.at(BodyPart::Legs) == 14 && skeletoid->armor.at(BodyPart::Body) == 16 &&
+	          skeletoid->armor.at(BodyPart::Helmet) == 15,
+	      "the Skeletoid's natural armour is 14 on the legs, 16 on the body and 15 on the head");
+}
+
+void testBattleDifficulty(GameState &state)
+{
+	std::cout << "Case: battle units by difficulty\n";
+	// TACP.EXE 0x1fb07
+	StateRef<AgentType> anthropod = {&state, "AGENTTYPE_ANTHROPOD"};
+	auto a = state.agent_generator.createAgent(state, state.getAliens(), anthropod);
+	a->current_stats.health = 50;
+	a->current_stats.reactions = 50;
+	a->current_stats.accuracy = 50;
+	a->current_stats.psi_energy = 90;
+	a->current_stats.psi_defence = 20;
+	a->current_stats.bravery = 40;
+	a->applyBattleDifficulty(4);
+	check(a->current_stats.health == 58 && a->modified_stats.health == 58,
+	      "health rises 16% on the hardest difficulty");
+	check(a->current_stats.reactions == 58, "reactions rise 16%");
+	check(a->current_stats.accuracy == 58, "dispersion falls 16%: 50 accuracy becomes 58");
+	check(a->current_stats.psi_energy == 97, "psi energy rises 8%");
+	check(a->current_stats.psi_defence == 29, "psi defence gains 8 points, then 4%");
+	check(a->current_stats.bravery == 40, "bravery isn't raised");
+	a->modified_stats.health = 0;
+
+	// TACP.EXE 0xb1548
+	for (std::string id :
+	     {"AGENTTYPE_MULTIWORM_EGG", "AGENTTYPE_CHRYSALIS", "AGENTTYPE_QUEENSPAWN",
+	      "AGENTTYPE_X-COM_BASE_TURRET_LASER", "AGENTTYPE_X-COM_BASE_TURRET_DISRUPTOR"})
+	{
+		check(StateRef<AgentType>(&state, id)->freezesInsteadOfPanicking(),
+		      id + " freezes instead of panicking");
+	}
+	check(!anthropod->freezesInsteadOfPanicking(), "an Anthropod panics as usual");
+	// TACP.EXE's battle type 21 is the base turret, not the Corporate Boss
+	check(!StateRef<AgentType>(&state, "AGENTTYPE_CORPORATE_BOSS")->freezesInsteadOfPanicking(),
+	      "a Corporate Boss panics as usual");
+
+	// TACP.EXE type table at 0x2b0054, entry 5, and 0x243d9: base turrets carry a Megapol plasma
+	// gun with two spare pods, or a disruptor gun
+	StateRef<AgentType> turret = {&state, "AGENTTYPE_X-COM_BASE_TURRET_LASER"};
+	check(turret->min_stats.accuracy == 40 && turret->max_stats.health == 500,
+	      "a base turret has 40 accuracy and 500 health");
+	check(turret->armor.at(BodyPart::Body) == 35, "a base turret has 35 natural armour");
+	StateRef<AEquipmentType> plasma = {&state, "AEQUIPMENTTYPE_X-COM_BASE_TURRET_LASER"};
+	StateRef<AEquipmentType> pod = {&state, "AEQUIPMENTTYPE_MEGAPOL_PLASMA_POD"};
+	check(plasma->damage == pod->damage && plasma->accuracy == pod->accuracy &&
+	          plasma->fire_delay == pod->fire_delay && plasma->max_ammo == 3 * pod->max_ammo &&
+	          plasma->damage_type == pod->damage_type,
+	      "the plasma turret fires as a Megapol plasma gun, with three pods");
+	StateRef<AEquipmentType> disruptor = {&state, "AEQUIPMENTTYPE_X-COM_BASE_TURRET_DISRUPTOR"};
+	StateRef<AEquipmentType> gun = {&state, "AEQUIPMENTTYPE_DISRUPTOR_GUN"};
+	check(disruptor->damage == gun->damage && disruptor->accuracy == gun->accuracy &&
+	          disruptor->fire_delay == gun->fire_delay && disruptor->max_ammo == gun->max_ammo,
+	      "the disruptor turret fires as a disruptor gun");
+}
+
+void testBattleExperience(GameState &state)
+{
+	std::cout << "Case: improvement after a battle\n";
+	// TACP.EXE 0xb2510
+	// A human: androids can't train
+	auto agent = state.agent_generator.createAgent(
+	    state, state.getPlayer(), StateRef<AgentType>{&state, "AGENTTYPE_X-COM_AGENT_HUMAN"});
+	auto unit = mksp<BattleUnit>();
+	unit->agent = agent;
+	auto run = [&](int bravery, int killScore, int staminaSpent)
+	{
+		agent->current_stats.bravery = bravery;
+		agent->current_stats.stamina = 600;
+		agent->current_stats.speed = 50;
+		unit->experience = BattleUnitExperience();
+		unit->experience.killScore = killScore;
+		unit->experience.staminaSpent = staminaSpent;
+		unit->processExperience(state);
+	};
+	run(20, 12, 0);
+	check(agent->current_stats.bravery == 30, "bravery 20 rises with a kill score of 12");
+	run(20, 11, 0);
+	check(agent->current_stats.bravery == 20, "bravery 20 stays with a kill score of 11");
+	run(0, 100, 0);
+	check(agent->current_stats.bravery == 0, "no bravery never rises");
+	// 600 internal is 60 of the original's points; spending 600 of them raises it by 10
+	run(50, 0, 6000);
+	check(agent->current_stats.stamina == 700, "stamina rises by spent / maximum");
+	check(agent->current_stats.speed == 50, "speed doesn't rise (the original loses the gain)");
+	unit->agent = nullptr;
+	agent->modified_stats.health = 0;
+}
+
+void testMindShield(GameState &state)
+{
+	std::cout << "Case: mind shield\n";
+	// TACP.EXE 0x65bab
+	auto agent = state.agent_generator.createAgent(
+	    state, state.getPlayer(), StateRef<AgentType>{&state, "AGENTTYPE_X-COM_AGENT_HUMAN"});
+	agent->current_stats.psi_defence = 40;
+	agent->updateModifiedStats();
+	check(agent->modified_stats.psi_defence == 40, "no shield, no bonus");
+	StateRef<AEquipmentType> shield = {&state, "AEQUIPMENTTYPE_MIND_SHIELD"};
+	auto item = agent->addEquipmentByType(state, shield, EquipmentSlotType::RightHand, true);
+	check(item != nullptr, "a mind shield fits in the right hand");
+	agent->updatePsiDefence();
+	check(agent->modified_stats.psi_defence == 70, "a mind shield in hand adds 30");
+	if (item)
+	{
+		agent->removeEquipment(state, item);
+	}
+	check(agent->modified_stats.psi_defence == 70,
+	      "the bonus stays when the shield is put away, to wear off a point a second");
+	agent->modified_stats.health = 0;
+}
+
+void testTwoMedikits(GameState &state)
+{
+	std::cout << "Case: a medikit in each hand\n";
+	// TACP.EXE 0xa3828, unit bytes +0x480 to +0x486: each hand's medikit treats its own body part
+	auto agent = state.agent_generator.createAgent(
+	    state, state.getPlayer(), StateRef<AgentType>{&state, "AGENTTYPE_X-COM_AGENT_HUMAN"});
+	StateRef<AEquipmentType> medikit = {&state, "AEQUIPMENTTYPE_MEDI-KIT"};
+	auto left = agent->addEquipmentByType(state, medikit, EquipmentSlotType::LeftHand, true);
+	auto right = agent->addEquipmentByType(state, medikit, EquipmentSlotType::RightHand, true);
+	check(left && right, "a medikit fits in each hand");
+
+	auto previousBattle = state.current_battle;
+	state.current_battle = mksp<Battle>();
+	state.current_battle->mode = Battle::Mode::RealTime;
+	auto unit = mksp<BattleUnit>();
+	unit->agent = agent;
+	unit->fatalWounds[BodyPart::Legs] = 1;
+	unit->fatalWounds[BodyPart::Body] = 1;
+	unit->useMedikit(state, BodyPart::Legs);
+	unit->useMedikit(state, BodyPart::Body);
+	check(unit->isHealing && unit->isSecondHealing, "two body parts are treated at once");
+	unit->updateWoundsAndHealing(state, TICKS_PER_MEDIKIT_HEAL);
+	check(unit->fatalWounds[BodyPart::Legs] == 0 && unit->fatalWounds[BodyPart::Body] == 0,
+	      "both wounds close after 150 ticks");
+
+	// With one medikit, the second order replaces the first
+	if (right)
+	{
+		agent->removeEquipment(state, right);
+	}
+	unit->fatalWounds[BodyPart::Legs] = 1;
+	unit->fatalWounds[BodyPart::Body] = 1;
+	unit->useMedikit(state, BodyPart::Legs);
+	unit->useMedikit(state, BodyPart::Body);
+	check(unit->isHealing && !unit->isSecondHealing && unit->healingBodyPart == BodyPart::Body,
+	      "one medikit treats one body part");
+	state.current_battle = previousBattle;
+	agent->modified_stats.health = 0;
+}
+
+void testGasDoses(GameState &state)
+{
+	std::cout << "Case: gas doses to units\n";
+	// TACP.EXE 0x7b090: once a second, smoke stuns by density/16 + 1, stun gas by density + 32,
+	// and alien gas does density + 16 damage; a 2-second hazard update gives two doses
+	auto agent = state.agent_generator.createAgent(
+	    state, state.getPlayer(), StateRef<AgentType>{&state, "AGENTTYPE_X-COM_AGENT_HUMAN"});
+	agent->current_stats.health = agent->modified_stats.health = 1000;
+	auto previousBattle = state.current_battle;
+	state.current_battle = mksp<Battle>();
+	state.current_battle->mode = Battle::Mode::RealTime;
+	auto unit = mksp<BattleUnit>();
+	unit->agent = agent;
+	unit->id = "BATTLEUNIT_GAS_TEST";
+	state.current_battle->units[unit->id] = unit;
+	StateRef<BattleUnit> ref = {&state, unit->id};
+
+	BattleHazard gas;
+	gas.densityGas = true;
+	gas.damageType = {&state, "DAMAGETYPE_STUN_GAS"};
+	gas.power = 20;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(unit->stunDamage > 0 && unit->stunDamage <= 2 * 52 && agent->getHealth() == 1000,
+	      "stun gas stuns by at most density + 32 a second and does no damage");
+	unit->stunDamage = 250;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(unit->stunDamage == 250, "a stun gas dose that would pass 255 is skipped");
+
+	gas.damageType = {&state, "DAMAGETYPE_SMOKE"};
+	gas.power = 63;
+	unit->stunDamage = 0;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(unit->stunDamage <= 2 * 4 && agent->getHealth() == 1000,
+	      "smoke stuns by at most density/16 + 1 a second");
+	unit->stunDamage = 254;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(unit->stunDamage == 254 && agent->getHealth() >= 1000 - 2 * 2,
+	      "smoke at full stun does half its dose as damage instead");
+
+	gas.damageType = {&state, "DAMAGETYPE_TOXIN_A"};
+	gas.power = 10;
+	unit->stunDamage = 0;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(agent->getHealth() < 1000 && agent->getHealth() >= 1000 - 2 * 26,
+	      "alien gas does at most density + 16 damage a second");
+
+	// TACP.EXE 0x7b0e7: a burning unit takes (strength + 19) / 20 a second, and it drops by 4
+	int health = agent->getHealth();
+	unit->burningStrength = 40;
+	unit->fireDebuffTicksAccumulated = 0;
+	unit->updateStateAndStats(state, TICKS_PER_FIRE_EFFECT);
+	check(unit->burningStrength == 36 && agent->getHealth() >= health - 2,
+	      "burning at 40 does at most 2 damage a second and drops to 36");
+	gas.damageType = {&state, "DAMAGETYPE_SMOKE"};
+	gas.power = 1;
+	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	check(unit->burningStrength == 36 - 2 * 8, "smoke smothers burning by 8 a second");
+
+	// TACP.EXE 0xbae4e / 0xb95c2: in turn-based play the doses come with TU spent,
+	// (TU * 400 / max TU) / 16 of them, so a whole turn's TU is 25
+	state.current_battle->mode = Battle::Mode::TurnBased;
+	agent->current_stats.time_units = 40;
+	unit->burningStrength = 40;
+	unit->fireDebuffTicksAccumulated = 0;
+	unit->updateStateAndStats(state, TICKS_PER_TURN);
+	check(unit->burningStrength == 40, "turn-based burning doesn't tick with time");
+	unit->applyGasDoses(state, 1);
+	check(unit->burningStrength == 40, "1 TU of 40 is no dose");
+	unit->applyGasDoses(state, 2);
+	check(unit->burningStrength == 36, "2 TU of 40 is one dose");
+	unit->burningStrength = 100;
+	unit->applyGasDoses(state, 40);
+	check(unit->burningStrength == 0, "a whole turn's TU is 25 doses");
+	unit->burningStrength = 0;
+
+	state.current_battle = previousBattle;
+	agent->modified_stats.health = 0;
+}
+
+void testEquipmentOrder(GameState &state)
+{
+	std::cout << "Case: equipment listed in the original's table order\n";
+	// #740: each type keeps its position in the original's table, armour after weapons
+	std::set<int> orders;
+	int lastWeapon = -1, firstArmor = INT_MAX, inTable = 0;
+	for (auto &t : state.agent_equipment)
+	{
+		// Alien bodies and base turrets aren't in the original's item table and come after it
+		if (t.second->listOrder == AEquipmentType::NOT_IN_TABLE)
+		{
+			continue;
+		}
+		inTable++;
+		if (!orders.insert(t.second->listOrder).second)
+		{
+			std::cout << "  shared position " << t.second->listOrder << ": " << t.first << "\n";
+		}
+		if (t.second->type == AEquipmentType::Type::Weapon &&
+		    t.second->manufacturer->id != "ORG_ALIEN")
+		{
+			lastWeapon = std::max(lastWeapon, t.second->listOrder);
+		}
+		if (t.second->type == AEquipmentType::Type::Armor)
+		{
+			firstArmor = std::min(firstArmor, t.second->listOrder);
+		}
+	}
+	check(inTable > 50 && (int)orders.size() == inTable,
+	      "every item type in the original's table has its own position");
+	check(lastWeapon < firstArmor, "weapons come before armour");
+}
+
+void testExplosionSpread()
+{
+	std::cout << "Case: explosion spread\n";
+	// TACP.EXE 0x7c600: at least a tenth of the power (plus one) is lost per tile
+	check(BattleExplosion::getOriginalDepletionRate(100, 5) == 11,
+	      "a slow-fading blast of 100 loses 11 a tile");
+	check(BattleExplosion::getOriginalDepletionRate(100, 20) == 20,
+	      "a fast-fading blast keeps its own rate");
+	check(BattleExplosion::getOriginalDepletionRate(50, 5) == 5, "exactly a tenth is kept");
+	// TACP.EXE table at 0x293178
+	check(BattleExplosion::getStepLossSixteenths({1, 0, 0}) == 16, "a straight step costs 16/16");
+	check(BattleExplosion::getStepLossSixteenths({-1, 1, 0}) == 22, "a diagonal step costs 22/16");
+	check(BattleExplosion::getStepLossSixteenths({0, 0, -1}) == 26, "a step down costs 26/16");
+	check(BattleExplosion::getStepLossSixteenths({0, 1, 1}) == 30,
+	      "a step up and across costs 30/16");
+	check(BattleExplosion::getStepLossSixteenths({1, 1, 1}) == 34,
+	      "a step up and diagonally costs 34/16");
+	// Reach: the blast goes on while it has power left
+	int d = BattleExplosion::getOriginalDepletionRate(100, 5);
+	int straight = 0, diagonal = 0;
+	for (int p = 100 - d; p > 0; p -= d)
+		straight++;
+	int dd = d * BattleExplosion::getStepLossSixteenths({1, 1, 0}) / 16;
+	for (int p = 100 - dd; p > 0; p -= dd)
+		diagonal++;
+	check(straight == 9 && diagonal == 6,
+	      "a blast of 100 reaches 9 tiles straight and 6 diagonally");
+}
+
+void testRelations(GameState &state)
+{
+	std::cout << "Case: relation bands and the long-term relation\n";
+	using R = Organisation::Relation;
+	// UFO2P.EXE 0x940e0
+	check(Organisation::getRelationBand(-50) == R::Hostile &&
+	          Organisation::getRelationBand(-49) == R::Unfriendly,
+	      "-50 is hostile, -49 unfriendly");
+	check(Organisation::getRelationBand(-25) == R::Unfriendly &&
+	          Organisation::getRelationBand(-24) == R::Neutral,
+	      "-25 is unfriendly, -24 neutral");
+	check(Organisation::getRelationBand(25) == R::Friendly &&
+	          Organisation::getRelationBand(75) == R::Allied,
+	      "25 is friendly, 75 allied");
+
+	// UFO2P.EXE 0x93c60: the text names the long-term band, "formerly" if the current one differs
+	StateRef<Organisation> megapol = {&state, "ORG_MEGAPOL"};
+	auto player = state.getPlayer();
+	auto savedCurrent = megapol->current_relations;
+	auto savedLongTerm = megapol->long_term_relations;
+	megapol->current_relations[player] = 30;
+	megapol->long_term_relations[player] = 30;
+	check(megapol->getRelationText(player) == "Megapol: friendly with: X-COM",
+	      "a steady relation is named as it is");
+	megapol->current_relations[player] = 0;
+	check(megapol->getRelationText(player) == "Megapol: formerly friendly with: X-COM",
+	      "a relation that has fallen out of its long-term band is 'formerly'");
+	megapol->current_relations = savedCurrent;
+	megapol->long_term_relations = savedLongTerm;
+}
+
+void testVehiclePurchase(GameState &state)
+{
+	std::cout << "Case: organisations buy combat vehicles\n";
+	StateRef<Organisation> megapol = {&state, "ORG_MEGAPOL"};
+	StateRef<Organisation> sirius = {&state, "ORG_CULT_OF_SIRIUS"};
+	StateRef<VehicleType> policeCar = {&state, "VEHICLETYPE_POLICE_CAR"};
+	StateRef<VehicleType> griffon = {&state, "VEHICLETYPE_GRIFFON_AFV"};
+	// UFO2P.EXE 0x127804, 0x127874 and 0x127914
+	check(megapol->vehicleBudgetPercent == 55, "Megapol spends 55% of its money on vehicles");
+	check(sirius->vehicleBudgetPercent == 30, "the Cult of Sirius spends 30%");
+	check(megapol->vehicleShoppingList.size() == 19 && sirius->vehicleShoppingList.size() == 19,
+	      "the game picks from 19 entries of a shopping list");
+	check(megapol->vehicleBuyLimit[griffon] == 1 && megapol->vehicleBuyLimit[policeCar] == 15,
+	      "Megapol may own 1 Griffon and 15 police cars");
+	check(megapol->vehiclePark.count(policeCar) == 0,
+	      "combat vehicles are bought, not topped up to a fleet size");
+
+	auto savedBalance = megapol->balance;
+	auto savedRelations = megapol->current_relations;
+	for (auto &o : state.organisations)
+	{
+		megapol->current_relations[{&state, o.first}] = 0;
+	}
+	int cheapest = 0;
+	for (auto &type : megapol->vehicleShoppingList)
+	{
+		auto &economy = state.economy[type.id];
+		int price = economy.currentPrice > 0 ? economy.currentPrice : economy.basePrice;
+		cheapest = cheapest == 0 ? price : std::min(cheapest, price);
+	}
+	// Just too little at 55%, but enough once one enemy adds 2%
+	megapol->balance = cheapest * 100 / 56;
+	check(megapol->buyCombatVehicles(state) == 0, "nothing is bought that the share can't pay");
+	megapol->current_relations[state.getPlayer()] = -60;
+	int spent = megapol->buyCombatVehicles(state);
+	check(spent == cheapest, "each enemy, X-COM included, adds 2% to the share");
+	megapol->current_relations[state.getPlayer()] = 0;
+
+	megapol->balance = 1000000;
+	spent = megapol->buyCombatVehicles(state);
+	check(spent > 0 && spent <= 550000, "at most the share is spent");
+	check(megapol->balance == 1000000 - spent, "only what is bought is taken from the funds");
+	std::map<StateRef<VehicleType>, int> owned;
+	for (auto &v : state.vehicles)
+	{
+		if (v.second->owner == megapol)
+		{
+			owned[v.second->type]++;
+		}
+	}
+	bool withinLimits = true;
+	for (auto &entry : owned)
+	{
+		auto limit = megapol->vehicleBuyLimit.find(entry.first);
+		if (limit != megapol->vehicleBuyLimit.end() && entry.second > limit->second)
+		{
+			withinLimits = false;
+		}
+	}
+	check(withinLimits, "no type goes past its limit");
+
+	megapol->balance = savedBalance;
+	megapol->current_relations = savedRelations;
+}
+
+void testBattleMapSizes(GameState &state)
+{
+	std::cout << "Case: battle map sizes\n";
+	// UFO2P.EXE 0xb44c0: the size comes from table 0xdffbc by the number of units, civilians
+	// counting half: 30 or more the third size, 15 or more the second, else the first
+	auto slums = state.battle_maps["BATTLEMAP_28slums"];
+	auto makeParticipants = [&](int others, int civilians)
+	{
+		std::list<StateRef<Agent>> list;
+		for (int i = 0; i < others; i++)
+		{
+			auto a = mksp<Agent>();
+			a->owner = state.getPlayer();
+			auto id = format("AGENT_MAPSIZE_TEST_{0}", i);
+			state.agents[id] = a;
+			list.emplace_back(&state, id);
+		}
+		for (int i = 0; i < civilians; i++)
+		{
+			auto a = mksp<Agent>();
+			a->owner = state.getCivilian();
+			auto id = format("AGENT_MAPSIZE_TEST_CIV_{0}", i);
+			state.agents[id] = a;
+			list.emplace_back(&state, id);
+		}
+		return list;
+	};
+	auto cleanup = [&](std::list<StateRef<Agent>> &list)
+	{
+		for (auto &a : list)
+		{
+			state.agents.erase(a.id);
+		}
+	};
+	auto small = makeParticipants(10, 0);
+	check(slums->getOriginalBattleSize(state, small) == Vec3<int>{1, 1, 1},
+	      "a small battle in the slums is 1x1x1 chunks");
+	cleanup(small);
+	auto withCivilians = makeParticipants(10, 10);
+	check(slums->getOriginalBattleSize(state, withCivilians) == Vec3<int>{1, 1, 1},
+	      "civilians count half: 10 + 10 / 2 is still the first size");
+	cleanup(withCivilians);
+	auto large = makeParticipants(30, 0);
+	check(slums->getOriginalBattleSize(state, large) == Vec3<int>{1, 2, 1},
+	      "30 units in the slums make a 1x2x1 map");
+	check(state.battle_maps["BATTLEMAP_06office"]->getOriginalBattleSize(state, large) ==
+	          Vec3<int>{3, 3, 1},
+	      "30 units in an office block make a 3x3x1 map");
+
+	// OpenApoc's generator can build every map at each of the original's sizes
+	bool allMade = true;
+	for (auto &m : state.battle_maps)
+	{
+		for (int count : {0, 15, 30})
+		{
+			auto participants = makeParticipants(count, 0);
+			auto forced = m.second->getOriginalBattleSize(state, participants);
+			cleanup(participants);
+			// The base is laid out from the base's facilities instead. The alien buildings fill
+			// their 3x3 with the filler sectors of 59ALIEN1 or 60ALIEN2 (UFO2P.EXE 0xb0fb1).
+			if (forced.x == 0 || m.first == "BATTLEMAP_37base")
+			{
+				continue;
+			}
+			std::vector<sp<BattleMapSector>> secMap;
+			Vec3<int> size;
+			if (!m.second->generateMap(secMap, size, state, BattleMap::GenerationSize::Normal,
+			                           &forced))
+			{
+				std::cout << "  could not make " << m.first << " at " << forced.x << "x" << forced.y
+				          << "x" << forced.z << "\n";
+				allMade = false;
+			}
+		}
+	}
+	check(allMade, "every map can be made at the original's sizes");
+
+	// The filler sectors use the host building's tile numbers; every one they name must exist
+	bool fillersResolve = true;
+	int fillerSectors = 0;
+	for (auto mapName : {"39incub", "40spawn", "41food", "42megapd", "43sleep", "44organ", "45farm",
+	                     "46contrl", "47maint"})
+	{
+		BattleMapTileset tileset;
+		if (!tileset.loadTileset(state, BattleMapTileset::getTilesetPath() + "/" + mapName))
+		{
+			fillersResolve = false;
+			continue;
+		}
+		auto map = state.battle_maps[format("BATTLEMAP_{0}", mapName)];
+		for (auto &sector : map->sectors)
+		{
+			if (sector.first.substr(0, 4) != "SECA")
+			{
+				continue;
+			}
+			fillerSectors++;
+			BattleMapSectorTiles tiles;
+			if (!tiles.loadSector(state, BattleMapSectorTiles::getMapSectorPath() + "/" +
+			                                 sector.second->sectorTilesName))
+			{
+				fillersResolve = false;
+				continue;
+			}
+			for (auto *parts : {&tiles.initial_grounds, &tiles.initial_left_walls,
+			                    &tiles.initial_right_walls, &tiles.initial_features})
+			{
+				for (auto &p : *parts)
+				{
+					if (tileset.map_part_types.find(p.second.id) == tileset.map_part_types.end())
+					{
+						if (fillersResolve)
+						{
+							std::cout << "  missing " << p.second.id << " in " << mapName << "\n";
+						}
+						fillersResolve = false;
+					}
+				}
+			}
+		}
+	}
+	check(fillerSectors == 140, "the alien buildings have the 140 filler sectors");
+	check(fillersResolve, "every tile the filler sectors use is in their building's tileset");
+	cleanup(large);
+}
+
+void testRetreatThreshold(GameState &state)
+{
+	std::cout << "Case: damaged craft head home\n";
+	// UFO2P.EXE 0x5db20 and table 0x12d950: the type's constitution times 75/50/25/15%
+	Vehicle v;
+	v.type = {&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"};
+	const int constitution = v.type->health;
+	v.attackMode = Vehicle::AttackMode::Evasive;
+	check(v.getRetreatThreshold() == constitution * 75 / 100, "evasive craft turn back at 75%");
+	v.attackMode = Vehicle::AttackMode::Defensive;
+	check(v.getRetreatThreshold() == constitution * 50 / 100, "defensive at 50%");
+	v.attackMode = Vehicle::AttackMode::Standard;
+	check(v.getRetreatThreshold() == constitution * 25 / 100, "standard at 25%");
+	v.attackMode = Vehicle::AttackMode::Aggressive;
+	check(v.getRetreatThreshold() == constitution * 15 / 100, "aggressive at 15%");
+}
+
+void testSquadSides()
+{
+	std::cout << "Case: X-COM squads enter from their own sides\n";
+	// TACP.EXE 0xa51d0: within 6 tiles of the edge, clear of the corners (end is exclusive)
+	const Vec3<int> mapSize = {48, 48, 4};
+	check(Battle::getSpawnBlockSides({10, 0, 0}, {20, 4, 1}, mapSize) == 1,
+	      "a block along the top edge is on the north side");
+	check(Battle::getSpawnBlockSides({44, 10, 0}, {48, 20, 1}, mapSize) == 2,
+	      "a block along the right edge is on the east side");
+	check(Battle::getSpawnBlockSides({10, 44, 0}, {20, 48, 1}, mapSize) == 4,
+	      "a block along the bottom edge is on the south side");
+	check(Battle::getSpawnBlockSides({0, 10, 0}, {4, 20, 1}, mapSize) == 8,
+	      "a block along the left edge is on the west side");
+	check(Battle::getSpawnBlockSides({0, 0, 0}, {4, 4, 1}, mapSize) == 0,
+	      "a corner block is on no side");
+	check(Battle::getSpawnBlockSides({20, 20, 0}, {24, 24, 1}, mapSize) == 0,
+	      "a block in the middle is on no side");
+
+	// TACP.EXE 0xa3fd0: a free allowed side each, then shared
+	int used = 0;
+	int first = Battle::pickSquadSide(1 | 4, used, 0);
+	int second = Battle::pickSquadSide(1 | 4, used, 0);
+	check(first == 1 && second == 4, "two squads take the two allowed sides");
+	int third = Battle::pickSquadSide(1 | 4, used, 3);
+	check(third == 1 || third == 4, "a third squad shares an allowed side");
+	int none = 0;
+	check(Battle::pickSquadSide(0, none, 2) == 0, "no side when the map allows none");
+	used = 0;
+	check(Battle::pickSquadSide(15, used, 2) == 4, "the search starts at the random side");
+}
+
+void testMassAttack(GameState &state)
+{
+	std::cout << "Case: mass UFO attack after the Control Chamber falls\n";
+	// UFO2P.EXE 0x709d0: up to 20, one of each type in turn, probes left out
+	std::map<UString, int> plenty = {{"VEHICLETYPE_ALIEN_PROBE", 10},
+	                                 {"VEHICLETYPE_ALIEN_SCOUT", 10},
+	                                 {"VEHICLETYPE_ALIEN_BOMBER", 3},
+	                                 {"VEHICLETYPE_ALIEN_MOTHERSHIP", 1}};
+	auto attackers = GameState::pickMassAttack(plenty);
+	std::map<UString, int> counts;
+	for (auto &a : attackers)
+	{
+		counts[a]++;
+	}
+	check(attackers.size() == 14, "every scout, bomber and mothership goes (14 UFOs)");
+	check(counts["VEHICLETYPE_ALIEN_PROBE"] == 0, "no probes go");
+	check(attackers.size() >= 3 && attackers[0] == "VEHICLETYPE_ALIEN_SCOUT" &&
+	          attackers[1] == "VEHICLETYPE_ALIEN_BOMBER" &&
+	          attackers[2] == "VEHICLETYPE_ALIEN_MOTHERSHIP",
+	      "the types take turns, smallest first");
+	std::map<UString, int> many = {{"VEHICLETYPE_ALIEN_SCOUT", 30},
+	                               {"VEHICLETYPE_ALIEN_DESTROYER", 30}};
+	check(GameState::pickMassAttack(many).size() == 20, "no more than 20 UFOs go");
+	std::map<UString, int> few = {{"VEHICLETYPE_ALIEN_PROBE", 20}, {"VEHICLETYPE_ALIEN_SCOUT", 9}};
+	check(GameState::pickMassAttack(few).empty(), "with fewer than 10 there is no mass attack");
+
+	// UFO2P.EXE 0xb52e5 and 0x6edd5: the same building (function 7) stops UFO growth
+	auto controlChamber = state.building_functions.find("BUILDINGFUNCTION_CONTROL_CHAMBER");
+	auto organicFactory = state.building_functions.find("BUILDINGFUNCTION_ORGANIC_FACTORY");
+	check(controlChamber != state.building_functions.end() && controlChamber->second->spawnsUfos &&
+	          (organicFactory == state.building_functions.end() ||
+	           !organicFactory->second->spawnsUfos),
+	      "destroying the Control Chamber, not the Organic Factory, stops UFO growth");
+
+	// UFO2P.EXE 0x6d439: a day plus up to 47 hours plus up to an hour
+	uint64_t shortest = ~(uint64_t)0, longest = 0;
+	for (int i = 0; i < 2000; i++)
+	{
+		auto delay = state.rollInvasionDelay();
+		shortest = delay < shortest ? delay : shortest;
+		longest = delay > longest ? delay : longest;
+	}
+	check(shortest >= 24 * TICKS_PER_HOUR && longest <= 72 * TICKS_PER_HOUR &&
+	          longest > 60 * TICKS_PER_HOUR,
+	      "UFOs launch every 24 to 72 hours");
+}
+
+void testArmourSets(GameState &state)
+{
+	std::cout << "Case: armour sets on the Ufopaedia page\n";
+	// UFO2P.EXE 0x8b89f lists a set's five pieces with their armour values (table 0x139d34)
+	std::map<UString, std::vector<int>> sets;
+	std::map<UString, int> weights;
+	for (auto &t : state.agent_equipment)
+	{
+		if (t.second->type == AEquipmentType::Type::Armor && t.second->manufacturer)
+		{
+			sets[t.second->manufacturer.id].push_back(t.second->armor);
+			weights[t.second->manufacturer.id] += t.second->weight;
+		}
+	}
+	auto sum = [](const std::vector<int> &v)
+	{
+		int s = 0;
+		for (int x : v)
+			s += x;
+		return s;
+	};
+	check(sets["ORG_MARSEC"].size() == 5 && sum(sets["ORG_MARSEC"]) == 36 + 35 + 32 + 32 + 38,
+	      "Marsec armour is five pieces of 36, 35, 32, 32 and 38");
+	check(sets["ORG_X-COM"].size() == 5 && sum(sets["ORG_X-COM"]) == 65 + 75 + 65 + 65 + 75,
+	      "X-COM armour is five pieces of 65, 75, 65, 65 and 75");
+	check(weights["ORG_MARSEC"] == 6 + 12 + 5 + 5 + 4, "Marsec armour weighs 32 in all");
+	check(sets["ORG_MEGAPOL"].size() == 5 && sum(sets["ORG_MEGAPOL"]) == 42 + 45 + 38 + 38 + 44,
+	      "Megapol armour is five pieces of 42, 45, 38, 38 and 44");
+}
+
+void testRaidMissions(GameState &state)
+{
+	std::cout << "Case: organisation raid missions\n";
+	// UFO2P.EXE 0x6fdd0: the infiltration graph keeps 55 days besides the current value
+	{
+		StateRef<Organisation> org = {&state, "ORG_MARSEC"};
+		auto savedHistory = org->infiltrationHistory;
+		for (int day = 0; day < 70; day++)
+		{
+			org->infiltrationValue = day;
+			org->updateDailyInfiltrationHistory();
+		}
+		check(org->infiltrationHistory.size() == 55 && org->infiltrationHistory.front() == 69 &&
+		          org->infiltrationHistory.back() == 15,
+		      "the infiltration history keeps the last 55 days");
+		org->infiltrationHistory = savedHistory;
+		org->infiltrationValue = 0;
+	}
+	auto &rules = state.organisation_raid_rules;
+	// UFO2P.EXE 0x92ef5: at most 2 craft, armed flyers in table order, police hovercar first
+	check(rules.max_attack_vehicles == 2, "an illegal flyer mission sends at most 2 craft");
+	check(!rules.attack_vehicle_types.empty() &&
+	          rules.attack_vehicle_types.front().id == "VEHICLETYPE_POLICE_HOVERCAR" &&
+	          rules.attack_vehicle_types.size() == 5,
+	      "the armed flyers are the police hovercar, Phoenix, hoverbike, Valkyrie and Hawk");
+
+	// UFO2P.EXE 0x636d0: harder difficulties pick further right in the tables
+	auto savedDifficulty = state.difficulty;
+	double means[2] = {0, 0};
+	bool inRange = true;
+	for (int d = 0; d < 2; d++)
+	{
+		state.difficulty = d == 0 ? 0 : 4;
+		for (int i = 0; i < 2000; i++)
+		{
+			int column = Organisation::rollRaidMissionColumn(state);
+			inRange = inRange && column >= 0 && column <= 9;
+			means[d] += column / 2000.0;
+		}
+	}
+	state.difficulty = savedDifficulty;
+	check(inRange, "the column is always 0-9");
+	check(means[0] > 4.0 && means[0] < 5.0, "on the easiest difficulty the column averages 4.5");
+	check(means[1] > 6.5, "on the hardest it leans to the right");
+
+	// UFO2P.EXE 0x930cd: the target turns against the attacker's worst enemy
+	StateRef<Organisation> megapol = {&state, "ORG_MEGAPOL"};
+	StateRef<Organisation> sirius = {&state, "ORG_CULT_OF_SIRIUS"};
+	StateRef<Organisation> marsec = {&state, "ORG_MARSEC"};
+	StateRef<Building> target;
+	for (auto &b : state.cities["CITYMAP_HUMAN"]->buildings)
+	{
+		if (b->owner == marsec)
+		{
+			target = b;
+			break;
+		}
+	}
+	check((bool)target, "Marsec owns a building");
+	if (target)
+	{
+		auto savedMegapol = megapol->current_relations;
+		auto savedMarsec = marsec->current_relations;
+		for (auto &o : state.organisations)
+		{
+			megapol->current_relations[{&state, o.first}] = 0;
+		}
+		megapol->current_relations[sirius] = -90;
+		marsec->current_relations[megapol] = 10;
+		marsec->current_relations[sirius] = 0;
+		Organisation::RaidMission incite(0, OrganisationRaid::Type::Incite, target);
+		incite.execute(state, {&state, "CITYMAP_HUMAN"}, megapol);
+		check(marsec->getRelationTo(sirius) == -25,
+		      "the target's relation to the attacker's worst enemy drops by 25");
+		marsec->current_relations[sirius] = 20;
+		incite.execute(state, {&state, "CITYMAP_HUMAN"}, megapol);
+		check(marsec->getRelationTo(sirius) == 20, "unless it likes that enemy more");
+		megapol->current_relations = savedMegapol;
+		marsec->current_relations = savedMarsec;
+	}
 }
 
 void testMarket(GameState &state)
@@ -877,8 +1615,24 @@ int main(int argc, char **argv)
 	testLeadershipBonus();
 	testAgentScore(*state);
 	testArmorKind(*state);
+	testBattleDifficulty(*state);
+	testBattleExperience(*state);
+	testMindShield(*state);
+	testEquipmentOrder(*state);
+	testTwoMedikits(*state);
+	testGasDoses(*state);
+	testExplosionSpread();
 	testMarket(*state);
 	testOverheads(*state);
+	testRelations(*state);
+	testRaidMissions(*state);
+	testArmourSets(*state);
+	testRetreatThreshold(*state);
+	testMassAttack(*state);
+	testSquadSides();
+	testBattleMapSizes(*state);
+	// Last, as it adds vehicles to the city
+	testVehiclePurchase(*state);
 
 	std::cout << (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

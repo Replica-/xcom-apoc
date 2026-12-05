@@ -58,7 +58,11 @@ void TileObjectVehicle::drawStatic(Renderer &r, sp<Vehicle> vehicle, TileTransfo
 		{
 			sp<Image> closestImage;
 
-			if (vehicle->type->type == VehicleType::Type::UFO)
+			if (vehicle->type->eatsScenery)
+			{
+				closestImage = vehicle->getOverspawnImage();
+			}
+			else if (vehicle->type->type == VehicleType::Type::UFO)
 			{
 				if (vehicle->crashed)
 				{

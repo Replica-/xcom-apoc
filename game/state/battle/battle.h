@@ -223,6 +223,14 @@ class Battle : public std::enable_shared_from_this<Battle>
 	void loadMessages(GameState &state);
 
 	void initialUnitSpawn(GameState &state);
+	// As in the original game (TACP.EXE 0xa51d0): the map edges a spawn block is on, as bits
+	// (1 north, 2 east, 4 south, 8 west). A block counts when it is within 6 tiles of the edge
+	// and clear of the corners. end is exclusive.
+	static int getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize);
+	// As in the original game (TACP.EXE 0xa3fd0): each X-COM squad enters from its own side of
+	// the map while one is free. Starting from a random side, the first allowed side that no
+	// squad has yet; a random allowed side once all are taken; 0 if none is allowed.
+	static int pickSquadSide(int allowedSides, int &usedSides, int startSide);
 
 	void setMode(Mode mode);
 

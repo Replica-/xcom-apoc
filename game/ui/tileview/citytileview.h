@@ -51,6 +51,8 @@ class CityTileView : public TileView
 
 	void eventOccurred(Event *e) override;
 	void render() override;
+	// Draws the map at its own size; render() zooms it
+	void renderMap();
 	void update() override;
 
 	bool DEBUG_SHOW_VEHICLE_PATH = false;

@@ -10,12 +10,14 @@
 #include "forms/ticker.h"
 #include "forms/ui.h"
 #include "framework/configfile.h"
+#include "framework/data.h"
 #include "framework/event.h"
 #include "framework/font.h"
 #include "framework/framework.h"
 #include "framework/image.h"
 #include "framework/jukebox.h"
 #include "framework/keycodes.h"
+#include "framework/logger.h"
 #include "framework/renderer.h"
 #include "framework/sound.h"
 #include "game/state/battle/battle.h"
@@ -70,6 +72,7 @@
 #include "game/ui/general/messagebox.h"
 #include "game/ui/general/messagelogscreen.h"
 #include "game/ui/general/notificationscreen.h"
+#include "game/ui/general/videoscreen.h"
 #include "game/ui/ufopaedia/ufopaediacategoryview.h"
 #include "game/ui/ufopaedia/ufopaediaview.h"
 #include "library/sp.h"
@@ -84,6 +87,43 @@ namespace OpenApoc
 {
 namespace
 {
+
+// The original's takeover message follows its "ALIEN TAKEOVER" title in UFO2P.EXE (file offset
+// 0x14d331 in the Steam executable). It's read from the player's own copy.
+UString getOriginalTakeoverText()
+{
+	static UString text;
+	static bool loaded = false;
+	if (loaded)
+	{
+		return text;
+	}
+	loaded = true;
+	static const std::string title = "ALIEN TAKEOVER";
+	static const size_t titleOffset = 0x14d331;
+	auto file = fw().data->fs.open("xcom3/ufoexe/ufo2p.exe");
+	if (!file)
+	{
+		return text;
+	}
+	auto data = file.readAll();
+	const size_t size = file.size();
+	if (titleOffset + title.size() + 1 >= size ||
+	    std::string(data.get() + titleOffset, title.size()) != title ||
+	    data[titleOffset + title.size()] != 0)
+	{
+		LogWarning("Takeover text: ufo2p.exe isn't the expected version");
+		return text;
+	}
+	std::string found;
+	for (size_t i = titleOffset + title.size() + 1; i < size && data[i] != 0; i++)
+	{
+		const unsigned char c = (unsigned char)data[i];
+		found += c < 0x80 ? (char)c : '?';
+	}
+	text = found;
+	return text;
+}
 
 std::shared_future<void> loadBattleBuilding(sp<GameState> state, sp<Building> building,
                                             bool hotseat, bool raid,
@@ -3416,6 +3456,16 @@ void CityView::eventOccurred(Event *e)
 			return;
 		}
 	}
+	if (e->type() == EVENT_MOUSE_SCROLL)
+	{
+		// The mouse wheel zooms the map in and out around the mouse
+		int wheelDelta = e->mouse().WheelVertical;
+		if (wheelDelta != 0)
+		{
+			zoomBy(wheelDelta > 0 ? 1 : -1, {e->mouse().X, e->mouse().Y});
+		}
+		return;
+	}
 	CityTileView::eventOccurred(e);
 }
 
@@ -3700,8 +3750,8 @@ bool CityView::handleMouseDown(Event *e)
 	    (Event::isPressed(e->mouse().Button, Event::MouseButton::Right) && vanillaControls))
 	{
 		Vec2<float> screenOffset = {this->getScreenOffset().x, this->getScreenOffset().y};
-		auto clickTile =
-		    this->screenToTileCoords(Vec2<float>{e->mouse().X, e->mouse().Y} - screenOffset, 0.0f);
+		auto clickTile = this->screenToTileCoords(
+		    this->screenToViewCoords(e->mouse().X, e->mouse().Y) - screenOffset, 0.0f);
 		this->setScreenCenterTile(Vec2<float>{clickTile.x, clickTile.y});
 		return true;
 	}
@@ -3731,9 +3781,9 @@ bool CityView::handleMouseDown(Event *e)
 		// anything
 		Vec2<float> screenOffset = {this->getScreenOffset().x, this->getScreenOffset().y};
 		auto clickTop = this->screenToTileCoords(
-		    Vec2<float>{e->mouse().X, e->mouse().Y} - screenOffset, 12.99f);
-		auto clickBottom =
-		    this->screenToTileCoords(Vec2<float>{e->mouse().X, e->mouse().Y} - screenOffset, 0.0f);
+		    this->screenToViewCoords(e->mouse().X, e->mouse().Y) - screenOffset, 12.99f);
+		auto clickBottom = this->screenToTileCoords(
+		    this->screenToViewCoords(e->mouse().X, e->mouse().Y) - screenOffset, 0.0f);
 		auto collision = state->current_city->map->findCollision(
 		    clickTop, clickBottom, sceneryPortalVehicleSet, nullptr, true);
 
@@ -4130,8 +4180,19 @@ bool CityView::handleGameStateEvent(Event *e)
 		}
 		case GameEventType::AlienTakeover:
 		{
-			// FIXME: Proper takeover message
 			auto gameOrgEvent = dynamic_cast<GameOrganisationEvent *>(e);
+			// As in the original game: an "ALIEN TAKEOVER" message naming the organisation
+			const auto takeoverText = getOriginalTakeoverText();
+			if (!takeoverText.empty())
+			{
+				fw().stageQueueCommand(
+				    {StageCmd::Command::PUSH,
+				     mksp<MessageBox>(
+				         tr("ALIEN TAKEOVER"),
+				         format("{0}\n\n{1}", gameOrgEvent->organisation->name, takeoverText),
+				         MessageBox::ButtonOptions::Ok)});
+				break;
+			}
 			fw().stageQueueCommand(
 			    {StageCmd::Command::PUSH,
 			     mksp<NotificationScreen>(
@@ -4494,8 +4555,14 @@ bool CityView::handleGameStateEvent(Event *e)
 			    tr("THE ALIENS ARE DEFEATED"),
 			    format("{0}\n\n{1}{2}", gameEvent->message(), tr("Final Score> "),
 			           state->totalScore.getFinalScore()),
-			    MessageBox::ButtonOptions::Ok, []()
-			    { fw().stageQueueCommand({StageCmd::Command::REPLACEALL, mksp<MainMenu>()}); });
+			    MessageBox::ButtonOptions::Ok,
+			    []()
+			    {
+				    // The original's launcher then plays the victory movie
+				    fw().stageQueueCommand(
+				        {StageCmd::Command::REPLACEALL,
+				         mksp<VideoScreen>("SMK:xcom3/smk/wingame2.smk", mksp<MainMenu>())});
+			    });
 			fw().stageQueueCommand({StageCmd::Command::PUSH, message_box});
 		}
 		break;
@@ -4507,8 +4574,14 @@ bool CityView::handleGameStateEvent(Event *e)
 			    tr("X-COM IS DEFEATED"),
 			    format("{0}\n\n{1}{2}", gameEvent->message(), tr("Final Score> "),
 			           state->totalScore.getFinalScore()),
-			    MessageBox::ButtonOptions::Ok, []()
-			    { fw().stageQueueCommand({StageCmd::Command::REPLACEALL, mksp<MainMenu>()}); });
+			    MessageBox::ButtonOptions::Ok,
+			    []()
+			    {
+				    // The original's launcher then plays the defeat movie
+				    fw().stageQueueCommand(
+				        {StageCmd::Command::REPLACEALL,
+				         mksp<VideoScreen>("SMK:xcom3/smk/lose1.smk", mksp<MainMenu>())});
+			    });
 			fw().stageQueueCommand({StageCmd::Command::PUSH, message_box});
 		}
 		break;

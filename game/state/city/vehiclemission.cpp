@@ -24,6 +24,7 @@
 #include "game/state/tilemap/tileobject_scenery.h"
 #include "game/state/tilemap/tileobject_vehicle.h"
 #include "library/strings_format.h"
+#include <algorithm>
 #include <glm/glm.hpp>
 
 namespace OpenApoc
@@ -1484,6 +1485,41 @@ void VehicleMission::update(GameState &state, Vehicle &v, unsigned int ticks, bo
 		case MissionType::SelfDestruct:
 			if (finished)
 			{
+				// As in the original game (#433), a crashed UFO left alone sends its crew into
+				// the nearest building before it blows up. The original adds aliens to a
+				// building in one place only (UFO2P.EXE 0x3b165, via 0x5fb50): the type's crew,
+				// at most 100 of each type, then that building's alien movement.
+				if (v.crashed && v.type->type == VehicleType::Type::UFO &&
+				    !v.type->crew_deposit.empty() && v.city && v.tileObject)
+				{
+					auto ufoPos = v.tileObject->getPosition();
+					StateRef<Building> nearest;
+					float nearestDistance = 0.0f;
+					for (auto &b : v.city->buildings)
+					{
+						if (!b->isAlive() || b->base)
+						{
+							continue;
+						}
+						Vec2<float> centre = {(b->bounds.p0.x + b->bounds.p1.x) / 2.0f,
+						                      (b->bounds.p0.y + b->bounds.p1.y) / 2.0f};
+						float distance = glm::length(centre - Vec2<float>{ufoPos.x, ufoPos.y});
+						if (!nearest || distance < nearestDistance)
+						{
+							nearest = b;
+							nearestDistance = distance;
+						}
+					}
+					if (nearest)
+					{
+						for (auto &pair : v.type->crew_deposit)
+						{
+							nearest->current_crew[pair.first] =
+							    std::min(100, nearest->current_crew[pair.first] + pair.second);
+						}
+						nearest->alienMovement(state);
+					}
+				}
 				v.die(state);
 				return;
 			}
@@ -2533,6 +2569,18 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 						}
 					}
 
+					// An Overspawn mission drops the creature on the street below and leaves
+					// (UFO2P.EXE 0x3b217); it then walks off to eat its way through the city
+					if (overspawn)
+					{
+						LogInfo("Vehicle mission {0}: Dropping an Overspawn at {{{1},{2}}}", name,
+						        pos.x, pos.y);
+						Vehicle::placeOverspawn(state, v.city, v.owner,
+						                        Vec2<float>{(float)pos.x, (float)pos.y});
+						missionCounter = 2;
+						return;
+					}
+
 					LogInfo("Vehicle mission {0}: Infiltrating from {{{1},{2},{3}}}", name, pos.x,
 					        pos.y, pos.z);
 
@@ -2569,9 +2617,12 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 					else
 					{
 						// Deposit aliens
+						// As in the original game (UFO2P.EXE 0x5fb50), a building holds at most
+						// 100 aliens of each type
 						for (auto &pair : v.type->crew_deposit)
 						{
-							targetBuilding->current_crew[pair.first] += pair.second;
+							targetBuilding->current_crew[pair.first] = std::min(
+							    100, targetBuilding->current_crew[pair.first] + pair.second);
 						}
 						if (targetBuilding->base)
 						{
@@ -3056,6 +3107,11 @@ bool VehicleMission::acquireTargetBuilding(GameState &state, Vehicle &v)
 	for (auto &b : v.city->buildings)
 	{
 		if (!b->isAlive())
+		{
+			continue;
+		}
+		// The Overspawn is never sent at the aliens' own buildings (UFO2P.EXE 0x70ad0)
+		if (overspawn && b->owner == state.getAliens())
 		{
 			continue;
 		}

@@ -201,8 +201,18 @@ class AgentType : public StateObject<AgentType>
 	bool immuneToFatalWounds = false;
 	// How the original game (byte +0x45 of the agent type record) treats this type's armour:
 	// 0 wears armour items, 1 has natural armour and limbs, 2 has natural armour and no limbs.
-	// Types below 2 take at most a third of their health from a hit to the head or an arm.
+	// Types below 2 take at most a third of their health from a hit to a leg or an arm.
 	int armorKind = 0;
+
+	// Units of these types freeze where others would panic and run (TACP.EXE 0xb1548: the
+	// original's battle types 1, 5, 12 and 21; 21 is the base turret, which TACP.EXE 0x243d9
+	// creates for each gun emplacement)
+	bool freezesInsteadOfPanicking() const
+	{
+		return id == "AGENTTYPE_MULTIWORM_EGG" || id == "AGENTTYPE_CHRYSALIS" ||
+		       id == "AGENTTYPE_QUEENSPAWN" || id == "AGENTTYPE_X-COM_BASE_TURRET_LASER" ||
+		       id == "AGENTTYPE_X-COM_BASE_TURRET_DISRUPTOR";
+	}
 
 	int infiltrationSpeed = 0;
 	int growthChance = 0;

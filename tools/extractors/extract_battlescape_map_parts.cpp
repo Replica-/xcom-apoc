@@ -1,4 +1,4 @@
-#include "framework/data.h"
+﻿#include "framework/data.h"
 #include "framework/framework.h"
 #include "game/state/rules/battle/battlemap.h"
 #include "game/state/rules/battle/battlemaptileset.h"
@@ -7,6 +7,8 @@
 #include "library/voxel.h"
 #include "tools/extractors/common/battlemap.h"
 #include "tools/extractors/extractors.h"
+#include <map>
+#include <set>
 
 namespace OpenApoc
 {
@@ -40,6 +42,10 @@ void InitialGameStateExtractor::readBattleMapParts(
 	size_t strategySpriteCount = strategySpriteTabFile.size() / 4;
 
 	LogInfo("Loading {0} entries from \"{1}\"", objectCount, datFileName);
+
+	// Open door parts (is_door set, is_door_closed clear), and closed doors with no open part
+	std::set<size_t> openDoorParts;
+	std::map<size_t, sp<BattleMapPartType>> unlinkedClosedDoors;
 
 	for (size_t i = 0; i < objectCount; i++)
 	{
@@ -139,6 +145,14 @@ void InitialGameStateExtractor::readBattleMapParts(
 		object->transparent = entry.transparent == 1;
 		object->sfxIndex = entry.sfx - 1;
 		object->door = entry.is_door == 1 && entry.is_door_closed == 1;
+		if (entry.is_door == 1 && entry.is_door_closed == 0)
+		{
+			openDoorParts.insert(i);
+		}
+		if (object->door && entry.alternative_object_idx == 0)
+		{
+			unlinkedClosedDoors[i] = object;
+		}
 		// Unused in vanilla
 		// object->los_through_terrain = entry.los_through_terrain == 1;
 		// Instead we mark objects based on whether they block los or not
@@ -298,6 +312,26 @@ void InitialGameStateExtractor::readBattleMapParts(
 		}
 
 		t->map_part_types[id] = object;
+	}
+
+	// The Bomber's and Escort's door parts (55ufo5, 56ufo6) don't name the part they open into,
+	// though their open parts follow them as in the other UFOs, so their doors never opened
+	// (#1351). Link each such door to the next open door part after it. Buildings have unlinked
+	// doors too, but their open parts aren't laid out the same way, so they're left alone.
+	if (mapName != "55ufo5" && mapName != "56ufo6")
+	{
+		return;
+	}
+	for (auto &closed : unlinkedClosedDoors)
+	{
+		auto open = openDoorParts.upper_bound(closed.first);
+		if (open == openDoorParts.end())
+		{
+			LogWarning("Door {0}{1} has no open part", idPrefix, closed.first);
+			continue;
+		}
+		closed.second->alternative_map_part = {&state, format("{0}{1}", idPrefix, *open)};
+		LogInfo("Door {0}{1} opens into {0}{2}", idPrefix, closed.first, *open);
 	}
 }
 

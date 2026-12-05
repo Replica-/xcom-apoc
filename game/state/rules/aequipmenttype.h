@@ -82,6 +82,11 @@ class AEquipmentType : public StateObject<AEquipmentType>
 	int store_space = 0;
 	int armor = 0;
 	int score = 0;
+	// Position in the original game's item table, which lists each weapon with its ammo; the
+	// equipment screens list items in this order (#740). Types that aren't in that table (alien
+	// bodies, base turrets) come after it.
+	static constexpr int NOT_IN_TABLE = 100000;
+	int listOrder = NOT_IN_TABLE;
 	ResearchDependency research_dependency;
 	// Whether item is carried two-handed (for display purposes)
 	bool two_handed = false;

@@ -21,6 +21,7 @@ set (DATAEXTRACTOR_SOURCE_FILES
 	extract_economy.cpp
 	extract_buildings.cpp
 	extract_vehicles.cpp
+	extract_overspawn.cpp
 	extract_city_scenery.cpp
 	extract_base_layouts.cpp
 	extract_bulletsprites.cpp

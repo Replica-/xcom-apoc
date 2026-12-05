@@ -6,6 +6,7 @@
 #include "library/colour.h"
 #include "library/sp.h"
 #include "library/vec.h"
+#include <functional>
 
 #define STRAT_TILE_X 8
 #define STRAT_TILE_Y 8
@@ -16,6 +17,8 @@ namespace OpenApoc
 class TileMap;
 class Image;
 class Palette;
+class Renderer;
+class Surface;
 
 class TileView : public Stage, public TileTransform
 {
@@ -45,7 +48,17 @@ class TileView : public Stage, public TileTransform
 
 	bool autoScroll = false;
 
+	// The size of the map's view in map pixels: the screen size divided by the zoom
 	Vec2<int> dpySize;
+	// The size of the screen the view is drawn on
+	Vec2<int> screenSize;
+	// How much the map is magnified (mouse wheel); 1 draws it at its own size
+	float zoom = 1.0f;
+	// The map is drawn here when zoomed, then stretched over the screen
+	sp<Surface> zoomSurface;
+
+	// Draws the map through draw(), zoomed when the zoom isn't 1
+	void renderZoomed(Renderer &r, const std::function<void()> &draw);
 
 	Colour strategyViewBoxColour;
 	float strategyViewBoxThickness;
@@ -68,6 +81,18 @@ class TileView : public Stage, public TileTransform
 	~TileView() override;
 
 	Vec2<int> getScreenOffset() const;
+
+	float getZoom() const { return zoom; }
+	// Zooms the view, keeping the map spot at screen position anchor where it is
+	void setZoom(float newZoom, Vec2<int> anchor);
+	// One step in or out (steps > 0 zooms in); returns false at the limit
+	bool zoomBy(int steps, Vec2<int> anchor);
+	// A position on the screen (a mouse position) in the view's own pixels
+	Vec2<float> screenToViewCoords(Vec2<float> screenPos) const { return screenPos / zoom; }
+	Vec2<float> screenToViewCoords(int x, int y) const
+	{
+		return screenToViewCoords(Vec2<float>{(float)x, (float)y});
+	}
 	virtual void setScreenCenterTile(Vec2<float> center);
 	virtual void setScreenCenterTile(Vec3<float> center);
 	virtual void setScreenCenterTile(Vec2<int> center)

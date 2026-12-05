@@ -19,7 +19,7 @@ namespace OpenApoc
 {
 
 static const unsigned TELEPORT_TICKS_REQUIRED_AGENT = TICKS_PER_SECOND * 30;
-static const int MIND_SHIELD_PSI_DEFENCE_BONUS = 20;
+static const int MIND_SHIELD_PSI_DEFENCE_BONUS = 30;
 
 class Organisation;
 class AEquipment;
@@ -258,6 +258,9 @@ class Agent : public StateObject<Agent>,
 	// plus 2 for each promotion, as in the original game (TACP.EXE 0xb296b raises the unit's score
 	// by 2 on promotion and UFO2P.EXE keeps it with the agent)
 	int getScore() const;
+	// Raise the stats of a unit the battle creates itself (aliens, other organisations' units,
+	// civilians) by the difficulty, as in the original game (TACP.EXE 0x1fb07)
+	void applyBattleDifficulty(int difficulty);
 	unsigned int getMedalTier(const GameState &state) const;
 
 	void incrementMissionCount();

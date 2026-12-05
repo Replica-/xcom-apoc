@@ -351,6 +351,12 @@ class VehicleType : public StateObject<VehicleType>
 	// UFOs also have a 'crashed' sprite
 	sp<Image> crashed_sprite;
 
+	// The Overspawn walks along the ground and eats through any scenery in its way
+	bool eatsScenery = false;
+	// Its walking and eating animations, for each of its four facings (N, E, S, W)
+	std::map<Direction, std::vector<sp<Image>>> walk_sprites;
+	std::map<Direction, std::vector<sp<Image>>> eat_sprites;
+
 	int height = 0;
 	// Vehicle size, depending on facing
 	std::map<float, Vec3<int>> size;

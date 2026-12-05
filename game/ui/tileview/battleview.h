@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/state/battle/battlemusic.h"
 #include "game/state/battle/battleunit.h"
 #include "game/ui/general/notificationscreen.h"
 #include "game/ui/tileview/battletileview.h"
@@ -130,6 +131,9 @@ class BattleView : public BattleTileView
 	sp<GameState> state;
 
 	Battle &battle;
+
+	// The original's battle music: tension or action pieces by what the player can see.
+	BattleMusic music;
 
 	AgentEquipmentInfo leftHandInfo;
 	AgentEquipmentInfo rightHandInfo;

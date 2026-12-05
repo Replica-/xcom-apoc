@@ -17,65 +17,81 @@
 namespace OpenApoc
 {
 
-// The image seems to have 6 segments, each split into 7, so it's meant to be 6 weeks of values?
-constexpr int num_steps = 6 * 7;
+// As in the original game (UFO2P.EXE 0x99db0): the graph shows the current value and the 55
+// daily values before it (0x6fdd0 shifts them each day), oldest on the left, 6 pixels apart. The
+// original plots them at screen x = 21 + 6 * (55 - day) and y = 347 - 1.5 * value, so a value of
+// about 185 reaches the top. It joins them with curves (0x46840) that run from the midpoint of
+// one pair of days to the next, bending towards the day between them.
+constexpr int num_steps = Organisation::INFILTRATION_HISTORY_DAYS + 1;
+constexpr float step_width = 6.0f;
+constexpr float value_scale = 1.5f;
+// The graph control sits at (22, 69) on the 640x480 screen
+constexpr float graph_left = 21.0f - 22.0f;
+constexpr float graph_bottom = 347.0f - 69.0f;
 
 static void drawOrgLine(sp<RGBImage> image, const Organisation &org, const Colour &colour,
                         int steps)
 {
-	const float step_width = static_cast<float>(image->size.x - 1) / static_cast<float>(steps);
-	constexpr int max_infiltration_value = 100;
-	float infiltration_y_scale =
-	    static_cast<float>(image->size.y - 1) / static_cast<float>(max_infiltration_value);
-
-	// Initialise all steps to zero, in case there's not enough history (we assume anything
-	// pre-game-start has 0 infilation anyway)
-	auto step_values = std::vector<float>(steps, 0.0f);
-	// First is always current infiltration value
-	step_values[0] = static_cast<float>(std::min(max_infiltration_value, org.infiltrationValue));
-	int step = 1;
-	for (const auto step_value : org.infiltrationHistory)
+	// Days before the game started count as 0
+	auto values = std::vector<float>(steps, 0.0f);
+	values[0] = static_cast<float>(org.infiltrationValue);
+	int day = 1;
+	for (const auto value : org.infiltrationHistory)
 	{
-		if (step > steps)
+		if (day >= steps)
+		{
 			break;
-		step_values[step] = static_cast<float>(std::min(max_infiltration_value, step_value));
-		step++;
+		}
+		values[day++] = static_cast<float>(value);
+	}
+
+	// Points left to right: oldest first
+	std::vector<Vec2<float>> points;
+	for (int i = steps - 1; i >= 0; i--)
+	{
+		points.push_back({graph_left + step_width * static_cast<float>(steps - 1 - i),
+		                  graph_bottom - value_scale * values[i]});
 	}
 
 	auto image_lock = RGBImageLock(image);
-
-	float x_offset = step_width;
-
-	// TODO: Make curved lines
-	for (step = 0; step < steps - 1; step++)
+	auto plot = [&](Vec2<float> from, Vec2<float> to)
 	{
-		const Vec3<float> start_point = {
-		    static_cast<float>(image->size.x - 1) - static_cast<float>(step) * step_width -
-		        x_offset,
-		    static_cast<float>(image->size.y - 1) - step_values[step] * infiltration_y_scale, 0};
-		const Vec3<float> end_point = {static_cast<float>(image->size.x - 1) -
-		                                   static_cast<float>(step + 1) * step_width - x_offset,
-		                               static_cast<float>(image->size.y - 1) -
-		                                   step_values[step + 1] * infiltration_y_scale,
-		                               0};
-
-		const auto start_point_int = Vec3<int>(start_point);
-		const auto end_point_int = Vec3<int>(end_point);
-
-		const auto line = LineSegment<int, false>(start_point_int, end_point_int);
+		const auto line = LineSegment<int, false>(Vec3<int>{(int)from.x, (int)from.y, 0},
+		                                          Vec3<int>{(int)to.x, (int)to.y, 0});
 		for (auto point : line)
 		{
-			if (point.x < 0 || point.y < 0 || point.x >= image->size.x || point.y >= image->size.y)
+			// The original clips the curves to the graph
+			if (point.x < 0 || point.y < 0 || point.x >= (int)image->size.x ||
+			    point.y >= (int)image->size.y)
 			{
-				LogWarning("Point {0} out of bounds for image of size {1}", point, image->size);
-				point.x = clamp(point.x, 0, static_cast<int>(image->size.x - 1));
-				point.y = clamp(point.y, 0, static_cast<int>(image->size.y - 1));
+				continue;
 			}
-			image_lock.set(Vec2<unsigned int>{static_cast<unsigned int>(point.x),
-			                                  static_cast<unsigned int>(point.y)},
+			image_lock.set(Vec2<unsigned int>{(unsigned int)point.x, (unsigned int)point.y},
 			               colour);
 		}
+	};
+
+	// Straight from the first day to the first midpoint, curves between midpoints, then straight
+	// to the last day
+	auto midpoint = [&](size_t i) { return (points[i] + points[i + 1]) * 0.5f; };
+	plot(points.front(), midpoint(0));
+	constexpr int samples = 6;
+	for (size_t i = 1; i + 1 < points.size(); i++)
+	{
+		const auto start = midpoint(i - 1);
+		const auto control = points[i];
+		const auto end = midpoint(i);
+		auto previous = start;
+		for (int s = 1; s <= samples; s++)
+		{
+			const float t = static_cast<float>(s) / samples;
+			const auto next =
+			    start * ((1 - t) * (1 - t)) + control * (2 * (1 - t) * t) + end * (t * t);
+			plot(previous, next);
+			previous = next;
+		}
 	}
+	plot(midpoint(points.size() - 2), points.back());
 }
 
 constexpr std::array<Colour, 10> line_colors = {

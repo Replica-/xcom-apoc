@@ -302,6 +302,11 @@ void CityTileView::eventOccurred(Event *e)
 
 void CityTileView::render()
 {
+	renderZoomed(*fw().renderer, [this]() { renderMap(); });
+}
+
+void CityTileView::renderMap()
+{
 	Renderer &r = *fw().renderer;
 	r.clear();
 

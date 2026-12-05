@@ -12,6 +12,7 @@
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
 #include "game/ui/tileview/cityview.h"
+#include <glm/geometric.hpp>
 #include <iostream>
 
 using namespace OpenApoc;
@@ -124,6 +125,33 @@ bool checkBaseLostState(GameState &state)
 // CityView::begin() would have queued straight into the same handler that queue eventually
 // dispatches to, and checks the one side effect of that handler that is reachable headlessly: the
 // message it logs onto GameState.
+// The mouse wheel zooms the city map around the mouse: the map spot under the mouse stays put,
+// and the zoom stops at its limits.
+bool checkZoom(CityView &view)
+{
+	const Vec2<int> mouse{200, 150};
+	auto spotUnderMouse = [&]()
+	{ return view.offsetScreenToTileCoords(view.screenToViewCoords(mouse.x, mouse.y), 0.0f); };
+	auto before = spotUnderMouse();
+	bool ok = check(view.zoomBy(1, mouse) && view.getZoom() == 1.5f, "the wheel zooms in a step");
+	auto after = spotUnderMouse();
+	ok = check(glm::length(after - before) < 0.05f, "the spot under the mouse stays put") && ok;
+	ok = check(view.zoomBy(-1, mouse) && view.getZoom() == 1.0f, "the wheel zooms back out") && ok;
+	ok = check(glm::length(spotUnderMouse() - before) < 0.05f,
+	           "zooming back out returns to the same view") &&
+	     ok;
+	while (view.zoomBy(-1, mouse))
+	{
+	}
+	ok = check(view.getZoom() == 0.5f, "zooming out stops at half size") && ok;
+	while (view.zoomBy(1, mouse))
+	{
+	}
+	ok = check(view.getZoom() == 3.0f, "zooming in stops at three times") && ok;
+	view.setZoom(1.0f, mouse);
+	return ok;
+}
+
 bool checkGameLostDelivery(sp<GameState> state, sp<CityView> cityView)
 {
 	bool ok = check(state->gameTimeBeforeBattle.getTicks() != 0,
@@ -200,6 +228,7 @@ bool runAbortCase()
 	check(cityView != nullptr, "CityView constructed with an empty current_base");
 
 	ok = checkGameLostDelivery(state, cityView) && ok;
+	ok = checkZoom(*cityView) && ok;
 
 	state->current_battle = nullptr;
 	return ok && cityView != nullptr;
@@ -254,6 +283,7 @@ bool runWipeoutCase()
 	check(cityView != nullptr, "CityView constructed with an empty current_base");
 
 	ok = checkGameLostDelivery(state, cityView) && ok;
+	ok = checkZoom(*cityView) && ok;
 
 	state->current_battle = nullptr;
 	return ok && cityView != nullptr;

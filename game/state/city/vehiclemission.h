@@ -284,6 +284,8 @@ class VehicleMission
 	unsigned int missionCounter = 0;
 	// InfiltrateSubvert: mode
 	bool subvert = false;
+	// InfiltrateSubvert: drop an Overspawn by the building instead of aliens into it
+	bool overspawn = false;
 	// AttackVehicle
 	bool attackCrashed = false;
 

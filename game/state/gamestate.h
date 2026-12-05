@@ -127,6 +127,9 @@ class GameState : public std::enable_shared_from_this<GameState>
 	bool fundingTerminated = false;
 	bool firstDetection = false;
 	uint64_t nextInvasion = 0;
+	// As in the original game (UFO2P.EXE 0xb409e): set when X-COM destroy the Control Chamber,
+	// and the next UFO launch is then a mass attack
+	bool alienMassAttack = false;
 
 	StateRefMap<AgentType> agent_types;
 	StateRefMap<AgentBodyType> agent_body_types;
@@ -240,6 +243,12 @@ class GameState : public std::enable_shared_from_this<GameState>
 	void fillPlayerStartingProperty();
 
 	void invasion();
+	// The UFOs of a mass attack (UFO2P.EXE 0x709d0): up to 20, one of each type in turn from the
+	// scout to the mothership, as far as the alien dimension has them; empty if fewer than 10
+	static std::vector<UString> pickMassAttack(const std::map<UString, int> &available);
+	// The time to the next UFO launch (UFO2P.EXE 0x6d439): a day, plus up to 47 hours in
+	// minutes, plus up to an hour in seconds
+	uint64_t rollInvasionDelay();
 
 	// Returns true if we can go at max speed (IE push all update loops to 5 minute intervals -
 	// causes insta-completion of all routes etc.

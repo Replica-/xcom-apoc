@@ -2,6 +2,7 @@
 #include "framework/configfile.h"
 #include "framework/event.h"
 #include "framework/framework.h"
+#include "framework/image.h"
 #include "framework/keycodes.h"
 #include "framework/renderer.h"
 #include "framework/sound.h"
@@ -14,9 +15,9 @@ TileView::TileView(TileMap &map, Vec3<int> isoTileSize, Vec2<int> stratTileSize,
                    TileViewMode initialMode)
     : Stage(), map(map), isoTileSize(isoTileSize), stratTileSize(stratTileSize),
       viewMode(initialMode), dpySize(fw().displayGetWidth(), fw().displayGetHeight()),
-      strategyViewBoxColour(212, 176, 172, 255), strategyViewBoxThickness(2.0f),
-      selectedTilePosition(0, 0, 0), maxZDraw(map.size.z), centerPos(0, 0, 0),
-      isoScrollSpeed(0.5, 0.5), stratScrollSpeed(2.0f, 2.0f)
+      screenSize(dpySize), strategyViewBoxColour(212, 176, 172, 255),
+      strategyViewBoxThickness(2.0f), selectedTilePosition(0, 0, 0), maxZDraw(map.size.z),
+      centerPos(0, 0, 0), isoScrollSpeed(0.5, 0.5), stratScrollSpeed(2.0f, 2.0f)
 {
 	LogInfo("dpySize: {0}", dpySize);
 }
@@ -193,9 +194,9 @@ void TileView::eventOccurred(Event *e)
 	else if (e->type() == EVENT_MOUSE_MOVE)
 	{
 		scrollLeftM = autoScroll && e->mouse().X < MOUSE_SCROLL_MARGIN;
-		scrollRightM = autoScroll && e->mouse().X >= dpySize.x - MOUSE_SCROLL_MARGIN;
+		scrollRightM = autoScroll && e->mouse().X >= screenSize.x - MOUSE_SCROLL_MARGIN;
 		scrollUpM = autoScroll && e->mouse().Y < MOUSE_SCROLL_MARGIN;
-		scrollDownM = autoScroll && e->mouse().Y >= dpySize.y - MOUSE_SCROLL_MARGIN;
+		scrollDownM = autoScroll && e->mouse().Y >= screenSize.y - MOUSE_SCROLL_MARGIN;
 	}
 }
 
@@ -210,6 +211,74 @@ Vec2<int> TileView::getScreenOffset() const
 	Vec2<float> screenOffset = this->tileToScreenCoords(this->centerPos);
 
 	return Vec2<int>{dpySize.x / 2 - screenOffset.x, dpySize.y / 2 - screenOffset.y};
+}
+
+namespace
+{
+// The zoom steps the mouse wheel goes through
+const float ZOOM_LEVELS[] = {0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f};
+const int ZOOM_LEVEL_COUNT = sizeof(ZOOM_LEVELS) / sizeof(ZOOM_LEVELS[0]);
+} // namespace
+
+void TileView::setZoom(float newZoom, Vec2<int> anchor)
+{
+	newZoom = clamp(newZoom, ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVEL_COUNT - 1]);
+	if (newZoom == zoom)
+	{
+		return;
+	}
+	// The map spot under the anchor, measured from the view's centre, before and after
+	Vec2<float> anchorF{(float)anchor.x, (float)anchor.y};
+	Vec2<float> before = anchorF / zoom - Vec2<float>{dpySize} / 2.0f;
+	zoom = newZoom;
+	dpySize = {(int)((float)screenSize.x / zoom), (int)((float)screenSize.y / zoom)};
+	Vec2<float> after = anchorF / zoom - Vec2<float>{dpySize} / 2.0f;
+	// Move the centre so the spot stays under the anchor
+	Vec2<float> centerScreen = tileToScreenCoords(centerPos) + before - after;
+	auto newCenter = screenToTileCoords(centerScreen, centerPos.z);
+	setScreenCenterTile(Vec3<float>{newCenter.x, newCenter.y, centerPos.z});
+}
+
+bool TileView::zoomBy(int steps, Vec2<int> anchor)
+{
+	int current = 0;
+	for (int i = 0; i < ZOOM_LEVEL_COUNT; i++)
+	{
+		if (std::abs(ZOOM_LEVELS[i] - zoom) < std::abs(ZOOM_LEVELS[current] - zoom))
+		{
+			current = i;
+		}
+	}
+	int next = clamp(current + steps, 0, ZOOM_LEVEL_COUNT - 1);
+	if (ZOOM_LEVELS[next] == zoom)
+	{
+		return false;
+	}
+	setZoom(ZOOM_LEVELS[next], anchor);
+	return true;
+}
+
+void TileView::renderZoomed(Renderer &r, const std::function<void()> &draw)
+{
+	if (zoom == 1.0f)
+	{
+		zoomSurface.reset();
+		draw();
+		return;
+	}
+	Vec2<unsigned int> viewSize{(unsigned int)dpySize.x, (unsigned int)dpySize.y};
+	if (!zoomSurface || zoomSurface->size != viewSize)
+	{
+		zoomSurface = mksp<Surface>(viewSize);
+	}
+	{
+		RendererSurfaceBinding b(r, zoomSurface);
+		draw();
+	}
+	// Whole steps keep the pixels sharp; the others are smoothed so the pixels stay even
+	const bool wholeStep = zoom == std::floor(zoom);
+	r.drawScaled(zoomSurface, {0, 0}, Vec2<float>{screenSize},
+	             wholeStep ? Renderer::Scaler::Nearest : Renderer::Scaler::Linear);
 }
 
 void TileView::setScreenCenterTile(Vec3<float> center)

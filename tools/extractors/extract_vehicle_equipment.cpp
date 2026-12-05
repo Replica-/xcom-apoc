@@ -30,6 +30,7 @@ void InitialGameStateExtractor::extractVehicleEquipment(GameState &state) const
 	{
 		auto e = mksp<VEquipmentType>();
 		auto edata = data.vehicle_equipment->get(i);
+		e->listOrder = i;
 
 		e->name = data.vehicle_equipment_names->get(i);
 		UString id = format("{0}{1}", VEquipmentType::getPrefix(), canon_string(e->name));

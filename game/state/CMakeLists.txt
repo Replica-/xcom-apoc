@@ -29,6 +29,7 @@ set (GAMESTATE_SOURCE_FILES
 	battle/battlehazard.cpp
 	battle/battleitem.cpp
 	battle/battlemappart.cpp
+	battle/battlemusic.cpp
 	battle/battlescanner.cpp
 	battle/battleunit.cpp
 	battle/battleunitmission.cpp

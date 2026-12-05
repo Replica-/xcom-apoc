@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <building_functions>
   <entry>
-    <key>BUILDINGFUNCTION_ORGANIC_FACTORY</key>
+    <key>BUILDINGFUNCTION_CONTROL_CHAMBER</key>
     <value>
       <spawnsUfos>true</spawnsUfos>
     </value>

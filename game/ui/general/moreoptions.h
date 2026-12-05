@@ -48,6 +48,7 @@ class MoreOptions : public Stage
 	                          const std::function<void(FormsEvent *e)> &buttonDownClickCallback);
 
   public:
+	sp<Form> getForm() const { return menuform; }
 	MoreOptions(sp<GameState> state);
 	~MoreOptions() override;
 
@@ -55,6 +56,9 @@ class MoreOptions : public Stage
 	void loadLists();
 	void saveGeneralToggles();
 	void loadGeneralToggles();
+	void changeUIScale(int step);
+	void setTab(const UString &tab);
+	UString currentTab = "TAB_BATTLE";
 	void applyVanillaToggle(bool vanilla);
 
 	// Stage control

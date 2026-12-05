@@ -161,98 +161,44 @@ void InitialGameStateExtractor::extractOrganisations(GameState &state) const
 			o->vehiclePark[{&state, "VEHICLETYPE_CIVILIAN_CAR"}] = 3;
 			o->vehiclePark[{&state, "VEHICLETYPE_BLAZER_TURBO_BIKE"}] = 3;
 
-			// Vehicle park
-			switch (vdata.vehiclePark)
+			// Transtellar runs the city's transport, so it keeps a fleet of taxis and liners
+			if (i == ORG_TRANSTELLAR)
 			{
-				// No combat vehicle park
-				case 0:
-					break;
-				// Nutrivend, SuperDynamics, GeneralMetro
-				case 2:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 1;
-					break;
-				// Transtellar
-				case 3:
-					if (i != ORG_TRANSTELLAR)
-					{
-						LogError("Modded game? Only Transtellar should have vehicle park of 3?");
-					}
-					o->providesTransportationServices = true;
-					o->vehiclePark[{&state, "VEHICLETYPE_AIRTAXI"}] = 10;
-					o->vehiclePark[{&state, "VEHICLETYPE_AIRTRANS"}] = 10;
-					o->vehiclePark[{&state, "VEHICLETYPE_AUTOTAXI"}] = 10;
-					o->vehiclePark[{&state, "VEHICLETYPE_AUTOTRANS"}] = 10;
-					o->vehiclePark[{&state, "VEHICLETYPE_SPACE_LINER"}] = 6;
-					// Combat vehicles
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 1;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 1;
-					break;
-				// Miscellaneous (many orgs have this value)
-				case 4:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 1;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 1;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 1;
-					break;
-				// Technocrats Extopians Solmine Lifetree
-				case 5:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 3;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 1;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 1;
-					break;
-				// Cyberweb
-				case 6:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 3;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 1;
-					break;
-				// MSec
-				case 10:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 4;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 2;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 3;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 3;
-					break;
-				// SELF / Mutant Alliance
-				case 20:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 8;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 4;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 5;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 5;
-					break;
-				// Sirius
-				case 30:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 11;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 5;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 8;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 7;
-					break;
-				// Megapol
-				case 55:
-					if (i != ORG_MEGAPOL)
-					{
-						LogError("Modded game? Only Megapol should have vehicle park of 55?");
-					}
-					o->vehiclePark[{&state, "VEHICLETYPE_POLICE_HOVERCAR"}] = 18;
-					o->vehiclePark[{&state, "VEHICLETYPE_POLICE_CAR"}] = 15;
-					o->vehiclePark[{&state, "VEHICLETYPE_GRIFFON_AFV"}] = 9;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 9;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 9;
-					break;
-				// Gangs
-				case 60:
-					o->vehiclePark[{&state, "VEHICLETYPE_PHOENIX_HOVERCAR"}] = 24;
-					o->vehiclePark[{&state, "VEHICLETYPE_HOVERBIKE"}] = 12;
-					o->vehiclePark[{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}] = 15;
-					o->vehiclePark[{&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"}] = 15;
-					break;
-				default:
-					LogError("Modded game? Found unexpected vehiclePark value of {0}",
-					         (int)vdata.vehiclePark);
+				o->providesTransportationServices = true;
+				o->vehiclePark[{&state, "VEHICLETYPE_AIRTAXI"}] = 10;
+				o->vehiclePark[{&state, "VEHICLETYPE_AIRTRANS"}] = 10;
+				o->vehiclePark[{&state, "VEHICLETYPE_AUTOTAXI"}] = 10;
+				o->vehiclePark[{&state, "VEHICLETYPE_AUTOTRANS"}] = 10;
+				o->vehiclePark[{&state, "VEHICLETYPE_SPACE_LINER"}] = 6;
+			}
+
+			// Combat vehicles are bought each day (UFO2P.EXE 0x967e0). The value in this table is
+			// the share of its money the organisation spends (0x127804), not a fleet size.
+			o->vehicleBudgetPercent = vdata.vehiclePark;
+			// Shopping lists at 0x127874: the game picks from the first 19 entries of each
+			static const std::vector<std::pair<UString, int>> normalList = {
+			    {"VEHICLETYPE_PHOENIX_HOVERCAR", 7},
+			    {"VEHICLETYPE_HOVERBIKE", 3},
+			    {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 5},
+			    {"VEHICLETYPE_HAWK_AIR_WARRIOR", 4}};
+			static const std::vector<std::pair<UString, int>> megapolList = {
+			    {"VEHICLETYPE_POLICE_HOVERCAR", 6},      {"VEHICLETYPE_GRIFFON_AFV", 1},
+			    {"VEHICLETYPE_POLICE_CAR", 5},           {"VEHICLETYPE_GRIFFON_AFV", 2},
+			    {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 3}, {"VEHICLETYPE_HAWK_AIR_WARRIOR", 2}};
+			// How many of each type an organisation may own (0x127914)
+			static const std::map<UString, int> buyLimit = {
+			    {"VEHICLETYPE_POLICE_HOVERCAR", 15},  {"VEHICLETYPE_PHOENIX_HOVERCAR", 7},
+			    {"VEHICLETYPE_HOVERBIKE", 4},         {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 4},
+			    {"VEHICLETYPE_HAWK_AIR_WARRIOR", 2},  {"VEHICLETYPE_POLICE_CAR", 15},
+			    {"VEHICLETYPE_STORMDOG", 4},          {"VEHICLETYPE_WOLFHOUND_APC", 2},
+			    {"VEHICLETYPE_BLAZER_TURBO_BIKE", 2}, {"VEHICLETYPE_GRIFFON_AFV", 1}};
+			for (auto &entry : i == ORG_MEGAPOL ? megapolList : normalList)
+			{
+				for (int k = 0; k < entry.second; k++)
+				{
+					o->vehicleShoppingList.emplace_back(&state, entry.first);
+				}
+				o->vehicleBuyLimit[{&state, entry.first}] = buyLimit.at(entry.first);
 			}
 
 			// Missions
@@ -395,7 +341,9 @@ void InitialGameStateExtractor::extractOrganisations(GameState &state) const
 	    {OrganisationRaid::Type::Storm, 10.0f},
 	    {OrganisationRaid::Type::UnauthorizedVehicle, 30.0f}};
 
+	// The armed flyers (aggressiveness above 0) in the original's table order (UFO2P.EXE 0x92f0c)
 	state.organisation_raid_rules.attack_vehicle_types = {
+	    {&state, "VEHICLETYPE_POLICE_HOVERCAR"},
 	    {&state, "VEHICLETYPE_PHOENIX_HOVERCAR"},
 	    {&state, "VEHICLETYPE_HOVERBIKE"},
 	    {&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"},

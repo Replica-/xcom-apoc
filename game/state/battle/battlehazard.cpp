@@ -56,10 +56,10 @@ void BattleHazard::dieAndRemove(GameState &state, bool violently)
 	state.current_battle->hazards.erase(shared_from_this());
 }
 
-bool BattleHazard::expand(GameState &state, const TileMap &map, const Vec3<int> &to, unsigned ttl,
-                          bool fireSmoke)
+// The map parts between a tile and its neighbour in each direction
+static const std::map<Vec3<int>, std::list<std::pair<Vec3<int>, std::set<TileObject::Type>>>> &
+hazardSearchPattern()
 {
-	// list of coordinates to check
 	static const std::map<Vec3<int>, std::list<std::pair<Vec3<int>, std::set<TileObject::Type>>>>
 	    searchPattern = {
 	        // Vertical
@@ -126,6 +126,103 @@ bool BattleHazard::expand(GameState &state, const TileMap &map, const Vec3<int> 
 	             {{0, 1, 0}, {TileObject::Type::LeftWall}},
 	         }},
 	    };
+	return searchPattern;
+}
+
+int BattleHazard::getBlockTowards(const TileMap &map, const Vec3<int> &to) const
+{
+	auto dir = to - (Vec3<int>)position;
+	int block = 0;
+	auto patternIt = hazardSearchPattern().find(dir);
+	if (patternIt == hazardSearchPattern().end())
+	{
+		return 0;
+	}
+	for (auto &pair : patternIt->second)
+	{
+		auto pos = pair.first + (Vec3<int>)position;
+		auto tile = map.getTile(pos);
+		if (!tile)
+		{
+			continue;
+		}
+		for (auto &obj : tile->ownedObjects)
+		{
+			if (pair.second.find(obj->getType()) != pair.second.end())
+			{
+				auto mp = std::static_pointer_cast<TileObjectBattleMapPart>(obj)->getOwner();
+				block = std::max(block, mp->type->block[damageType->blockType]);
+			}
+		}
+	}
+	return block;
+}
+
+void BattleHazard::updateAgeFromDensity()
+{
+	// Gas sprites are picked by age against the type's longest life; thick gas looks young
+	unsigned maxAge = 2 * hazardType->maxLifetime;
+	int density = std::min(std::max(power, 0), MAX_GAS_DENSITY);
+	age = maxAge > 0 ? (MAX_GAS_DENSITY - density) * (maxAge - 1) / MAX_GAS_DENSITY : 0;
+}
+
+void BattleHazard::spreadDensity(GameState &state)
+{
+	// TACP.EXE 0x7a140, direction table at 0x2930a4: east, south, west, north or up
+	static const Vec3<int> directions[5] = {
+	    {1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {0, -1, 0}, {0, 0, 1}};
+	auto &map = tileObject->map;
+	auto to = (Vec3<int>)position + directions[randBoundsExclusive(state.rng, 0, 5)];
+	if (to.x < 0 || to.x >= map.size.x || to.y < 0 || to.y >= map.size.y || to.z < 0 ||
+	    to.z >= map.size.z)
+	{
+		return;
+	}
+	// The neighbour must hold no gas or the same gas
+	sp<BattleHazard> neighbour;
+	for (auto &obj : map.getTile(to)->ownedObjects)
+	{
+		if (obj->getType() == TileObject::Type::Hazard)
+		{
+			neighbour = std::static_pointer_cast<TileObjectBattleHazard>(obj)->getHazard();
+			break;
+		}
+	}
+	if (neighbour && (!neighbour->densityGas || neighbour->damageType != damageType))
+	{
+		return;
+	}
+	// Walls and floors in the way must block less than this tile's density (0x79cf0, 0x79c80)
+	if (getBlockTowards(map, to) >= power)
+	{
+		return;
+	}
+	// Both tiles get half the total, rounded down, so gas thins as it spreads
+	int shared = (power + (neighbour ? neighbour->power : 0)) / 2;
+	if (neighbour)
+	{
+		neighbour->power = shared;
+		neighbour->updateAgeFromDensity();
+	}
+	else if (shared > 0)
+	{
+		// A tile filled by a solid object takes no gas
+		auto hazard = state.current_battle->placeHazard(state, ownerOrganisation, ownerUnit,
+		                                                damageType, to, lifetime, shared, 1, false);
+		if (!hazard)
+		{
+			return;
+		}
+		hazard->densityGas = true;
+		hazard->updateAgeFromDensity();
+	}
+	power = shared;
+}
+
+bool BattleHazard::expand(GameState &state, const TileMap &map, const Vec3<int> &to, unsigned ttl,
+                          bool fireSmoke)
+{
+	const auto &searchPattern = hazardSearchPattern();
 
 	// Ensure coordinates are ok
 	if (to.x < 0 || to.x >= map.size.x || to.y < 0 || to.y >= map.size.y || to.z < 0 ||
@@ -423,10 +520,77 @@ void BattleHazard::applyEffect(GameState &state)
 			{
 				// Legs are default already
 			}
+			auto bodyPart = u->determineBodyPartHit(damageType, cposition, velocity);
+			if (densityGas)
+			{
+				// In turn-based play units take their doses as they spend TU instead
+				// (BattleUnit::applyGasDoses)
+				if (state.current_battle->mode == Battle::Mode::RealTime)
+				{
+					applyGasToUnit(state, u, bodyPart, TICKS_PER_HAZARD_UPDATE / TICKS_PER_SECOND);
+				}
+				continue;
+			}
 			// Apply
-			u->applyDamage(state, power, damageType,
-			               u->determineBodyPartHit(damageType, cposition, velocity),
-			               DamageSource::Hazard);
+			u->applyDamage(state, power, damageType, bodyPart, DamageSource::Hazard);
+		}
+	}
+}
+
+void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, BodyPart bodyPart,
+                                  int doses)
+{
+	// As in the original game (TACP.EXE 0x7b090): every unit takes a dose from the gas on its tile
+	// once a second (every 36 ticks, 0x7ab69). A hazard update is 2 seconds, so 2 doses.
+	// - smoke: stun of density/16 + 1; once stun is full, half that as damage;
+	// - alien gas: damage of density + 16;
+	// - stun gas: stun of density + 32.
+	// Shields and armour reduce each dose as they would any hit. The original skips a dose that
+	// would take stun past 255 (except smoke, which then does damage instead).
+	const int density = std::min(power, MAX_GAS_DENSITY);
+	for (int second = 0; second < doses; second++)
+	{
+		if (unit->isDead())
+		{
+			return;
+		}
+		// Gas also smothers a burning unit: by 8 a second in smoke, 4 in other gas
+		unit->burningStrength =
+		    std::max(0, unit->burningStrength -
+		                    (damageType->effectType == DamageType::EffectType::Smoke ? 8 : 4));
+		switch (damageType->effectType)
+		{
+			case DamageType::EffectType::Smoke:
+			{
+				const int dose = density / 16 + 1;
+				if (unit->stunDamage + dose < MAX_STUN)
+				{
+					unit->applyStunHit(state, dose, damageType, bodyPart);
+				}
+				else
+				{
+					unit->applyDamage(state, dose / 2, damageType, bodyPart, DamageSource::Gas);
+				}
+				break;
+			}
+			case DamageType::EffectType::Stun:
+			{
+				const int dose = density + 32;
+				if (unit->stunDamage + dose < MAX_STUN)
+				{
+					unit->applyStunHit(state, dose, damageType, bodyPart);
+				}
+				break;
+			}
+			default:
+			{
+				const int dose = density + 16;
+				if (unit->stunDamage + dose < MAX_STUN)
+				{
+					unit->applyDamage(state, dose, damageType, bodyPart, DamageSource::Gas);
+				}
+				break;
+			}
 		}
 	}
 }
@@ -462,6 +626,21 @@ bool BattleHazard::updateInner(GameState &state, unsigned int ticks)
 				}
 			}
 			if (age >= 130)
+			{
+				die(state, true);
+				return true;
+			}
+		}
+		else if (densityGas)
+		{
+			// As in the original game (TACP.EXE 0x7aad0): the whole map's gas takes one
+			// spreading step every 72 ticks, the 2 seconds of a hazard update
+			densityUpdates++;
+			applyEffect(state);
+			spreadDensity(state);
+			updateAgeFromDensity();
+			updateTileVisionBlock(state);
+			if (power <= 0)
 			{
 				die(state, true);
 				return true;
@@ -524,8 +703,18 @@ bool BattleHazard::updateTB(GameState &state) { return updateInner(state, TICKS_
 
 void BattleHazard::updateTileVisionBlock(GameState &state)
 {
-	int visionBlock =
-	    damageType->effectType == DamageType::EffectType::Smoke ? (lifetime - age) / 3 : 0;
+	int visionBlock = 0;
+	if (damageType->effectType == DamageType::EffectType::Smoke)
+	{
+		// Density gas blocks vision by how thick it is, in the eighths the original draws it in
+		visionBlock = densityGas ? power / 8 : (lifetime - age) / 3;
+	}
+	else if (damageType->effectType == DamageType::EffectType::Stun && densityGas)
+	{
+		// The original's sight line (TACP.EXE 0x750b4) adds 8 per point of smoke and 4 per point of
+		// stun gas, so stun gas hides half as well. Alien gas doesn't block sight.
+		visionBlock = power / 16;
+	}
 	if (tileObject->getOwningTile()->updateVisionBlockage(visionBlock))
 	{
 		state.current_battle->queueVisionRefresh(position);

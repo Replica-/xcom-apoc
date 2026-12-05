@@ -91,9 +91,8 @@
         <y>5</y>
       </equipscreen_size>
       <manufacturer>ORG_X-COM</manufacturer>
-      <max_ammo>30</max_ammo>
-      <recharge>1</recharge>
-      <speed>36</speed>
+      <max_ammo>126</max_ammo>
+      <speed>30</speed>
       <projectile_sprites>
         <entry>bulletsprites/battle/35.png</entry>
         <entry>bulletsprites/battle/01.png</entry>
@@ -132,12 +131,12 @@
         <entry/>
         <entry>bulletsprites/battle/09.png</entry>
       </projectile_sprites>
-      <damage>42</damage>
-      <accuracy>95</accuracy>
-      <fire_delay>84</fire_delay>
+      <damage>35</damage>
+      <accuracy>55</accuracy>
+      <fire_delay>120</fire_delay>
       <tail_size>36</tail_size>
-      <range>1200</range>
-      <ttl>3600</ttl>
+      <range>900</range>
+      <ttl>2700</ttl>
       <explosion_graphic>DOODAD_23_PLASMA</explosion_graphic>
       <fire_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/megapol.raw:22050</fire_sfx>
       <impact_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/meghit.raw:22050</impact_sfx>
@@ -157,7 +156,7 @@
         <y>4</y>
       </equipscreen_size>
       <manufacturer>ORG_X-COM</manufacturer>
-      <max_ammo>34</max_ammo>
+      <max_ammo>28</max_ammo>
       <recharge>1</recharge>
       <speed>26</speed>
       <projectile_sprites>
@@ -197,12 +196,12 @@
         <entry>bulletsprites/battle/23.png</entry>
         <entry>bulletsprites/battle/50.png</entry>
       </projectile_sprites>
-      <damage>50</damage>
-      <accuracy>50</accuracy>
-      <fire_delay>40</fire_delay>
-      <tail_size>35</tail_size>
-      <range>1000</range>
-      <ttl>3000</ttl>
+      <damage>42</damage>
+      <accuracy>30</accuracy>
+      <fire_delay>128</fire_delay>
+      <tail_size>17</tail_size>
+      <range>800</range>
+      <ttl>2400</ttl>
       <explosion_graphic>DOODAD_24_DISRUPTOR</explosion_graphic>
       <fire_sfx>RAWSOUND:xcom3/rawsound/tactical/weapons/disruptr.raw:22050</fire_sfx>
       <damage_type>DAMAGETYPE_DISRUPTOR_BEAM</damage_type>

@@ -288,6 +288,12 @@ class Vehicle : public StateObject<Vehicle>,
 	sp<VEquipment> addEquipment(GameState &state, StateRef<VEquipmentType> equipmentType);
 	void removeEquipment(sp<VEquipment> object);
 
+	// The share of its type's constitution below which an X-COM craft with no target heads home
+	// (UFO2P.EXE table 0x12d950): 75% evasive, 50% defensive, 25% standard, 15% aggressive
+	int getRetreatThreshold() const;
+	// Sends a damaged X-COM craft home, as the original does when it is hit (0x586c0)
+	void checkDamagedRetreat(GameState &state);
+
 	bool applyDamage(GameState &state, int damage, float armour);
 	bool applyDamage(GameState &state, int damage, float armour, bool &soundHandled,
 	                 StateRef<Vehicle> attacker = nullptr);
@@ -397,6 +403,17 @@ class Vehicle : public StateObject<Vehicle>,
 	sp<Doodad> smokeDoodad;
 	std::list<sp<Image>>::iterator animationFrame;
 	int animationDelay = 0;
+	// The Overspawn: whether it is eating through scenery, its animation frame, and the ticks
+	// gathered towards its next animation frame and its next bite
+	bool eating = false;
+	unsigned int overspawnFrame = 0;
+	unsigned int overspawnFrameTicks = 0;
+	unsigned int overspawnEatTicks = 0;
+	// The Overspawn's current image
+	sp<Image> getOverspawnImage() const;
+	// Puts an Overspawn on the street below this point
+	static sp<Vehicle> placeOverspawn(GameState &state, StateRef<City> city,
+	                                  StateRef<Organisation> owner, Vec2<float> position);
 
 	// Following members are not serialized, but rather are set in initCity method
 

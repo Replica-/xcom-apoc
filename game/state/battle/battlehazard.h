@@ -24,6 +24,7 @@ class GameState;
 class Organisation;
 class BattleUnit;
 class TileMap;
+enum class BodyPart;
 
 class BattleHazard : public std::enable_shared_from_this<BattleHazard>
 {
@@ -45,11 +46,30 @@ class BattleHazard : public std::enable_shared_from_this<BattleHazard>
 	unsigned nextUpdateTicksAccumulated = 0;
 	StateRef<Organisation> ownerOrganisation;
 	StateRef<BattleUnit> ownerUnit;
+	// Gas spreading as in the original game (TACP.EXE 0x7a140): power is a density of 0 to 63
+	// that is shared with a random neighbour every 2 seconds, and the gas is gone at 0
+	bool densityGas = false;
+	// Spreading steps taken by density gas; its effect applies on every other one
+	unsigned densityUpdates = 0;
+	// Set the age that picks density gas's sprite from its density
+	void updateAgeFromDensity();
+
+	// The most gas a tile holds in the original game (six bits of its gas byte)
+	static constexpr int MAX_GAS_DENSITY = 63;
+	// Stun is a byte in the original game
+	static constexpr int MAX_STUN = 255;
+	// What the walls and floors between this hazard's tile and a neighbour block of it
+	int getBlockTowards(const TileMap &map, const Vec3<int> &to) const;
+	// One step of the original's gas spreading: share with a random neighbour (east, south,
+	// west, north or up) that holds no gas or the same gas, if walls let it through
+	void spreadDensity(GameState &state);
 
 	bool expand(GameState &state, const TileMap &map, const Vec3<int> &to, unsigned ttl,
 	            bool fireSmoke = false);
 	void grow(GameState &state);
 	void applyEffect(GameState &state);
+	// The original's gas doses (one a second of real time) to a unit on this tile
+	void applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, BodyPart bodyPart, int doses);
 	void die(GameState &state, bool violently);
 	void dieAndRemove(GameState &state, bool violently);
 	void updateTileVisionBlock(GameState &state);

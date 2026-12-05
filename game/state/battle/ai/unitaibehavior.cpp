@@ -1,6 +1,22 @@
 #include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/ai/aidecision.h"
+#include "game/state/battle/ai/aitype.h"
+#include "game/state/battle/battle.h"
+#include "game/state/battle/battlemappart.h"
+#include "game/state/battle/battleunit.h"
+#include "game/state/battle/battleunitmission.h"
 #include "game/state/gamestate.h"
+#include "game/state/rules/battle/battlemapparttype.h"
+#include "game/state/shared/aequipment.h"
+#include "game/state/shared/organisation.h"
+#include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_battlemappart.h"
+#include "game/state/tilemap/tileobject_battleunit.h"
+#include <cfloat>
+#include <climits>
+#include <algorithm>
+#include <cmath>
+#include <glm/glm.hpp>
 
 namespace OpenApoc
 {
@@ -8,25 +24,1039 @@ namespace OpenApoc
 namespace
 {
 static const std::tuple<AIDecision, bool> NULLTUPLE2 = std::make_tuple(AIDecision(), false);
+
+// Height of the live map part of the given kind in the tile, 0 if there is none
+int partHeight(TileMap &map, Vec3<int> pos, TileObject::Type type)
+{
+	if (!map.isTileInBounds(pos))
+	{
+		return 0;
+	}
+	int height = 0;
+	for (auto &o : map.getTile(pos)->ownedObjects)
+	{
+		if (o->getType() != type)
+		{
+			continue;
+		}
+		auto part = std::static_pointer_cast<TileObjectBattleMapPart>(o)->getOwner();
+		if (part && part->isAlive())
+		{
+			height = std::max(height, part->type->height);
+		}
+	}
+	return height;
 }
+
+// Height of the walls a step from one tile to a neighbour on the same level goes through. "Left"
+// walls are on a tile's west edge and "right" walls on its north edge. A diagonal step goes round
+// whichever corner is lower
+int edgeHeight(TileMap &map, Vec3<int> a, Vec3<int> b)
+{
+	auto xEdge = [&](Vec3<int> p, Vec3<int> q) {
+		return partHeight(map, {std::max(p.x, q.x), p.y, p.z}, TileObject::Type::LeftWall);
+	};
+	auto yEdge = [&](Vec3<int> p, Vec3<int> q) {
+		return partHeight(map, {p.x, std::max(p.y, q.y), p.z}, TileObject::Type::RightWall);
+	};
+	if (a.x != b.x && a.y == b.y)
+	{
+		return xEdge(a, b);
+	}
+	if (a.y != b.y && a.x == b.x)
+	{
+		return yEdge(a, b);
+	}
+	if (a.x == b.x && a.y == b.y)
+	{
+		return 0;
+	}
+	Vec3<int> viaX = {b.x, a.y, a.z}, viaY = {a.x, b.y, a.z};
+	int routeX = std::max(xEdge(a, viaX), yEdge(viaX, b));
+	int routeY = std::max(yEdge(a, viaY), xEdge(viaY, b));
+	return std::min(routeX, routeY);
+}
+
+// A loaded weapon in either hand the unit is allowed to fire (0x614c0 on both hands, and the
+// unit's fire setting at +0x226)
+bool canShoot(GameState &state, const BattleUnit &u)
+{
+	if (u.fire_permission_mode == BattleUnit::FirePermissionMode::CeaseFire)
+	{
+		return false;
+	}
+	auto e1 = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+	auto e2 = u.agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
+	return (e1 && e1->canFire(state)) || (e2 && e2->canFire(state));
+}
+
+bool harmful(const StateRef<BattleUnit> &e)
+{
+	return e && e->isConscious() && !e->retreated && !e->destroyed &&
+	       e->getAIType() != AIType::None && e->getAIType() != AIType::Civilian;
+}
+
+// The enemy the unit fights: its focus if its side sees it (the original keeps a target at
+// +0x258 whether or not the unit itself sees it), else the closest one it sees
+StateRef<BattleUnit> findTarget(GameState &state, BattleUnit &u)
+{
+	auto &sideSees = state.current_battle->visibleEnemies[u.owner];
+	if (harmful(u.focusUnit) && sideSees.find(u.focusUnit) != sideSees.end())
+	{
+		return u.focusUnit;
+	}
+	StateRef<BattleUnit> best;
+	float bestDistance = FLT_MAX;
+	for (auto &e : u.visibleEnemies)
+	{
+		if (!harmful(e))
+		{
+			continue;
+		}
+		auto distance = glm::distance(e->position, u.position);
+		if (distance < bestDistance)
+		{
+			bestDistance = distance;
+			best = e;
+		}
+	}
+	return best;
+}
+
+// Whether the enemy faces the place: the direction to it is within 3 of the 16 compass points of
+// the enemy's facing (0x63100)
+bool facesTowards(const BattleUnit &e, Vec3<int> place)
+{
+	Vec3<int> from = e.position;
+	int dx = place.x - from.x, dy = place.y - from.y;
+	if (dx == 0 && dy == 0)
+	{
+		return true;
+	}
+	const float sector = (float)M_PI / 8.0f;
+	auto index = [&](float angle) { return ((int)std::lround(angle / sector) % 16 + 16) % 16; };
+	int to = index(std::atan2((float)dy, (float)dx));
+	int facing = index(std::atan2((float)e.facing.y, (float)e.facing.x));
+	int diff = std::abs(to - facing);
+	if (diff > 8)
+	{
+		diff = 16 - diff;
+	}
+	return diff < 4;
+}
+
+bool hasGotoMission(const BattleUnit &u, Vec3<int> *target = nullptr)
+{
+	for (auto &m : u.missions)
+	{
+		if (m->type == BattleUnitMission::Type::GotoLocation)
+		{
+			if (target)
+			{
+				*target = m->targetLocation;
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+sp<AIMovement> moveTo(BattleUnit &u, AIMovement::Type type, Vec3<int> where)
+{
+	auto m = mksp<AIMovement>();
+	m->type = type;
+	m->targetLocation = where;
+	// Keep the player's modes: the AI's own speed is BattleUnit::aiRunning
+	m->movementMode = u.movement_mode;
+	m->kneelingMode = u.kneeling_mode;
+	return m;
+}
+} // namespace
 
 UnitAIBehavior::UnitAIBehavior() { type = Type::Behavior; }
 
 void UnitAIBehavior::reset(GameState &, BattleUnit &) {}
 
+int UnitAIBehavior::coverHeight(const BattleUnit &u)
+{
+	auto &map = u.tileObject->map;
+	Vec3<int> pos = u.position;
+	Vec3<int> front = pos + Vec3<int>{u.facing.x, u.facing.y, 0};
+	if (front.x < 0 || front.y < 0 || front.x >= map.size.x || front.y >= map.size.y)
+	{
+		return -1;
+	}
+	int height = 0;
+	// Facing straight north/south: the wall on the edge the two tiles share (a "right" wall is
+	// on a tile's north edge); east/west likewise with "left" walls on the west edge
+	if (u.facing.x == 0 && u.facing.y != 0)
+	{
+		height = partHeight(map, u.facing.y < 0 ? pos : front, TileObject::Type::RightWall);
+	}
+	else if (u.facing.y == 0 && u.facing.x != 0)
+	{
+		height = partHeight(map, u.facing.x < 0 ? pos : front, TileObject::Type::LeftWall);
+	}
+	return std::max(height, partHeight(map, front, TileObject::Type::Feature));
+}
+
+int UnitAIBehavior::kneelHeight(const BattleUnit &u)
+{
+	return u.agent->type->bodyType->maxHeight * 18 / 32;
+}
+
+int UnitAIBehavior::proneHeight(const BattleUnit &u)
+{
+	return u.agent->type->bodyType->maxHeight * 6 / 32;
+}
+
+bool UnitAIBehavior::canDuckProne(const BattleUnit &u)
+{
+	return u.agent->isBodyStateAllowed(BodyState::Prone) && u.canProne(u.position, u.facing) &&
+	       (u.movement_mode == MovementMode::Prone || u.kneeling_mode == KneelingMode::Kneeling);
+}
+
+bool UnitAIBehavior::coverHides(const BattleUnit &u, int cover)
+{
+	int ducked = canDuckProne(u) ? proneHeight(u) : kneelHeight(u);
+	return cover > ducked * 4 / 5;
+}
+
+Vec3<float> UnitAIBehavior::aimPoint(const BattleUnit &target)
+{
+	int height = target.agent->type->bodyType->muzzleZPosition.at(target.current_body_state);
+	return target.position + Vec3<float>{0.0f, 0.0f, (float)(height * 4 / 5) / 40.0f};
+}
+
+bool UnitAIBehavior::popStance(const BattleUnit &u, const BattleUnit &target, BodyState &stance)
+{
+	auto to = aimPoint(target);
+	// The original tries standing, then kneeling, and keeps kneeling if that has a line
+	bool standing = u.agent->isBodyStateAllowed(BodyState::Standing) &&
+	                u.hasLineFromPosition(u.getMuzzleLocation(BodyState::Standing), to);
+	bool kneeling = u.agent->isBodyStateAllowed(BodyState::Kneeling) &&
+	                u.hasLineFromPosition(u.getMuzzleLocation(BodyState::Kneeling), to);
+	if (kneeling)
+	{
+		stance = BodyState::Kneeling;
+		return true;
+	}
+	if (standing)
+	{
+		stance = BodyState::Standing;
+		return true;
+	}
+	return false;
+}
+
+BodyState UnitAIBehavior::duckStance(const BattleUnit &u, int cover)
+{
+	return cover < kneelHeight(u) && canDuckProne(u) ? BodyState::Prone : BodyState::Kneeling;
+}
+
+int UnitAIBehavior::distance2D(Vec3<int> a, Vec3<int> b)
+{
+	int dx = std::abs(a.x - b.x), dy = std::abs(a.y - b.y);
+	return 2 * std::max(dx, dy) + std::min(dx, dy);
+}
+
+int UnitAIBehavior::distance3D(Vec3<int> a, Vec3<int> b)
+{
+	int flat = distance2D(a, b);
+	int up = 2 * std::abs(a.z - b.z);
+	return (4 * std::max(flat, up) + 2 * std::min(flat, up)) / 4;
+}
+
+int UnitAIBehavior::spotSearchSize(GameState &state, BattleUnit &u, const sp<BattleUnit> &target)
+{
+	Vec3<int> pos = u.position;
+	int d = 20;
+	if (target && target->isConscious())
+	{
+		d = distance3D(target->position, pos) / 2;
+	}
+	if (d > 19)
+	{
+		for (auto &e : state.current_battle->visibleEnemies[u.owner])
+		{
+			if (e->isConscious())
+			{
+				d = std::min(d, distance3D(e->position, pos) / 2);
+			}
+		}
+	}
+	// A normal unit in real time only looks at the tiles round it
+	if (u.originalBehaviour() == 1)
+	{
+		return 3;
+	}
+	return d > 14 ? 9 : d > 9 ? 7 : d > 5 ? 5 : 3;
+}
+
+int UnitAIBehavior::coverFrom(BattleUnit &u, Vec3<int> from, Vec3<int> tile)
+{
+	auto &map = u.tileObject->map;
+	Vec3<int> delta = tile - from;
+	int steps = std::max({std::abs(delta.x), std::abs(delta.y), std::abs(delta.z)});
+	int cover = 0;
+	bool found = false;
+	Vec3<int> prev = from;
+	for (int i = 1; i <= steps; i++)
+	{
+		Vec3<int> cur = {from.x + (int)std::lround((float)delta.x * i / steps),
+		                 from.y + (int)std::lround((float)delta.y * i / steps),
+		                 from.z + (int)std::lround((float)delta.z * i / steps)};
+		// On the tile's level: the walls stepped through, else a feature taller than 7. On
+		// another level, a floor blocks the line
+		int obstacle = 0;
+		if (cur.z == prev.z)
+		{
+			obstacle = edgeHeight(map, prev, cur);
+		}
+		else if (partHeight(map, cur.z > prev.z ? cur : prev, TileObject::Type::Ground) > 0)
+		{
+			obstacle = 39;
+		}
+		if (obstacle == 0)
+		{
+			int feature = partHeight(map, cur, TileObject::Type::Feature);
+			if (feature > 7)
+			{
+				obstacle = feature;
+			}
+		}
+		if (obstacle != 0)
+		{
+			cover = obstacle;
+			found = true;
+		}
+		if (cur == tile)
+		{
+			return cover;
+		}
+		bool next = std::abs(cur.x - tile.x) < 2 && std::abs(cur.y - tile.y) < 2 &&
+		            std::abs(cur.z - tile.z) < 2;
+		if (next)
+		{
+			if (found)
+			{
+				return cover;
+			}
+		}
+		else
+		{
+			if (cover > 38)
+			{
+				return -1;
+			}
+			cover = 0;
+			found = false;
+		}
+		prev = cur;
+	}
+	return cover;
+}
+
+bool UnitAIBehavior::nextToCover(BattleUnit &u, Vec3<int> c)
+{
+	// A wall on one of its edges, or a feature taller than 5 next to it (0x67930)
+	auto &map = u.tileObject->map;
+	if (partHeight(map, c, TileObject::Type::LeftWall) > 0 ||
+	    partHeight(map, c, TileObject::Type::RightWall) > 0 ||
+	    partHeight(map, c + Vec3<int>{1, 0, 0}, TileObject::Type::LeftWall) > 0 ||
+	    partHeight(map, c + Vec3<int>{0, 1, 0}, TileObject::Type::RightWall) > 0)
+	{
+		return true;
+	}
+	for (int dx = -1; dx <= 1; dx++)
+	{
+		for (int dy = -1; dy <= 1; dy++)
+		{
+			if ((dx || dy) &&
+			    partHeight(map, c + Vec3<int>{dx, dy, 0}, TileObject::Type::Feature) > 5)
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool UnitAIBehavior::lineFrom(const BattleUnit &u, Vec3<int> tile, const BattleUnit &target)
+{
+	auto &map = u.tileObject->map;
+	if (!map.isTileInBounds(tile))
+	{
+		return false;
+	}
+	auto from =
+	    map.getTile(tile)->getRestingPosition(u.isLarge()) +
+	    Vec3<float>{0.0f, 0.0f,
+	                (float)u.agent->type->bodyType->muzzleZPosition.at(u.current_body_state) /
+	                    40.0f};
+	return u.hasLineFromPosition(from, aimPoint(target));
+}
+
+bool UnitAIBehavior::findPeekTile(GameState &state, BattleUnit &u, const BattleUnit &target,
+                                  Vec3<int> &tile)
+{
+	auto &map = u.tileObject->map;
+	// The target must be in range of a weapon in hand, measured from where the unit is
+	bool inRange = false;
+	for (auto slot : {EquipmentSlotType::RightHand, EquipmentSlotType::LeftHand})
+	{
+		auto e = u.agent->getFirstItemInSlot(slot);
+		if (e && e->canFire(state, aimPoint(target)))
+		{
+			inRange = true;
+		}
+	}
+	if (!inRange)
+	{
+		return false;
+	}
+	// The original's compass from north clockwise, tried straight ones first: 0, 2, 4, 6, 1, 3,
+	// 5, 7 (0x1b2468)
+	static const Vec2<int> compass[8] = {{0, -1}, {1, -1}, {1, 0},  {1, 1},
+	                                     {0, 1},  {-1, 1}, {-1, 0}, {-1, -1}};
+	static const int order[8] = {0, 2, 4, 6, 1, 3, 5, 7};
+	BattleUnitTileHelper helper{map, u};
+	Vec3<int> pos = u.position;
+	for (int i : order)
+	{
+		Vec3<int> t = pos + Vec3<int>{compass[i].x, compass[i].y, 0};
+		if (!map.isTileInBounds(t) ||
+		    !helper.canEnterTile(map.getTile(pos), map.getTile(t)) ||
+		    !lineFrom(u, t, target))
+		{
+			continue;
+		}
+		tile = t;
+		return true;
+	}
+	return false;
+}
+
+bool UnitAIBehavior::spotCandidate(GameState &state, BattleUnit &u, Vec3<int> c)
+{
+	auto &map = u.tileObject->map;
+	if (!map.isTileInBounds(c))
+	{
+		return false;
+	}
+	auto tile = map.getTile(c);
+	// Free to stand in
+	if (!tile->getCanStand(false) ||
+	    !tile->getPassable(false, u.agent->type->bodyType->maxHeight) ||
+	    tile->getUnitIfPresent(true, false, false, u.tileObject))
+	{
+		return false;
+	}
+	// No fire or smoke (0x49e10)
+	for (auto &o : tile->ownedObjects)
+	{
+		if (o->getType() == TileObject::Type::Hazard)
+		{
+			return false;
+		}
+	}
+	if (!nextToCover(u, c))
+	{
+		return false;
+	}
+	// Not another unit's spot or destination (0x67ab0)
+	for (auto &o : state.current_battle->units)
+	{
+		auto &other = o.second;
+		if (other.get() == &u || !other->isConscious() || other->retreated)
+		{
+			continue;
+		}
+		Vec3<int> goal;
+		if ((other->aiSpotSet && other->aiSpot == c) || (hasGotoMission(*other, &goal) && goal == c))
+		{
+			return false;
+		}
+	}
+	// Reachable by heading straight for it, a tile at a time (0x217e0)
+	BattleUnitTileHelper helper{map, u};
+	Vec3<int> p = u.position;
+	int best = distance3D(p, c);
+	for (int steps = 0; p != c && steps < 20; steps++)
+	{
+		bool moved = false;
+		Vec3<int> next = p;
+		for (int dx = -1; dx <= 1; dx++)
+		{
+			for (int dy = -1; dy <= 1; dy++)
+			{
+				Vec3<int> q = p + Vec3<int>{dx, dy, 0};
+				if ((!dx && !dy) || !map.isTileInBounds(q))
+				{
+					continue;
+				}
+				int d = distance3D(q, c);
+				if (d < best && helper.canEnterTile(map.getTile(p), map.getTile(q), true))
+				{
+					best = d;
+					next = q;
+					moved = true;
+				}
+			}
+		}
+		if (!moved)
+		{
+			return false;
+		}
+		p = next;
+	}
+	return p == c;
+}
+
+int UnitAIBehavior::spotScore(GameState &state, BattleUnit &u, Vec3<int> c, bool holding)
+{
+	auto &battle = *state.current_battle;
+	Vec3<int> pos = u.position;
+	int minCover = 39;
+	bool seen = false;
+	int far = 15;
+	for (auto &o : battle.units)
+	{
+		auto &e = o.second;
+		if (e.get() == &u || !e->isConscious() || e->retreated || e->destroyed ||
+		    u.owner->isRelatedTo(e->owner) != Organisation::Relation::Hostile)
+		{
+			continue;
+		}
+		// An enemy the unit's side sees, or its target (0x21b30, 0x67760), facing the unit
+		// (0x63100) and within 44 half tiles
+		StateRef<BattleUnit> ref = {&state, o.first};
+		if (battle.visibleEnemies[u.owner].find(ref) == battle.visibleEnemies[u.owner].end() &&
+		    u.focusUnit != ref)
+		{
+			continue;
+		}
+		if (!facesTowards(*e, pos))
+		{
+			continue;
+		}
+		int d = distance2D(e->position, pos);
+		if (d > 44)
+		{
+			continue;
+		}
+		seen = true;
+		far = d / 3;
+		int cover = coverFrom(u, e->position, c);
+		if (cover == -1)
+		{
+			continue;
+		}
+		minCover = std::min(minCover, cover);
+		if (minCover == 0)
+		{
+			break;
+		}
+	}
+	if (minCover == 0 || !seen)
+	{
+		return 0;
+	}
+	// Cover taller than the unit counts as full
+	int height = u.agent->type->bodyType->muzzleZPosition.at(u.current_body_state);
+	int coverScore = minCover > height ? 39 : minCover;
+	Vec3<int> ordered = u.orderedPosition.x < 0 ? pos : u.orderedPosition;
+	int score = 2 * coverScore + 5 * (20 - distance2D(c, pos)) + 2 * far +
+	            2 * (30 - 2 * distance2D(c, ordered));
+	// The spot the unit holds is worth 30% more
+	if (holding && u.aiSpotSet && c == u.aiSpot)
+	{
+		score = score * 130 / 100;
+	}
+	return score;
+}
+
+void UnitAIBehavior::findSpot(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+                              bool holding)
+{
+	int n = spotSearchSize(state, u, target);
+	Vec3<int> pos = u.position;
+	int best = 0;
+	Vec3<int> bestTile = pos;
+	for (int x = pos.x - n / 2; x < pos.x - n / 2 + n; x++)
+	{
+		for (int y = pos.y - n / 2; y < pos.y - n / 2 + n; y++)
+		{
+			Vec3<int> c = {x, y, pos.z};
+			if (!spotCandidate(state, u, c))
+			{
+				continue;
+			}
+			int score = spotScore(state, u, c, holding);
+			if (score > best)
+			{
+				best = score;
+				bestTile = c;
+			}
+		}
+	}
+	u.aiSpotSet = best > 0;
+	u.aiSpot = bestTile;
+}
+
+bool UnitAIBehavior::shouldFallBack(GameState &state, BattleUnit &u, const sp<BattleUnit> &target)
+{
+	if (!u.aiSpotSet || state.gameTime.getTicks() < u.aiObeyUntil)
+	{
+		return false;
+	}
+	// Not while lying down, or about to
+	if (u.current_body_state == BodyState::Prone ||
+	    (u.aiStanceSet && u.aiStance == BodyState::Prone))
+	{
+		return false;
+	}
+	if (target && target->isConscious())
+	{
+		Vec3<int> pos = u.position;
+		int toTarget = distance3D(pos, target->position);
+		int toSpot = distance3D(pos, u.aiSpot);
+		if (toTarget - 2 * toSpot - 2 * u.originalBehaviour() < 10)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+sp<AIMovement> UnitAIBehavior::chase(GameState &state, BattleUnit &u, bool closeIn)
+{
+	// Only after a target the unit's side can see (0x401c0)
+	auto focus = u.focusUnit;
+	auto &seen = state.current_battle->visibleEnemies[u.owner];
+	if (!harmful(focus) || seen.find(focus) == seen.end())
+	{
+		return nullptr;
+	}
+	Vec3<int> pos = u.position, goal = focus->position;
+	if (pos == goal)
+	{
+		return nullptr;
+	}
+	// Close enough to a target that is standing still
+	if (closeIn && !focus->isMoving() && distance3D(pos, goal) < 6)
+	{
+		return nullptr;
+	}
+	// The target's own tile is taken: head for the free tile next to it nearest the unit
+	auto &map = u.tileObject->map;
+	Vec3<int> best = goal;
+	int bestDistance = INT_MAX;
+	for (int dx = -1; dx <= 1; dx++)
+	{
+		for (int dy = -1; dy <= 1; dy++)
+		{
+			Vec3<int> t = goal + Vec3<int>{dx, dy, 0};
+			if ((!dx && !dy) || !map.isTileInBounds(t))
+			{
+				continue;
+			}
+			auto tile = map.getTile(t);
+			if (!tile->getCanStand(u.isLarge()) ||
+			    tile->getUnitIfPresent(true, false, false, u.tileObject))
+			{
+				continue;
+			}
+			int d = distance3D(pos, t);
+			if (d < bestDistance)
+			{
+				bestDistance = d;
+				best = t;
+			}
+		}
+	}
+	if (best == pos)
+	{
+		return nullptr;
+	}
+	Vec3<int> heading;
+	if (hasGotoMission(u, &heading) && heading == best)
+	{
+		return nullptr;
+	}
+	return moveTo(u, AIMovement::Type::Pursue, best);
+}
+
+sp<AIMovement> UnitAIBehavior::thinkEvasive(GameState &state, BattleUnit &u,
+                                            const sp<BattleUnit> &target, bool armed)
+{
+	auto now = state.gameTime.getTicks();
+	if (now >= nextSpotTicks)
+	{
+		findSpot(state, u, target, spotPasses > 0);
+		nextSpotTicks = now + SPOT_TICKS;
+	}
+	if (spotPasses > 0)
+	{
+		spotPasses--;
+	}
+	bool obeying = now < u.aiObeyUntil;
+	bool moving = hasGotoMission(u);
+	if (!u.aiSpotSet)
+	{
+		// No spot: it runs wherever it goes
+		if (moving)
+		{
+			u.aiRunning = true;
+		}
+		return nullptr;
+	}
+	Vec3<int> pos = u.position;
+	bool atSpot = pos == u.aiSpot;
+	auto goToSpot = [&]() -> sp<AIMovement> {
+		// 0x66fd0: hold the spot for 4 passes, running there if it isn't on it
+		if (obeying)
+		{
+			return nullptr;
+		}
+		spotPasses = 4 - u.originalBehaviour();
+		Vec3<int> heading;
+		if (atSpot || (hasGotoMission(u, &heading) && heading == u.aiSpot))
+		{
+			return nullptr;
+		}
+		u.aiRunning = true;
+		return moveTo(u, AIMovement::Type::TakeCover, u.aiSpot);
+	};
+	if (shouldFallBack(state, u, target))
+	{
+		return goToSpot();
+	}
+	if (!armed)
+	{
+		if (!moving && !atSpot)
+		{
+			return goToSpot();
+		}
+		if (moving)
+		{
+			u.aiRunning = true;
+		}
+		return nullptr;
+	}
+	if (moving && !target)
+	{
+		u.aiRunning = true;
+	}
+	return nullptr;
+}
+
+sp<AIMovement> UnitAIBehavior::thinkAggressive(GameState &state, BattleUnit &u, bool armed)
+{
+	auto target = findTarget(state, u);
+	if (hasGotoMission(u))
+	{
+		// On the move it runs only with nothing to shoot with or at; otherwise it keeps the
+		// player's pace (0x65d70, 0x6638f)
+		u.aiRunning = !armed || !target;
+		return nullptr;
+	}
+	if (!harmful(u.focusUnit))
+	{
+		return nullptr;
+	}
+	// Stays where it can shoot the target (0x6ad60), else goes after it (0x66e10)
+	auto &seen = state.current_battle->visibleEnemies[u.owner];
+	if (armed && seen.find(u.focusUnit) != seen.end() &&
+	    u.canAttackUnit(state, u.focusUnit) != WeaponStatus::NotFiring)
+	{
+		return nullptr;
+	}
+	return chase(state, u, true);
+}
+
+void UnitAIBehavior::thinkCover(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+                                bool armed)
+{
+	// Only for units that can kneel and stand, while idle at their spot, and not halfway
+	// through a stance change
+	if (!u.agent->isBodyStateAllowed(BodyState::Kneeling) ||
+	    !u.agent->isBodyStateAllowed(BodyState::Standing) || !u.missions.empty() ||
+	    u.isMoving() || u.current_body_state != u.target_body_state)
+	{
+		return;
+	}
+	// Following the player's order: back to the modes' stance (0x6a730's end). A unit whose
+	// setting changed while it was up or ducked gets the same (0x65d70 sets +0x28a for it)
+	bool normal = u.behavior_mode == BattleUnit::BehaviorMode::Normal;
+	if (state.gameTime.getTicks() < u.aiObeyUntil || !normal)
+	{
+		coverState = CoverState::Idle;
+		u.clearAIStance();
+		return;
+	}
+
+	if (coverState == CoverState::Ducked)
+	{
+		coverState = CoverState::Idle;
+	}
+	if (coverState == CoverState::Idle)
+	{
+		// Pop up from cover that hides the unit when ducked, kneeling if that gives a line of
+		// fire, else standing
+		int cover = coverHeight(u);
+		BodyState stance;
+		if (target && normal && armed && cover >= 0 && coverHides(u, cover) &&
+		    popStance(u, *target, stance))
+		{
+			u.setAIStance(stance);
+			coverState = CoverState::Popped;
+		}
+	}
+	else if (coverState == CoverState::Popped)
+	{
+		// Duck when there is nothing left to shoot from here (but not in the middle of a shot
+		// at a target still there)
+		bool duck = !target || !normal || !armed ||
+		            (!u.isAttacking() &&
+		             !u.hasLineFromPosition(u.getMuzzleLocation(), aimPoint(*target)));
+		if (duck)
+		{
+			u.setAIStance(duckStance(u, coverHeight(u)));
+			coverState = CoverState::Ducked;
+		}
+	}
+}
+
+sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
+                                           const sp<BattleUnit> &target, bool armed)
+{
+	auto now = state.gameTime.getTicks();
+	bool obeying = now < u.aiObeyUntil;
+	bool moving = hasGotoMission(u);
+	Vec3<int> pos = u.position;
+	auto lineHere = [&]() {
+		return target && u.hasLineFromPosition(u.getMuzzleLocation(), aimPoint(*target));
+	};
+
+	// The sidestep under way (0x69c30, +0x2a8 = 1 and 2)
+	if (peekState == PeekState::Peeking)
+	{
+		if (moving)
+		{
+			// Stop as soon as there's a line
+			if (!obeying && lineHere())
+			{
+				return moveTo(u, AIMovement::Type::Stop, pos);
+			}
+			return nullptr;
+		}
+		// Back to the spot, at a run, when there's nothing to shoot from here
+		if (!target || !armed || obeying || !lineHere())
+		{
+			peekState = PeekState::Returning;
+			if (pos != peekFrom)
+			{
+				u.aiRunning = true;
+				return moveTo(u, AIMovement::Type::TakeCover, peekFrom);
+			}
+		}
+		return nullptr;
+	}
+	if (peekState == PeekState::Returning)
+	{
+		if (!moving)
+		{
+			peekState = PeekState::None;
+		}
+		return nullptr;
+	}
+	// Up or ducked keeps the hold countdown topped up (0x65d70 sets +0x2a6 while +0x2a9 is)
+	if (coverState != CoverState::Idle)
+	{
+		spotPasses = 4 - u.originalBehaviour();
+	}
+	if (obeying || moving)
+	{
+		return nullptr;
+	}
+
+	if (now >= nextSpotTicks)
+	{
+		findSpot(state, u, target, spotPasses > 0);
+		nextSpotTicks = now + SPOT_TICKS;
+	}
+	bool atSpot = u.aiSpotSet && pos == u.aiSpot;
+	if (atSpot)
+	{
+		// Hold the spot while there's an enemy or the unit is up or ducked; a few passes after
+		// that it goes back where the player sent it (0x66d30, 0x65d70)
+		if (target || coverState != CoverState::Idle)
+		{
+			spotPasses = 4 - u.originalBehaviour();
+		}
+		else if (spotPasses > 0)
+		{
+			spotPasses--;
+		}
+		// No line from the spot: step out to a tile next to it that has one (0x69c30)
+		Vec3<int> peek;
+		if (coverState == CoverState::Idle && target && armed && nextToCover(u, pos) &&
+		    !lineHere() && findPeekTile(state, u, *target, peek))
+		{
+			peekState = PeekState::Peeking;
+			peekFrom = pos;
+			u.aiRunning = false;
+			u.aiDisplaced = true;
+			return moveTo(u, AIMovement::Type::GetInRange, peek);
+		}
+		return nullptr;
+	}
+	// Only once the countdown has run out
+	if (spotPasses > 0)
+	{
+		spotPasses--;
+		return nullptr;
+	}
+	// Go to the spot, at a run, by the same test as an evasive unit (0x691b0, 0x66fd0)
+	if (u.aiSpotSet && shouldFallBack(state, u, target))
+	{
+		spotPasses = 4 - u.originalBehaviour();
+		u.aiRunning = true;
+		u.aiDisplaced = true;
+		return moveTo(u, AIMovement::Type::TakeCover, u.aiSpot);
+	}
+	return nullptr;
+}
+
 std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit &u, bool interrupt)
 {
-	std::ignore = state;
-	std::ignore = u;
 	std::ignore = interrupt;
-	active = false;
-
+	// The routine runs in real time for units that are up
+	active = state.current_battle->mode == Battle::Mode::RealTime && u.isConscious();
 	if (!active)
 	{
+		coverState = CoverState::Idle;
 		return NULLTUPLE2;
 	}
 
-	LogError("Implement Behavior AI");
+	// The original runs a unit's routine once every 18 of its ticks, half a second (0x64feb:
+	// unit index mod 18 against the tick count)
+	auto now = state.gameTime.getTicks();
+	if (now < nextPassTicks)
+	{
+		return NULLTUPLE2;
+	}
+	nextPassTicks = now + PASS_TICKS;
+
+	Vec3<int> pos = u.position;
+	// Where the unit starts counts as where it was sent until the player sends it somewhere
+	if (u.orderedPosition.x < 0)
+	{
+		u.orderedPosition = pos;
+	}
+	// A move order's own destination (a group move gives each unit its own tile)
+	if (u.aiMoveOrdered)
+	{
+		Vec3<int> goal;
+		if (hasGotoMission(u, &goal))
+		{
+			u.orderedPosition = goal;
+		}
+		u.aiMoveOrdered = false;
+	}
+	// Moving off starts the cover routine over (0x66e10 clears the duck state)
+	if (pos != lastPosition)
+	{
+		coverState = CoverState::Idle;
+		lastPosition = pos;
+	}
+
+	auto target = findTarget(state, u);
+	// The unit stays alert for a few passes after it loses its enemy (the original's countdown
+	// at unit +0x2a6, 4 - behaviour, refreshed while it is up out of cover), then goes back to
+	// the stance and pace its modes give, as the original resets its wanted body state when the
+	// unit isn't alert (0x65d70, 0x69750). A target it was ordered to attack keeps it alert
+	if (target || coverState == CoverState::Popped || harmful(u.focusUnit))
+	{
+		alertPasses = ALERT_PASSES;
+	}
+	else if (alertPasses > 0)
+	{
+		alertPasses--;
+	}
+	// Holding a spot or stepping out keeps the unit alert too (+0x2a6, +0x2a8)
+	if (!target && alertPasses == 0 && !u.aiAttackOrdered && spotPasses == 0 &&
+	    peekState == PeekState::None)
+	{
+		coverState = CoverState::Idle;
+		u.clearAIStance();
+		u.aiRunning = false;
+		// Back to where the player sent it, if the AI took it away (0x65d70 resumes the move
+		// to the unit's goal when it isn't alert, 0x66e10)
+		if (u.aiDisplaced && u.missions.empty() && pos != u.orderedPosition)
+		{
+			u.aiDisplaced = false;
+			return std::make_tuple(
+			    AIDecision(nullptr, moveTo(u, AIMovement::Type::Patrol, u.orderedPosition)),
+			    false);
+		}
+		return NULLTUPLE2;
+	}
+
+	bool armed = canShoot(state, u);
+	sp<AIMovement> movement;
+	// An attack order sends the unit after the target (0x3df95, 0x401c0) when it can't shoot it
+	// from where it is
+	if (u.aiAttackOrdered)
+	{
+		u.aiAttackOrdered = false;
+		if (harmful(u.focusUnit) && !hasGotoMission(u) &&
+		    (!armed || u.canAttackUnit(state, u.focusUnit) == WeaponStatus::NotFiring))
+		{
+			movement = chase(state, u, false);
+		}
+	}
+	if (!movement)
+	{
+		switch (u.behavior_mode)
+		{
+			case BattleUnit::BehaviorMode::Evasive:
+				movement = thinkEvasive(state, u, target, armed);
+				break;
+			case BattleUnit::BehaviorMode::Aggressive:
+				movement = thinkAggressive(state, u, armed);
+				break;
+			case BattleUnit::BehaviorMode::Normal:
+				// While following an attack order a normal unit keeps after the target
+				// (0x65d70 goes to 0x66e10 while +0x28a is set)
+				if (now < u.aiObeyUntil && harmful(u.focusUnit) && !hasGotoMission(u) &&
+				    (!armed || u.canAttackUnit(state, u.focusUnit) == WeaponStatus::NotFiring))
+				{
+					movement = chase(state, u, true);
+				}
+				else
+				{
+					// The duck and pop (0x6a730) first, then the spot and the sidestep
+					thinkCover(state, u, target, armed);
+					movement = thinkNormal(state, u, target, armed);
+				}
+				break;
+		}
+	}
+	// Drop the duck and pop, or a sidestep, when the setting changes
+	if (u.behavior_mode != BattleUnit::BehaviorMode::Normal)
+	{
+		if (coverState != CoverState::Idle)
+		{
+			thinkCover(state, u, target, armed);
+		}
+		peekState = PeekState::None;
+	}
+	if (movement)
+	{
+		return std::make_tuple(AIDecision(nullptr, movement), false);
+	}
 	return NULLTUPLE2;
 }
 } // namespace OpenApoc

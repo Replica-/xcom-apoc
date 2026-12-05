@@ -23,6 +23,8 @@ class JukeBoxImpl : public JukeBox
 	PlayList list;
 	Xorshift128Plus<uint64_t> rng;
 	bool playlistsLoaded = false;
+	// When set, chooses each track (see JukeBox::play with pickNext).
+	std::function<int()> picker;
 
 	std::map<PlayList, std::vector<UString>> playlists;
 
@@ -59,7 +61,19 @@ class JukeBoxImpl : public JukeBox
 		}
 	}
 
-	void play(const std::vector<UString> &tracks, PlayMode mode) override
+	void play(const std::vector<UString> &tracks, std::function<int()> pickNext) override
+	{
+		// Not one of the named playlists, so a later play(PlayList) always takes over.
+		this->list = PlayList::None;
+		// Wait for the music thread, which may be asking the old picker for a track.
+		this->fw.soundBackend->stopMusic();
+		this->loadTracks(tracks, PlayMode::Loop);
+		this->picker = std::move(pickNext);
+		this->progressTrack(this);
+		this->fw.soundBackend->playMusic(progressTrack, this);
+	}
+
+	void loadTracks(const std::vector<UString> &tracks, PlayMode mode)
 	{
 		this->trackList.clear();
 		this->position = 0;
@@ -72,6 +86,25 @@ class JukeBoxImpl : public JukeBox
 			else
 				this->trackList.push_back(musicTrack);
 		}
+	}
+
+	void next() override
+	{
+		if (this->trackList.empty())
+			return;
+		this->progressTrack(this);
+	}
+
+	std::vector<UString> getPlaylist(PlayList list) const override
+	{
+		auto it = playlists.find(list);
+		return it == playlists.end() ? std::vector<UString>{} : it->second;
+	}
+
+	void play(const std::vector<UString> &tracks, PlayMode mode) override
+	{
+		this->picker = nullptr;
+		this->loadTracks(tracks, mode);
 		if (mode == PlayMode::Shuffle)
 			shuffle();
 		this->progressTrack(this);
@@ -85,6 +118,19 @@ class JukeBoxImpl : public JukeBox
 		{
 			LogWarning("Trying to play empty jukebox");
 			return;
+		}
+		if (jukebox->picker)
+		{
+			int index = jukebox->picker();
+			if (index >= 0 && index < (int)jukebox->trackList.size())
+			{
+				LogInfo("Playing picked track {0} ({1})", index,
+				        jukebox->trackList[index]->getName());
+				jukebox->fw.soundBackend->setTrack(jukebox->trackList[index]);
+				return;
+			}
+			LogWarning("Music picker returned {0}, out of {1} tracks", index,
+			           jukebox->trackList.size());
 		}
 		if (jukebox->position >= jukebox->trackList.size())
 		{

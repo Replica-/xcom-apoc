@@ -56,64 +56,182 @@ Counts are approximate. The types are:
 
 ### Cityscape (~33)
 - **Alien campaign:**
-  - (M) No Alien Takeover screen.
-  - (M) Portal placement and weekly portal movement are missing (#264, #429).
-  - (M) The final "Apocalypse" assault, the bombing raid after X-COM first enters the Alien Dimension, and Overspawn deployment are missing (#263).
-  - (D) UFOs keep growing after their alien building is destroyed (#1717).
-  - (M) The "mushroom" preview of next week's UFOs is missing.
-  - (M) Aliens from a crashed UFO don't infiltrate the city (#433).
-  - (D) Aliens jump straight to their target building with no travel time (#697).
-  - (D) Too many illegal flyers in the mid and late game (#1714).
+  - Partly fixed: no Alien Takeover screen.
+    - The original announces a takeover under the title "ALIEN TAKEOVER" with its own text (UFO2P.EXE, the strings at file offset 0x14d331).
+    - OpenApoc showed a one-line notice ("Aliens have taken over ..."). It now shows a message titled ALIEN TAKEOVER with the organisation's name and the original's text, read from the player's own `ufo2p.exe`. If that file is a different version, it falls back to the old notice.
+    - Not compared: the original screen's layout and picture.
+  - Portal placement and weekly portal movement (#264, #429) exist in OpenApoc already (`City::generatePortals`, run weekly): three gates are placed around the city centre, then each week moved up to `2 × week + 15` tiles. They aren't checked against the original, whose portal code wasn't found. Linking each alien-dimension gate to a city gate isn't done.
+  - Fixed: Overspawn deployment (#263 item 28) and the "Apocalypse" mass attack after the Control Chamber falls (#263 item 26); see "UFO launches and the mass attack" in section 4. Not found in the executable: a separate bombing raid the day after X-COM first enter the Alien Dimension (#263 item 27). The mass-attack flag (0xf3c78) is set only by the Control Chamber win (and by 0x70c40, which nothing calls), and the flag that forces attack missions (0xe0cc0) is only ever cleared.
+  - Fixed upstream (7602a5f1): UFOs kept growing after their alien building was destroyed (#1717).
+    - This matches the original. UFO2P.EXE 0xb52a0 sets a flag when X-COM destroys alien building N (0 to 9, flags at 0xde620–0xde67a).
+    - The weekly growth (0x6edd0) does nothing once building 7's flag (0xde62a) is set; 0xb52a0's jump table (0xb5270) sends function 7 there.
+    - Corrected: building 7 is the **Control Chamber**, not the Organic Factory. The number is the alien building's function (building record +0xaa), and the alien function names in the CD's UFO2P.EXE (0x14ad23) run Incubator Chamber, Spawning Chamber, Food Chamber, Megapod Chamber, Sleeping Chamber, Organic Factory, Alien Farm, Control Chamber, Maintenance Factory, Dimension Gate Generator. Upstream's fix flagged the Organic Factory; `building_functions.xml` in the common patch now flags the Control Chamber. The same building's fall also starts the mass attack (0xb4095), which matches the roadmap's "after the control centre is destroyed".
+  - Not a difference, as far as the executable shows: the "mushroom" preview of next week's UFOs (#264 item 13, #1717).
+    - The next week's UFOs are ten counts at UFO2P.EXE 0x143d40. Only five places use them: the new-game setup (0x6cef6), the weekly growth (0x6edd0), the weekly launch that takes UFOs off them (0x6d14b), a raise to minimum counts from a table (0x70ce0, which nothing calls directly), and a debug screen (0xba5cd). None of them changes city scenery.
+    - So the mushrooms outside the Organic Factory are fixed parts of the Alien Dimension map; they don't grow with the counts. That fits the report that they stayed the same after new UFOs came out.
+  - Fixed: aliens from a crashed UFO don't infiltrate the city (#433).
+    - The original adds aliens to a building in one place only: 0x3b165 calls 0x5fb50 with the UFO type's crew, then runs the building's alien movement.
+    - The issue reports that a crashed UFO left to self-destruct sends its aliens into a nearby building.
+    - Now, when a crashed UFO's self-destruct timer runs out, its type's crew goes into the nearest standing building without an X-COM base, at most 100 of each type, and that building's alien movement runs.
+    - Which building the original picks for a crash wasn't traced; nearest is a guess. The self-destruct timers weren't found in the executable either.
+  - A UFO landing at a building (UFO2P.EXE 0x3b165) does one of two things:
+    - If the building holds an X-COM base, it starts a base defence (0xacb00).
+    - Otherwise it adds its type's crew (table 0xdd0ec, 14 alien types) to the building, at most 100 of each type (0x5fb50), then runs that building's alien movement (0x6f830).
+    - OpenApoc did the same, but had no cap. It now caps each type at 100.
+  - Not a difference: aliens jump straight to their target building with no travel time (#697). The original's hourly move (UFO2P.EXE 0x6f970–0x6f992) subtracts the group from one building's counts and adds it to the other's, for all 14 alien types at once. There is no travel.
+  - Fixed: too many illegal flyers in the mid and late game (#1714). Organisation missions now follow the original's tables, with at most 10 pending in the city and at most 2 craft per illegal flyer mission (see section 4, "Organisation missions and illegal flyers").
 - **Organisations:**
-  - (M) They don't buy or sell vehicles, manage budgets, send illegal flyers based on relations, or retreat damaged craft (#264, #1000, #1053).
-  - (M) The long-term relation value is missing (#1457).
-  - (D) Damage done by other organisations is blamed on X-COM (#776).
-  - (D) The infiltration graph is not the original's curved graph (#1211, #1537).
-  - (D) Raid limits differ (#999).
-  - (M) Buildings aren't rebuilt (#1141).
+  - Partly fixed: they don't buy or sell vehicles, manage budgets, send illegal flyers based on relations, or retreat damaged craft (#264, #1000, #1053).
+    - They now buy combat vehicles each hour from their own money, as in the original (see section 4, "Organisation vehicle purchases").
+    - Their missions, illegal flyers included, follow the original's tables (see section 4, "Organisation missions and illegal flyers").
+    - Selling vehicles isn't done.
+    - Retreating craft: the original's retreat on damage (UFO2P.EXE 0x586c0, run when a craft is hit) only acts on craft with a home base, so X-COM's. A hit that leaves the craft below its threshold, but above its crash level, sends it home with "Vehicle returning to base as damaged", unless it has a target. Ordering an attack lowers the threshold to just under the current constitution (0x4ddfa, 0x536e8).
+      - The threshold (0x5db20) is the type's base constitution times its attack mode's share from table 0x12d950: 75% evasive, 50% defensive, 25% standard (the default), 15% aggressive. Civilian types start evasive. Modes 4–6 (33%, 30%, 10%) are used by scripted craft.
+      - OpenApoc had the message (`VehicleEscaping`) but never sent it, and damaged craft fought on. Now `Vehicle::checkDamagedRetreat` runs on each hit. The lowered threshold after an attack order isn't kept; a craft that has a target never retreats, which comes to the same thing.
+  - Partly fixed: the long-term relation value is missing (#1457).
+    - The original keeps two relation tables: current (UFO2P.EXE 0x16ec28), which play uses, and long-term (0x16f078).
+    - The long-term value moves only on events. It's copied from the current one when an organisation asks X-COM for a bribe (0x97472) and in a few other dialogs (0x97b1a, 0x98100), and both are set to 100 when two organisations ally (0x98030).
+    - The relation text (0x93c60) names the long-term band. When the current band differs, it says "formerly", as in "Megapol: formerly friendly with: X-COM". The diplomacy grid (0x94194) shows long-term relations, with current ones on a toggle, and marks pairs whose bands differ.
+    - The bands (0x940e0) are allied above 74, friendly above 24, neutral above −25, unfriendly above −50, and hostile at −50 or below. OpenApoc had −25 as neutral and −50 as unfriendly; it now matches.
+    - OpenApoc already kept a long-term relation, re-based by takeovers and treaties. It's now also re-based when an organisation asks for a bribe, and the bribe screen and Ufopaedia name it with "formerly" as the original does.
+    - Not done: the diplomacy grid (OpenApoc has none) and the other dialogs that copy it, which weren't identified.
+  - Fixed: damage done by other organisations was blamed on X-COM (#776).
+    - In the original, the two places that charge city damage (UFO2P.EXE 0x41a72 and 0x56293) add the tile's value (scenery byte +0xc) to score category 6 only when the attacker is organisation 0 or 1, X-COM or the aliens. Other attackers only change relations (0x5f830, −25 or −5).
+    - OpenApoc's `Scenery::applyDamage` already does the same, and also counts organisations the aliens have taken over as aliens.
+    - Scenery that falls and crashes still counts whoever started it.
+  - Fixed: the infiltration graph is now the original's curved graph (#1211, #1537).
+    - The original (UFO2P.EXE 0x99db0) keeps each organisation's current value and the 55 daily values before it (0x6fdd0 shifts them once a day). It plots them oldest first, 6 pixels apart, at screen x = 21 + 6 × (55 − day) and y = 347 − 1.5 × value, clipped to the graph, so values up to about 185 show. It joins them with curves (0x46840) from the midpoint of one pair of days to the next, bending towards the day between them.
+    - OpenApoc drew straight lines over 42 days, stretched to fill the graph, with values capped at 100. Its history list also grew forever.
+    - Now it draws the original's 56 days at the original's scale, with the curves done as quadratic Béziers between midpoints, and keeps 55 days of history.
+  - Raid limits (#999): upstream sent `ceil(available vehicles / buildings)` craft, at most 5, as the issue gives. The executable sends at most 2 (UFO2P.EXE 0x92ef5), and OpenApoc now does too (see section 4, "Organisation missions and illegal flyers").
+  - (D) Buildings are rebuilt by OpenApoc's own scheme (#1141): each night `City::repairScenery` mends damaged tiles and, with construction vehicles, rebuilds destroyed ones, paid by the owner. The original's repair code wasn't found: the daily routine (0x4aaf0: recruits, 0x6fdd0 history shift, 0x98180 score) doesn't repair, and no check on the Construction Vehicle (type 13) leads to it.
+    - Traced: the original rebuilds in one place, 0x7f690. It's called only from the city's start-up (0x10717), which runs when a game is loaded, including the return from every battle. There is no daily or hourly rebuild.
+    - Each pass, every organisation restores up to its rebuilding rate (organisation record +0x10, from the static table at 0xdfdc4 +16) of its own buildings' tiles that differ from the starting map. It goes level by level (0–9), then row by row. Each tile costs 1000 × its tile type's value (0x153074 + type × 0x34), taken from its funds with no check that it can pay; X-COM's funds aren't charged.
+    - OpenApoc has its own repair instead (`City::repairScenery`, with construction vehicles and the `OpenApoc.Mod.SceneryRepairCostFactor` and `MaxTileRepair` settings). It's left as it is.
 - **Vehicles:**
   - (M) Ground traffic has no lanes, overtaking or collisions (#785).
   - (D) Vehicle firing and target leading differ (#152, #153).
-  - (M) Defence array lasers and plasma don't work (#1088).
+  - (M) Defence array lasers and plasma don't work (#1088). Fixed for craft with more than one weapon.
+    - A headless harness, `tests/test_point_defence.cpp`, puts a Hawk 12 tiles from an alien craft that fires one guided missile at it. With only a Laser or Plasma Defence Array fitted, the array fired at the missile as soon as it came in range (about 4 and 5¼ tiles, its range of 128 and 168) and shot it down, so the Hawk took no damage.
+    - With a Lancer laser gun fitted after the array, the array never fired and the missile hit. `Vehicle::update` set its "has a point defence weapon" flag from each active weapon in turn, so only the last weapon in the list counted. Any active point defence weapon now counts, and the same case shoots the missile down.
+    - Fixed: which missiles it goes for. The original picks a point defence target in UFO2P.EXE 0x59530, for each vehicle with a weapon whose point defence flag (weapon table 0x129b3c, field +0x18) is set. It looks through the 50 projectile slots (0x179a5c, 0x15e bytes each) for one from a guided weapon (+0xc) that is aimed at a vehicle (projectile +0x13a; shots at buildings and the ground store −1 there, see the callers of 0x543d0) whose owner is allied with this vehicle's owner: 0x922b0 tests that the target owner's relation to us is 75 or more (0x1277e5), and an owner's relation to itself counts. The nearest such missile becomes the target (+0x164). Who fired it doesn't matter.
+    - OpenApoc went for missiles whose *firer* was hostile to the craft, whatever they were aimed at. It now follows the original: missiles aimed at its own or allied craft, from anyone; missiles aimed at other craft, at buildings or at the ground are left alone.
+    - Fixed: a point defence weapon only ever fires at its missile target (0x59cc0 sends a point defence weapon to 0x5b2c0 with the target from 0x59530, or skips it). OpenApoc also fired defence arrays at enemy craft.
+    - `test_point_defence` adds two cases: a missile from an alien craft aimed at an unarmed civilian craft beside the Hawk is left alone, and a Hawk with only an array doesn't fire at an alien craft 2 tiles away.
+    - Kept: OpenApoc still skips missiles outside the array's firing arc when picking one. The original's choice has no arc check; whether its firing step (0x5b2c0) checks the arc wasn't traced.
+    - Not checked: target leading against fast missiles (#153).
   - (D) Vehicles behave differently returning home and routing through the Alien Dimension (#477, #761, #753).
-  - (D) ATVs can't go off-road (#1728).
+  - Not a difference, as far as the data shows: ATVs can't go off-road (#1728). The original's vehicle table (UFO2P.EXE 0x189C8C) gives every ground vehicle, from the Autotaxi to the Griffon AFV, movement type 0; only the Overspawn has its own type (2). OpenApoc's extractor maps type 0 to road vehicles, and its off-road ("ATV") movement is used only by the Overspawn. The original's ground movement code wasn't traced to confirm that it keeps to roads.
   - (B/C) Many stuck-vehicle bugs and crashes.
 
 ### Battlescape (~38)
 - **AI (largest gap):**
-  - (M) No cover use, no evasive/normal/aggressive stances, no wound penalties, no self-heal, no flanking, no smoke use (#264, #265).
-  - (D) The AI throws explosives at its own units (#340).
-  - (B) Hyperworms get unlimited reaction attacks (#1324).
+  - (M) No cover use, no evasive/normal/aggressive stances, no wound penalties, no self-heal, no flanking, no smoke use (#264, #265). Partly fixed: the stances now decide whether a unit returns fire in a turn-based reaction, as in the original; see "Behaviour setting in reactions" in section 4. In real time a "normal" unit behind cover now pops up to fire and ducks back down, evasive units fall back to the original's best spot nearby, and aggressive units go after the enemy they were ordered to attack, as in the original; see "Ducking behind cover" and "Evasive and aggressive in real time" in section 4. Normal units also go to and hold their spot and step out for a line of fire; see "Normal units: spot and sidestep". Still missing from the original's real-time routine: the re-step into a remembered peek tile (0x6cdd0) and the retargeting before giving up a sidestep (0x67b60).
+  - Fixed: the AI throws explosives at its own units (#340).
+    - Before throwing an explosive, the original (TACP.EXE 0x613d0) simulates the blast at the target (0x7dc50). It looks at every live unit the blast reaches that is on the thrower's side or that the thrower can see, and that the damage type can hurt.
+    - With the thrower's relation r to each unit's organisation: units at r > 50 count as friends hit. A score loses `blast power there × r / 100` for each unit, twice for the thrower.
+    - It's unsafe to throw when friends would be hit and the unit's stance (+0x222) is evasive (0), or normal (1) with a score under 20, or aggressive (2) with a score under 0. The stance numbers match the stance icons (190–192 in `icons.tab`) that OpenApoc already uses for evasive, normal and aggressive.
+    - OpenApoc's AI added up friendly and hostile damage around the *thrower's* own position, not the target's. So it never saw friends next to the target and threw anyway. It now makes the original's check at the target, with the original's blast loss per tile (no walls), and its damage estimate is also centred on the target.
+  - Fixed: Hyperworms get unlimited reaction attacks (#1324).
+    - The Hyperworm's bite (`AEQUIPMENTTYPE_HYPERWORM_S_BITE`) is an ordinary weapon with a projectile, so it goes through the same firing code as guns.
+    - In turn-based play a reacting unit now fires once and then hands the turn back, as in the original (TACP.EXE 0xbcff5–0xbd017; see "Reaction fire" in section 4). That stops a Hyperworm from biting again and again during one interruption.
+    - Not checked in a running battle.
 - **Line of sight:** (D) line of sight doesn't work as in the original (#356). There are also several bugs where targets can't be shot through doorways, under stairs or around grav-lifts.
 - **Mechanics:**
   - Fixed: agents trained far too fast (#613). Training now follows the original executable (see section 4).
-  - (B) HE rounds and their blast sizes are wrong (#1336, #685).
-  - (D) Base turret weapons differ (#750, #1561).
-  - (D) Megapol autocannon and armour stats differ (#1216, #428).
-  - (D) Right-click targeting doesn't fire immediately (#357, #1395).
+  - Partly fixed: HE rounds and their blast sizes are wrong (#1336, #685). Explosions now spread as far as in the original, with its depletion floor, step costs and gas threshold (see section 4, "How far an explosion spreads"). The payload values themselves come from the original's tables.
+  - Fixed: base turret weapons differ (#750). OpenApoc's turrets are written by hand in `data/common_patch`.
+    - TACP.EXE 0x243d9 makes a unit of battle type 21 for each gun emplacement (map features 230–237). It's entry 5 of TACP's own type table (0x2b0054): 500 health, 40 accuracy, 44 reactions, 35 natural armour on each part.
+    - It arms the unit by the feature: a Megapol plasma gun and two plasma pods (equipment 16 and 17), or a disruptor gun (equipment 41).
+    - **Before:**
+      - The "laser" turret did 42 plasma damage at 95 accuracy, firing every 84 ticks from 30 recharging rounds.
+      - The disruptor turret did 50 at 50 accuracy every 40 ticks.
+      - Both turrets had 60 accuracy and no armour.
+    - **Now:**
+      - The plasma turret fires as a Megapol plasma gun: 35 damage, 55 accuracy, every 120 ticks, with three pods' worth of rounds (126) that don't recharge.
+      - The disruptor turret fires as a disruptor gun: 42 damage, 30 accuracy, every 128 ticks, with 28 recharging rounds.
+      - Both have the original's accuracy and armour. The type IDs are kept so saves still load. The laser turret is now named the plasma turret.
+    - Fixed #1561 (a turret's gun turning up in base stores, then crashing the battle when an agent held it). Turrets belong to the player, so at the end of a battle a destroyed turret's built-in gun was stripped as loot like a dead agent's kit. Built-in weapons are now never looted.
+  - Partly fixed: Megapol autocannon and armour stats differ (#1216, #428).
+    - In the original's starting layout (UFO2P.EXE 0xadb4d–0xadb60), each weapon has its own loaded ammo type and round count, besides the clips the agent carries.
+    - OpenApoc's starting kits list the gun before its clips, so the gun started empty. At the first battle it loaded whichever clip auto-reload found.
+    - Starting weapons now come loaded with a full clip of the first type their kit lists (AP for the autocannon), and the agent still carries all the kit's clips.
+    - HE rounds no longer leave a cloud of smoke, and their blast size follows the original (see section 4).
+    - Fixed #428 (armour stats on the Ufopaedia screen). OpenApoc showed nothing for armour. The original (UFO2P.EXE 0x8b89f) shows the whole set's weight, then "Protection" and each piece by name with its armour value (table 0x139d34), in the item table's order. Megapol 42/45/38/38/44, Marsec 36/35/32/32/38 and X-COM 65/75/65/65/75 (legs, body, right arm, left arm, head). OpenApoc's data already had these values; the page now shows them the same way.
+  - Fixed: right-click targeting doesn't fire immediately (#357).
+    - The original's action chooser (TACP.EXE 0xbd3e0) makes no line-of-fire test. Before firing it checks only the TU for the shot (fire delay × base TU / 400 at 0xbd896–0xbd91b), and, for explosives, what the blast would do to its own side (0x613d0, which runs 0x7dc50 at the target).
+    - So a unit fires at a target it can see, and a shot into low cover hits that cover.
+    - OpenApoc held fire unless no map part was in the line, so units stood next to a seen enemy behind a fence without shooting.
+    - A unit attacking a unit it can see now fires whatever map parts are in the way, and the shot hits them. It still holds fire if one of its own side's units is in the line (`BattleUnit::hasUnitLineToUnit`).
+    - The AI's choice of whom to attack (`canAttackUnit`) still asks for a clear line.
+  - Fixed #1395: readying a weapon. As the issue describes the original, with a weapon selected (fire mode), a right click now turns the selected agents to face the spot or unit and raises the weapon without firing (`BattleUnit::readyWeapon`). The weapon stays raised until the agent moves or holds nothing it can fire (`BattleUnit::holdingAim`, saved with the unit), so the next shot needs no raising time. Before, a right click only left fire mode. The original's mouse handling wasn't traced, so this follows the issue's description; `tests/test_ready_weapon.cpp` checks it in a real battle (run by hand).
 - **Maps:**
-  - (M) Not all of the original maps are generated (#630, #1572).
-  - (D) Units spawn in blocked spots or too close together.
-  - (D) UFO doors don't open and close automatically (#1351).
+  - Partly fixed: not all of the original maps are generated (#630, #1572).
+    - The original lays out the map in the city program: UFO2P.EXE 0xb0f70 reads the map's `building.dat` and `.sdt` sectors, places them and writes `scenario/tactical.map` for TACP.EXE, which only reads it back.
+    - The size in chunks (0xb44c0) comes from a table by map number (0xdffbc, four sizes each). The battle's units decide which: every unit but civilians (0x244524) plus half the civilians (0x24452c); 30 or more takes the third size, 15 or more the second, fewer the first. The fourth is only for the scenario editor (0xbb886). For example the slums are 1×1, 1×1 and 1×2; office blocks 3×2, 3×2 and 3×3; the UFOs always 2×2.
+    - OpenApoc tried its own sizes from smallest up and took the first that worked, so a building nearly always gave the same small map (#1572).
+    - Now `BattleMap::createBattle` first builds the map at the original's size for the battle's participants (`getOriginalBattleSize`), and falls back to OpenApoc's sizes only if that fails.
+    - The alien buildings (39–47) are 3×3, but their own three sectors, each used once, only fill 3×2. The original (0xb0fb1) also loads the optional 1×1 filler sectors of 60ALIEN2 (for the Incubator, Sleeping Area, Organic Factory and Maintenance) or 59ALIEN1 (for the others), laid out with the building's own tiles. OpenApoc never used those two map folders. The extractor now adds them to each alien building as sectors `SECA01` onwards (`getSectorFiles`), so those battles are 3×3 too, with more varied rooms.
+    - Sector placement (0xb1820): the original repeatedly picks, at random, one of the largest sectors that still fits and has uses left, then fills the rest with a second picker (0xb1a00). Its exact placement wasn't ported; OpenApoc's placement is its own.
+  - (D) Units spawn in blocked spots or too close together. Partly fixed: X-COM squads now enter from their own sides of the map, as in the original; see "Where units start a battle" in section 4. The original also packs a squad onto neighbouring free tiles, so units starting close together is faithful.
+  - (D) UFO doors don't open and close automatically (#1351). Fixed for the Bomber and Escort; the other six UFOs' doors already worked.
+    - The UFO map parts carry the same door flags as building doors. In `maps/51ufo1`, left wall parts 43 and 44 and right wall parts 38 and 39 are closed doors (`is_door` and `is_door_closed` set, 6-frame animations, door sound 4) that change to the open parts 45 and 40.
+    - A headless harness, `tests/test_ufo_doors.cpp`, starts a battle at each of the 8 UFOs and walks an X-COM agent through a door. In 6 of them the door opened as the agent reached it and closed again once it had gone.
+    - In the Bomber (`55ufo5`) and the Escort (`56ufo6`) the door "opened" but nothing changed on the map: their closed door parts don't name an open part (the `.dat` field `alternative_object_idx` is 0), though the open parts 45 and 40 are there, laid out as in the other UFOs. So the door kept its closed picture and kept blocking sight.
+    - The extractor now links those doors to the next open door part after them (`readBattleMapParts`), only in those two tilesets. Several building tilesets also have closed doors with no open part named, but their open parts aren't laid out the same way, so they were left alone. Whether the original opens these doors by another route wasn't traced.
+    - The tilesets have to be extracted again (`--Extractor.extract=battle_map_tilesets`) for the fix to show.
 - **Scoring:** fixed: civilians killed by X-COM now lower the combat rating, as in the original (#410; see section 4, "Battle score"). Civilians killed by others still cost nothing, as in the original.
 - **Pathfinding:** about 12 bugs.
 - **Crashes:** about 9.
 
 ### Base, research, equipment (~22)
-- (D) Alien containment capacity isn't enforced (#369, #1203).
-- (D) Armour isn't repaired after a mission (#717).
-- (D) Unresearched alien weapons show their real names and can be fitted to vehicles (#735, #1059, #1442).
-- (D) Equipment sort order differs (#740).
-- (D) Ammo and clip restocking differs (#519, #738, #767, #637).
+- Fixed: alien containment capacity is enforced (#369). As in the original, when specimens arrive and containment is over capacity, the game pauses and the player must destroy specimens before carrying on (`CityView`, `AlienContainmentScreen`). #1203, showing which aliens are researched on that screen, is a request for something the original doesn't have.
+- Not a difference: armour isn't repaired after a mission (#717), and the original doesn't repair it either.
+  - UFO2P.EXE keeps every agent's items in one persistent 750-item list (0x2390f8, 48 bytes each), and item armour (+0xe) carries over between missions.
+  - Armour is only set, to the type's full value, when an item is taken out of base stores (0xadb6a, 0xae218, 0xae36a).
+  - So damaged armour is renewed only by putting it back in stores and taking it out again, which is what OpenApoc does.
+- Fixed: unresearched alien items show as "Alien Artifact", including vehicle ammo (#735, commit 77bd9429). They can't be fitted to vehicles (#1059, fixed upstream in c2c6a6d9). #1442, hiding them, is a request for something the original doesn't have.
+- Equipment sort order (#740): the agent and vehicle equipment screens now list base stores in the original's item table order (each weapon followed by its ammo, then armour, then alien items), instead of alphabetically by id. The extractor keeps each type's table position (`listOrder`). The original's own list loop wasn't traced. Table order is the natural order for its stores, which are arrays indexed by item type.
+- Ammo and clip restocking (#519, #738, #767, #637): mostly not a difference.
+  - The original keeps base stores of ammo as a pool of rounds, as OpenApoc does. Its equipment-layout code (UFO2P.EXE 0x83f8e–0x8405c) adds a weapon's loaded rounds back to the stores when it unloads it. It loads at most a full clip, `min(full clip, rounds in stores)`, and takes that from the stores.
+  - A clip taken from stores is full (0xae19c copies the ammo type's full round count).
+  - Agents keep their items, partly used clips included, in the persistent item list between missions. OpenApoc also leaves partly used clips as they are after a battle, and refills only weapons that recharge.
+  - OpenApoc already shows a partial clip as one extra clip in the base list (#738).
+  - Fixed: an equipment template applied with no clips of the right kind in stores gave a weapon that counted as loaded with 0 rounds. It now comes out unloaded.
+  - The "millions of clips" reports (#767, #637) are from 2019 saves. No path that takes rounds from stores without checking how many there are was found in the current code.
 - (B/C) Several crashes when transferring, hiring or firing staff.
 
 ### UI, audio, other (~24)
-- (M) Victory and Defeat screens are missing.
-- (M) Full graphs and statistics are missing.
-- (M) Mission briefing text is missing (#549).
-- (M) The original's dynamic action music is missing (#618).
-- (D) Vehicle numbering differs (#1404).
-- (D) Not all of the original agent names are generated (#751).
+- Fixed: Victory and Defeat screens are missing.
+  - OpenApoc already showed the original's end messages: the titles "X-COM IS DEFEATED" and "THE ALIENS ARE DEFEATED", the three end texts (bankruptcy, all bases lost, victory) and the final score (UFO2P.EXE strings at file offset 0x153f62).
+  - The original's launcher on the CD then plays a movie from its table of three (`smk/intro1.smk`, `smk/lose1.smk`, `smk/wingame2.smk`), chosen by how the game ended. OpenApoc went straight to the main menu; it now plays `lose1.smk` after a defeat and `wingame2.smk` after a victory, then goes to the main menu.
+  - Not checked in the running game: that the two movies play (the intro movie loads the same way).
+- Checked, nothing left to port: "full graphs and statistics are missing".
+  - The original's strings (UFO2P.EXE) show only one graph screen, the "Alien infiltration graph", and it now matches the original (see above).
+  - The SCORE and FINANCE screens are tables in the original, and OpenApoc has both (`game/ui/city/scorescreen.cpp`).
+  - The relative stat bar graphs in the agent lists (strength, agility, psi and so on) are also in OpenApoc.
+  - Not checked against the running original: the numbers on the score and finance screens line for line.
+- Fixed: mission briefing text is missing (#549).
+  - The original's briefing screen (TACP.EXE 0xb2b20) picks its text and picture by the mission type it's given (0x1ed348). The texts are a list of 23 strings (pointer at 0x292db4) and the pictures a table at 0xb2040:
+    - 0: search a building for aliens;
+    - 1: raid an organisation's building;
+    - 2, 3: aliens attack a base (3 is the last base);
+    - 5–14: the alien buildings (incubator, spawning, food, megapod, sleeping, organic factory, farm, control, maintenance, dimension gate);
+    - 20: a crashed UFO;
+    - 21, 22: hostile troops attack a base (22 is the last base);
+    - 4 and 15–18 are unused, and 19 is a raid "tactical scenario".
+  - OpenApoc showed placeholder text. It now reads the texts from the player's own `tacp.exe` (file offset 0x2e0523 in the Steam version) and shows the original's text and picture for each mission. If the executable is a different version, the text is left empty.
+  - The title follows the original's list at 0x2927b2: "BASE ATTACK" for the four base attacks, otherwise "MISSION BRIEFING".
+- Fixed: the original's dynamic action music is missing (#618).
+  - **The pieces.** The battle music is whole pieces from the CD's `/MUSIC/GROUP_1` to `GROUP_4` folders (names at TACP.EXE 0x2a81a8, 0x280 bytes a group). The original reads them from the `music` file by CD sector (table 0x2a8ba8, 16 a group; the file starts at sector 25, so the byte offset is `(sector − 25) × 2048`), 48 KB at a time, four blocks queued (0x2ac98c). Group 2 (DARKWIND … UNSETTLE) is OpenApoc's `tactical` playlist and group 3 (ACTION … HORROR2) its `action` playlist, every piece at the same offset and in the same order. So it isn't a streaming engine over segments of one piece, as noted here before; the pieces just play one after another.
+  - **The mood** (0x24030, run every battle tick from 0x117b8): 3 (action) while the player can see a unit that is alive, conscious (health above stun), not the player's and hostile to the player either way round (0x21b30, relation at or below the hostile threshold), otherwise 2 (tension). It starts at 0.
+  - **Choosing a piece** (0xafdf0, called from the battle loop and the music streamer): mood 2 plays group 2 and mood 3 group 3. A roll of 0 to n (0x23130 is inclusive; n at 0x2a8de8 per mood: 9 and 7) indexes the mood's row of 45 at 0x2a8dec: tension `1, 4, 0, 3, 2, 1, 5, 6, 7, 8` (so UNSETTLE never plays and EVILNEAR comes up twice as often), action `0 … 7`. Within the same mood it rolls again, up to 100 times, while it gets the last piece. Mood 1 is raised to 2 (and to 4, group 4, only when a flag that nothing sets is on), so groups 1 and 4 are never heard in battle.
+  - **Changing mood:** a higher mood takes over at once. A lower one waits until the current piece has read more than 50 blocks (0x2a8eb4, reset when a piece starts and already 4 after the first reads: 47 blocks, about 26 s). When a piece ends, the next is picked for the mood at that moment. A change fades out at mood × 2000 a step (of 32767) and fades the new piece in at the same rate (0xb1400, 0xb12e0).
+  - **Action music switch** (options screen, 0xe4b75): when it's off, mood 3 counts as 2. Turning it on or off starts a new piece at once.
+  - OpenApoc played the tactical playlist shuffled for the whole battle. `BattleMusic` (game/state/battle/battlemusic.cpp) now does the above through a new picker mode of the jukebox, using OpenApoc's existing Action music option. `test_battle_music` checks the playlists against the original's sector table, the piece tables, the switching rules and the mood in a real UFO battle.
+  - **The fade** steps once per 48 KB block read (0xb12e0 is called from the block reader at 0xb01b8), about 0.56 s. A mood change sets a step of mood × 2000 (0xafee7; negative to fade in, 0xb0116). Into action (3) the music is silent after 6 steps (3.3 s), into tension (2) after 9 (5 s), and the new piece comes up at the same rate. `BattleMusic` now does the same with the music volume, and puts the player's volume back afterwards (and if the battle ends mid-fade). Turning the Action music option on or off still cuts straight to a new piece. `test_battle_music` checks the steps.
+- Fixed: vehicle numbering differs (#1404). X-COM's vehicles are numbered on their own, apart from other organisations' (checked by `testVehicleNumbering`).
+- Fixed: not all of the original agent names are generated (#751). See "Agent names" in section 4.
 - (D) Saves are XML in a zip, not the original format.
 
 ### Considered faithful / done
@@ -134,7 +252,7 @@ Counts are approximate. The types are:
 3. **Battlescape AI** to match the original: the largest gameplay difference.
 4. **Alien campaign events:** portal movement, takeover, final assault, UFO growth.
 5. **Organisation simulation:** vehicle trading, illegal flyers, long-term relations.
-6. **UI and audio:** end screens, graphs, briefing text, dynamic music.
+6. **UI and audio:** done (graphs checked: the infiltration graph was the only one).
 
 The way to verify each item is to run the original in DOSBox (`dosbox.exe` in the install) beside OpenApoc and compare the same scenario.
 
@@ -216,9 +334,78 @@ Addresses below are in UFO2P.EXE.
 - **Reaction value:** a unit's value is `reactions × TU left / maximum TU` (unit bytes +0x6d, +0x5a, +0x59).
 - **Who reacts:** each conscious unit hostile to the unit acting reacts if its own value is strictly greater, as in OpenApoc's `giveInterruptChanceToUnit`.
   - It also has to see the actor; the visibility rules are at 0xbcf2c.
-  - Unit types 5 and 12 never react.
+  - Battle types 5 and 12, the Chrysalis and Queenspawn, never react. They carry no weapons, so OpenApoc's units of these types can't react either.
   - 0xbd3e0 picks what the reacting unit does from its orders and state.
-- **No TU limit** on the reaction was found. OpenApoc limits the reacting unit to `max TU × actor's value / reactions` (`Agent::getTULimit`); that limit isn't confirmed from the original.
+- **What a reaction is** (0xbcf6e–0xbd046): a reaction isn't a turn. For each unit that qualifies, in turn, the original:
+  - checks it can act (0xbd170) and is willing to (0xbd270);
+  - picks one action from its orders and state (0xbd3e0);
+  - carries that action out at once (0xbdb20, with the "reacting" flags 0x2b004c and 0x27efc4 set).
+  - While it does, a unit with more than 20 stamina runs in mode 2 (+0x21e), with stamina shown as 255. Both are restored afterwards.
+  - The loop stops as soon as the actor is dead (+0x64 = 0).
+  - Player units react the same way, with no control handed to the player and no TU budget.
+- **OpenApoc** gives the reacting unit's side control of it, with a TU limit of `max TU × actor's value / reactions` (`Agent::getTULimit`). That limit is the TU level at which the unit would stop qualifying, so it matches the original's condition, but the original allows one automatic action, not a limited turn.
+  - **Now:** a reacting unit's interrupt ends as soon as it fires, so a reaction is one shot, as in the original. It used to fire again and again until its TU limit ran out.
+  - **Not changed:** a reaction that isn't a shot (turning or moving) still runs until the TU limit. The reacting unit's side can still give it orders while it reacts.
+
+### Time units each turn (TACP.EXE 0xb9920)
+
+- **Maximum TU:** `(2 × base × (S − W) + S + W) / (2 × (S + W))`, with S = 16 × strength² and W = carried weight².
+  - This is OpenApoc's encumbered speed formula (`Agent::updateSpeed`), which sets the TU for each turn.
+  - Units with limbs lose 10 more while their legs have a fatal wound (unit byte +0x52).
+  - The result is never below 10. OpenApoc's floor was 8, and it had no leg-wound penalty.
+  - The leg wounds and the floor now apply when each turn starts (`BattleUnit::beginTurn`).
+- **A new battle** (0xb6e50, called with 0 for a new battle and 1 for a loaded one) gives every unit a quarter of its maximum TU and starts the turn count. Each side then gets its full TU when its own turn begins (0xb7216). So during the first side's first turn, everyone else reacts with a quarter of their TU and a quarter of their reaction value.
+  - **Before:** OpenApoc gave every unit its full TU at the start.
+  - **Now:** `Battle::initBattle` sets each unit to a quarter of its TU before the first turn begins.
+- **Stamina** in turn-based play is only recovered when the unit's own turn begins (0xb71af), before its TU are restored.
+  - It recovers `max(1, max stamina / 64) × ⌊⌊TU left × 400 / max TU⌋ / 36⌋` points: up to 11 times the rate if it spent no TU, none if it spent nearly all.
+  - The original's stamina points (unit bytes +0x68 maximum, +0x69 current) are OpenApoc's internal stamina / 10, as the extractor's `× 10` shows. The rate is 1 below a maximum of 128, 2 below 192 and 3 above.
+  - The per-second recovery (0x65a10) only lowers stamina that is above its maximum.
+  - **Before:** OpenApoc recovered 2, 4 or 6 points a turn depending on the unit's stamina, halved or lost when few TU were left.
+  - **Now:** `BattleUnit::updateRegen` uses the original's formula.
+- **Stamina in real time** (0x65287, once a second for each unit) already matched: a unit standing still recovers `max(1, max stamina / 64)` points, one moving prone spends 1 and a running one spends 3. The spent points also count towards stamina experience (unit word +0x6a), as OpenApoc's `staminaSpent` does.
+  - A unit that fired while moving (flag +0x104, set by 0x5c7fe when it launches a projectile) spends 1 more point that second. OpenApoc didn't do this and now does (`BattleUnit::firedSinceRegen`).
+
+### Where units start a battle (TACP.EXE 0xa4cd0 block, 0xa3b60 tile, 0xa3fd0 and 0xa51d0 sides)
+
+- **Spawn blocks:** units start in the map's line-of-sight blocks (the 136-byte `.sls` records, loaded at 0x136148). Byte 0x84 is the spawn type, 0x85 the spawn priority, 0x86 "large units" and 0x87 "walkers"; 0x5c is the number of neighbouring blocks, listed from 0x14.
+- **Choosing a block** (0xa4cd0): a roll from 0 to the total priority, then the blocks are walked from last to first, each eligible one taking its priority off the roll, until it runs out. A block is eligible when it has the right type, a non-zero priority, room for a large or walking unit if needed, and (for X-COM) a floor inside the map's entrance levels. A trial placement must fit. This is OpenApoc's priority-weighted pick.
+- **The squad stays together:** after the leader, the rest of the squad (same side, same squad number) goes into the same block, then into its neighbouring blocks (0xa4857 onwards). OpenApoc does the same.
+- **Choosing a tile** (0xa3b60): a random tile in the block, then a scan to the block's far corner for the first tile the unit can stand on whose box doesn't overlap another unit. Up to 25 tiles are tried this way, and the last try scans the whole block from its corner. OpenApoc instead spreads out in rings from a random tile. Both pack a squad onto neighbouring tiles, so this wasn't changed.
+- **X-COM squads take sides** (0xa3fd0, 0xa51d0): each squad gets one map side, starting from a random one of the four and taking the first that the map allows and no other squad has. An X-COM block counts only when it lies within 6 tiles of that side's edge and clear of the corners (its other two bounds more than 6 tiles inside). OpenApoc let every squad use any edge block, so all squads could start together. Now `Battle::pickSquadSide` gives each squad a side and `Battle::getSpawnBlockSides` filters the blocks, falling back to any block when none on the side fits. Base defence is unchanged.
+- **Not ported:** when every allowed side is taken, the original hands a side over through 0xa40b0; OpenApoc shares a random allowed side instead.
+
+### Units the battle creates, by difficulty (TACP.EXE 0x1fb07, 0x1fef6)
+
+Units the battle creates itself (aliens, other organisations' units and civilians) have their stats raised by the difficulty `d`, 0–4 (UFO2P.EXE 0xe0c9c, passed to TACP.EXE). X-COM's agents are not changed.
+
+| Stat | Change |
+|---|---|
+| Health, reactions, stamina | `× (100 + 4d) / 100` |
+| Dispersion (100 − accuracy) | `× (100 − 4d) / 100` |
+| Psi energy | `× (100 + 2d) / 100`, at most 100 |
+| Psi attack | `× (100 + d) / 100`, at most 100 |
+| Psi defence | `(value + 2d) × (100 + d) / 100`, at most 100 |
+| Natural armour | `× (100 + 16d) / 100` (0x1fef6) |
+| Bravery, strength | unchanged |
+
+- **Before:** OpenApoc didn't scale battle units by difficulty at all.
+- **Now:** `Agent::applyBattleDifficulty` scales the stats, and `Battle::placeUnit` calls it for every unit not owned by the player. The armour bonus is stored as negative natural-armour wear (`BattleUnit::naturalArmorWear`), so damage wears the bonus off first.
+
+### Entropy enzyme (TACP.EXE 0x222a0)
+
+A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme intensity I (unit byte +0x25a, at most 255; 0x5da3c). A shield takes some of it first. The unit also keeps the attacker (+0x25c). Every 6 ticks while I > 0 (0xb7001; in turn-based play 400 ticks run after each round, so about 66 times a round):
+- **Smoke:** smoke gathers on the unit's tile: density + `rand(0..10)` + 2I, at most 63 (0x225e0).
+- **Damage D = I** goes, in order, to:
+  1. **Worn armour.** A unit that wears armour items (kind 0) has one random piece lose D armour. A unit with natural armour loses `max(1, D / (pieces left + 1))` from each part in turn. Only what a destroyed piece couldn't absorb goes on.
+  2. **Carried items**, except items made by the aliens (manufacturer 1, the aliens' built-in weapons; the agent equipment table at 0x2b2852, +0xa). Each item loses `size × max(1, D / total size)` armour (size is width × height, +8 and +9), and destroyed items are removed. The damage stops there.
+  3. **The body**, only if there were no items. Every body part (5, or 6 for kind 2) takes an Entropy Pod hit (payload 27), which deals `power/2 + rand(0..power)` (0x5f130). These hits don't add intensity.
+- **Intensity** then falls by 1.
+- **Before:** OpenApoc added twice the hit's power to the intensity and applied the enzyme at once. Every 4 ticks it then took I/2 armour off one random carried item, ignoring worn armour and the body.
+- **Now:** `BattleUnit::applyEnzymeEffect` follows the original.
+  - Worn armour items aren't counted again among carried items. It isn't certain whether the original's item list includes them.
+  - A unit without limbs takes its sixth hit on the body.
+  - The body hits are credited to the unit that fired the enzyme (`BattleUnit::enzymeAttacker`).
 
 ### Psi attacks (TACP.EXE 0x87c60)
 
@@ -237,18 +424,104 @@ Addresses below are in UFO2P.EXE.
   - psi energy goes up by 1, to its maximum;
   - temporarily boosted values (unit bytes +0x89, +0x69, +0x6d) go down by 1 towards their normal value;
   - a shield gains 1 point, to its maximum.
-- **OpenApoc** recovers stun and psi energy by 1 a second the same way. Shields recharge from the item's own recharge value.
+- **OpenApoc** recovers stun and psi energy by 1 a second the same way.
+  - Its disruptor shield gained 1 point every 4 seconds in real time. It now gains 1 a second, as in the original (`AEquipment::updateInner`).
+  - In turn-based play it gains 12 a turn. The original's 400-tick round gives 11 or 12.
+- **Mind shield** (0x65bab, each second): a unit holding a mind shield (general item type 5) in either hand has its psi defence set to its base + 30, at most 200. Two shields don't add up. Without one, a raised psi defence falls back by 1 a second (0x65b35).
+  - **Before:** OpenApoc added 20 for each mind shield the player had switched on, anywhere in the inventory, and removed it at once.
+  - **Now:** holding it is enough, and the bonus wears off a point a second (`Agent::updatePsiDefence`, `BattleUnit::updateRegen`).
 
 ### Panic and berserk (TACP.EXE 0xb1460)
 
-- **When it runs:** each unit is checked on a fixed cycle in real time (0x65609), and at the start of its side's turn in turn-based play (0xbfa95).
+- **When it runs:** each unit is checked every 100 ticks in real time (0x65609, on the same staggered cycle as bleeding), and at the start of its side's turn in turn-based play (0xbfa95). OpenApoc checked every 144 ticks in real time and now uses 100 (`LOWMORALE_CHECK_INTERVAL`).
 - **A calm unit** with morale of 30 or less panics if `rand(0..30) ≥ morale`. Then `rand(0..9) − morale` picks the state (unit byte +0x7c):
   - 6 or more: frozen (message 9).
   - 3 to 5: berserk (message 10), or frozen if neither hand holds a usable weapon.
   - Less than 3: one of two panic states (message 11).
-  - Some unit types can't panic and freeze instead (types 1, 5, 12, 21). OpenApoc doesn't do this part.
+  - Some unit types freeze where others would panic: battle types 1, 5, 12 and 21 (0xb1548).
+    - The battle type is the last word (+0x68) of the agent type record, which OpenApoc's extractor reads as `image`. Those four are the Multiworm egg, Chrysalis, Queenspawn and X-COM base turret.
+    - TACP.EXE has its own copy of the type table (0x2b0054). Its entry 5, the Corporate Boss in UFO2P.EXE's table, holds the base turret (500 health, battle type 21). An earlier version of this port froze Corporate Bosses by mistake.
+    - OpenApoc now freezes these types instead (`AgentType::freezesInsteadOfPanicking`).
 - **A panicking unit** gains 5 morale at each check. Once morale is over 30 it calms down (message 12) and gains 20 more (0xb1c70).
 - **OpenApoc** checked at the same cadence but panicked with chance `100 − 2 × morale` %, up to morale 50, with a random state. It added 15 morale on panicking and every turn after, and calmed down at 50. It now follows the original.
+
+### Behaviour setting in reactions (TACP.EXE 0xbd3e0, 0xbd540, 0xbd6b0)
+
+- **The field:** unit +0x222 is the agent's behaviour setting: 0 evasive, 1 normal, 2 aggressive. It's the same numbering as the explosive check (0x613d0).
+- **When it runs:** 0xbd3e0 has one caller, the turn-based reaction loop at 0xbcdc0 (see "Reaction fire in turn-based play"). It runs only in turn-based play: three of the four calls to 0xbcdc0 (0x613be, 0x84c06, 0x85292) are behind the turn-based flag 0x27a0ea. It decides what a unit that qualifies to react does, aimed at the unit that acted.
+- **The fire mode:** unit +0x226 is the fire mode, not a target: the accuracy code (0x63dda) treats 1 as aimed and 3 as auto, and 2 is what new units get. 0 means the unit doesn't fire.
+- **Willing to react** (0xbd270): 0 if the actor is out of range (distance 1200 or more), out of sight or behind cover; 1 if the line is clear and the reacting unit faces it; 2 if it would have to turn first.
+- **Firing at the actor** (0xbd6b0): the unit tries its right-hand weapon, then its left. The shot's TU (the weapon's fire delay × base TU / 400; × 2 for modes 0 and 2, × 4 for mode 3, with at least 1) must be no more than its TU, and the explosive check (0x613d0) must pass. Then friendly fire must be acceptable for the setting:
+  - evasive: no friend in the line of fire;
+  - normal: no friend, or a score of 0 or more;
+  - aggressive: a score of −100 or more.
+  - The target must also be within the weapon's range (0x61520) and in line (0x5b6e0).
+- **Carrying on moving** (0xbd540): the unit has a destination it hasn't reached (+0x2a0), and the path cost (0xbbf50) is more than 0 and no more than its TU.
+- **The choice** (0xbd3e0):
+  - a unit that would have to turn (0xbd270 gave 2) turns to face the actor if it has more than 4 TU (result 3), whatever its setting;
+  - unit types 9 and 2 have their own reactions (results 4 and 5, from 0xc1470 and 0xc14d0);
+  - evasive carries on moving if it can, and otherwise does nothing: **it never fires**;
+  - normal fires (if its fire mode isn't 0 and 0xbd6b0 passes) unless it can still move but couldn't then afford both the shot and the rest of the path, in which case it moves;
+  - aggressive fires if its fire mode isn't 0 and 0xbd6b0 passes, and never carries on moving.
+- **OpenApoc** made every reacting unit fire at an enemy it could hit, whatever its setting (`UnitAIDefault`, which decides reactions for both sides).
+  - **Now:** in turn-based play, an evasive unit reacting on the other side's turn doesn't fire. It only turns to face the enemy, as in the original. The player can still order it to fire during the interruption. Real-time play is unchanged.
+  - **Already matched:** a cease-fire unit doesn't fire, and no setting fires through its own side's units, which is the evasive rule. The normal and aggressive settings' looser friendly-fire limits weren't ported.
+  - **Not ported:** carrying on a move during a reaction. OpenApoc units don't keep an unfinished path from their own turn, so there's nothing to carry on.
+  - Checked in a real battle by `tests/test_ready_weapon.cpp`: during the other side's turn, an armed X-COM agent in sight of an alien fires at it when aggressive or normal, and holds its fire when evasive.
+
+### Ducking behind cover (TACP.EXE 0x65d70, 0x6a730, 0x69070)
+
+- **The routine:** 0x65d70 is the per-unit battle AI. It has one caller (0x65062), which runs it for a unit when the unit's index mod 18 matches the tick count mod 18: once every 18 ticks, half a second at 36 ticks a second. Some settings of 0xe6c24 add more slots.
+- **Its branches:** it first checks whether the unit is alert (0x69750): it sees a conscious enemy, has a target (+0x258), or one of its countdowns or states (+0x286, +0x2a6, +0x2a8) is set. Then it branches on the behaviour setting (+0x222). Units are created with setting 1, normal (0x15384, 0x1f609, 0x1ff5a, 0x6c488), and only the agent screens change it, so aliens are always normal.
+  - Evasive (0): run to the unit's spot (+0x2a0) unless its target is close compared with the spot (0x691b0, 0x66fd0), and run when it moves (see the next section).
+  - Normal (1): duck and pop (0x6a730); in real time only, sidestep to a tile with a line of fire (0x69c30); take a cover spot (0x6cdd0); return to the spot.
+  - Aggressive (2): pursue and attack the target (0x66e10, 0x6ad60).
+- **Wanted body state:** the original keeps the body state the AI wants (+0x228: 0 standing, 1 kneeling, 2 prone) apart from the player's stance modes (+0x224 movement, 0 being prone; +0x22a kneel). When the unit isn't alert, or the modes change, it resets +0x228 from the modes. Being sent somewhere clears the duck state (0x66e10).
+- **Heights:** unit +0xd0 is the full height, from the agent type; +0xce is the current one. Kneeling sets it to 18/32 of the full height (0x4d2d0) and prone to 6/32 (0x4d270).
+- **Cover height** (0x69070): from the unit's tile towards the tile it faces (in the map, checked first). Facing straight along an axis, it's the height (+0x51 of the part's entry) of the wall on that edge; it's also the height of the feature in the faced tile, whichever is higher.
+- **Duck and pop** (0x6a730), for a unit at its spot with kneeling allowed (+0x2b7) and its countdown (+0x2a6) running; the duck state is +0x2a9:
+  - **0, waiting:** a normal unit with a live target and a usable weapon in either hand (0x614c0), whose fire mode (+0x226) isn't 0, works out its ducked height: prone (6/32) if it can lie here (0x4d090) and its modes are prone or kneeling, else kneeling (18/32). If the cover is higher than 4/5 of that, it tries a line of fire (0x5b6e0) at 4/5 of the target's current height, first standing, then kneeling. It wants kneeling if that has a line, else standing if that has one, and goes to state 1.
+  - **1, up:** it ducks (state 2) when the target is gone or there's no line from where it is, when it has no usable weapon, or when it isn't normal any more. It lies down if the cover is lower than its kneeling height and it may (as above), else it kneels.
+  - **2, ducked:** back to 0 on the next pass.
+  - While the unit is up or ducked, the routine refreshes the countdown to 4 − behaviour (3 for normal), so the unit stays alert for three passes after it's done.
+- **OpenApoc** had no behaviour AI at all: `UnitAIBehavior` was an empty stub. Units only changed stance when the vanilla AI picked kneeling or prone at random, and a unit behind cover stayed in the stance its modes gave.
+- **Now:** `UnitAIBehavior` runs the duck and pop above in real time, every half second for each unit, for every unit on normal behaviour that can kneel and stand. The AI's stance is kept apart from the modes as `BattleUnit::aiStance`, which the idle code uses in place of the modes. A move order or a change of modes drops it, as does three passes without an enemy in sight. The target is the unit's focus if it sees it, else the closest enemy it sees. Fire mode 0 is taken to be OpenApoc's cease-fire setting. A hand-run test, `tests/test_battle_ai.cpp`, finds cover in a real UFO battle and checks that an agent pops up, ducks and stands down.
+- Whether the original also runs this in turn-based play isn't known, so it only runs in real time here. The original only ducks and pops at the unit's spot (+0x2a0); OpenApoc does it wherever the unit idles. The other branches are in the next two sections.
+
+### Evasive and aggressive in real time (TACP.EXE 0x65d70, 0x673a0, 0x691b0, 0x66e10)
+
+- **Following orders** (+0x28a): when the player orders a unit that is alert to move (0xa1e83) or to attack (0x3dfdb, 0xa1f19), +0x28a is set to (behaviour + 1) × 40 + 20: 60 ticks for evasive, 100 for normal, 140 for aggressive (20 more while it's moving to a cover spot). It counts down by one a tick (0x6566b; every other tick, or two a tick, at other settings of 0xe6c24). While it's running, the unit doesn't fall back or duck, and a normal unit keeps after an attack target.
+- **Where the player sent the unit:** a move order copies the order's goal (+0x214) to +0xd2/+0xd4; a new unit gets its starting tile there (0x1f55f).
+- **The AI's speed:** the original runs a unit with its own movement mode (+0x21e = 2) while the player's (+0x224) stays as set. It goes back to the player's when the unit isn't alert or is given an order.
+- **The spot search** (0x67110 then 0x673a0, for one unit every other tick, so each of the 60 unit slots every 120 ticks): it fills in each unit's spot (+0x2a0), or none (+0x2a4 = −1).
+  - **The square searched**, on the unit's level, centred on it: d is half the distance (0x1f1f0) to the unit's target, or 20 without one; if that's 20 or more, half the distance to the nearest enemy its side sees. The width is 3 for d up to 5, 5 up to 9, 7 up to 14, else 9. A normal unit in real time only searches 3; in turn-based play it's always 9.
+  - **Distances** are in half tiles: 2 × the longer of dx and dy plus the shorter (0x1f100). With height, the longer of that and 2 × dz plus half the shorter (0x1f1f0).
+  - **A tile is a candidate** if it isn't blocked (0x4b4f0), the unit can get there by always stepping to the neighbour nearest it (0x217e0), it has a wall on one of its edges or on the next tiles' facing edges, or a feature taller than 5 next to it (0x67930), it isn't another unit's spot or goal (0x67ab0), and its fire or smoke is under 2 (0x49e10).
+  - **The score:** the enemies that count are those the unit's side sees, or its target (0x21b30, 0x67760), that face the unit to within 3 of 16 compass points (0x63100), and are within 44 half tiles of it. For each one the line from the enemy to the tile is walked (0x214e0). The cover is the first wall or feature taller than 7 the line meets at or next to the tile. If something 39 or taller hides the tile before that, that enemy doesn't count. The lowest cover over the enemies, c, starts at 39, and a tile left open to one of them (c = 0) scores nothing. Cover taller than the unit counts as 39. The score is 2c + 5 × (20 − distance from the unit) + 2 × (the last enemy's distance ÷ 3) + 2 × (30 − 2 × distance from where the player sent it), × 1.3 for the spot it is holding. The best score above 0 wins.
+- **Falling back** (0x691b0): yes unless the unit has a live target and its distance from it − 2 × its distance from the spot − 2 × behaviour is under 10; never while it's following an order or lying down. Then 0x66fd0 sets the hold countdown (+0x2a6) to 4 (evasive) or 3 (normal) and sends the unit to the spot at a run. For an evasive unit the spot also becomes its goal, so it stays there.
+- **Evasive** (0): it falls back when that test passes. With no usable weapon it goes back to its spot whenever it's idle elsewhere. It runs whenever it moves in a fight without a spot, and with a spot when it has no weapon or target.
+- **Aggressive** (2): on the move it runs if it has no usable weapon or no target, and otherwise keeps the player's pace. Idle with an attack order (+0x212 = 2), it stays put while it can shoot the target (in sight, a line of fire and in range of a weapon in hand, 0x6ad60). Otherwise it goes after it (0x401c0), unless the target is standing still less than 6 half tiles away. The goal follows the target while the unit's side sees it.
+- **An attack order** (right-clicking an enemy in real time) sets +0x212 = 2 and the target, and sends the unit towards it at once whatever its setting (0x3dfb2 calls 0x401c0).
+- **OpenApoc** had none of this. An attack order only set the unit's focus, so a unit that couldn't shoot its target stood still; units ran only if the player set running.
+- **Now** (`UnitAIBehavior`, every half second for each unit in real time):
+  - The spot search and its score as above, every 120 ticks of the original, stored as `BattleUnit::aiSpot`. Simplifications: walls along the walked line are taken from OpenApoc's map parts (a diagonal step goes round the lower corner); any fire or smoke rules a tile out; the "faces the unit" test is only on the compass, not the slope; the reachability walk stays on the unit's level.
+  - Evasive units fall back to the spot at a run by the test above, and run when they move in a fight as above.
+  - Aggressive units go after their focus while they can't shoot it, and stop once they can.
+  - An attack order sends a unit of any setting towards the target, but only if it can't shoot it from where it is. A normal unit keeps after it while it's following the order.
+  - The AI's running is `BattleUnit::aiRunning`, which the movement code adds to the player's mode without changing it. The player's orders (`BattleView::orderMove`, `orderFocus`) start the order countdown, reset the AI's running and stance, and record where the unit was sent.
+  - The AI's target is its focus when its side sees it (the original's +0x258 needn't be in the unit's own sight), else the nearest enemy it sees.
+  - `tests/test_battle_ai.cpp` checks these in a real UFO battle: an evasive agent faced by an alien 9 tiles off runs to its spot; an aggressive agent ordered to attack an alien it can't shoot runs up to it, then stays where it is once it can shoot; the player's movement mode is left alone; an order holds off the evasive AI for 60 ticks.
+
+### Normal units: spot and sidestep (TACP.EXE 0x65d70, 0x66d30, 0x69c30)
+
+- **The spot:** a normal unit uses the same spot search, but in real time only over the 3 × 3 tiles round it. Idle and not following an order, with its hold countdown (+0x2a6) at 0, it goes to the spot at a run by the same test as an evasive unit (0x691b0 with behaviour 1), and the countdown is set to 3. Unlike an evasive unit, its goal stays where the player sent it.
+- **Holding it:** at the spot, the countdown is topped up to 3 every pass while it has a target or is up or ducked (and also while it's ducked or stepping out anywhere). Otherwise it counts down (0x66d30). Once it's out and nothing else keeps the unit alert, the unit isn't alert any more, and 0x65d70 sends it back to its goal (0x66e10).
+- **The sidestep** (0x69c30, real time only, state +0x2a8):
+  - **0:** a normal unit at its spot with the countdown running, not following an order, on a tile next to cover (0x67930), with a live target, a usable weapon whose range (0x2b1f04, measured from where the unit is, 0x61520) reaches it, its fire mode not 0, and no line of fire from where it stands. It tries the 8 tiles round it, straight ones first (compass 0, 2, 4, 6, then 1, 3, 5, 7 from 0x1b2468; 0 is north). It takes the first it can step into (0x4b0e0, 0x4c060) that has a line of fire at the target (0x5b6e0), walks there (+0x21e = 1) and goes to state 1. The tile is kept at +0x17a.
+  - **1:** while it's moving, it stops as soon as it has a line of fire (unless following an order). Idle, it goes back at a run to its spot (state 2) when the target is gone, there's no line from where it is (after trying another target, 0x67b60), it has no usable weapon, it's no longer normal, or it's following an order.
+  - **2:** once it's stopped, back to 0.
+- **OpenApoc:** `UnitAIBehavior::thinkNormal` does all of the above. Two parts are left out: picking another target before giving up (0x67b60), and 0x6cdd0, which steps a unit that was moved off its spot back into a remembered peek tile next to it. As a stand-in for resuming the move to the goal, a unit the AI moved remembers it (`BattleUnit::aiDisplaced`) and walks back to where the player sent it (`orderedPosition`, the move order's own destination) once it calms down. A player's order clears that. The duck-and-pop runs first each pass, as in the original, and the move to the spot waits for the hold countdown, so it doesn't cut a duck short.
+- `tests/test_battle_ai.cpp` checks it in a real UFO battle: an agent at its spot with no line of fire at an alien 5 tiles off steps to the next tile, fires from there, and runs back to its spot once the alien is gone.
 
 ### Firing accuracy (TACP.EXE 0x63c90)
 
@@ -299,9 +572,115 @@ Addresses below are in UFO2P.EXE.
   - A unit in the blast takes the tile's blast value as explosive damage, on a random body part: one of five, or one of six for limbless units.
   - If the blast is over 8 and the unit survives, it also takes a stun hit of blast / 8 through the stun path (0x7d656).
   - **OpenApoc** took an eighth of the damage after armour and dealt it as stun instead of health. It now deals the full damage and adds the separate stun hit. Body parts are still chosen by the direction of the blast.
-- **Hits to the head or an arm** (0x5f5f7): for kinds 0 and 1, the damage is capped at a third of the unit's maximum health. OpenApoc had no cap and now does.
-- **Fatal wounds** (0x5f5a8): a hit over an eighth of the unit's maximum health causes a wound if `rand(0..100) < 100 × damage / maximum health`. The roll uses the damage before the head and arm cap. The body part must not be immune.
+- **How far an explosion spreads** (queued at 0x58a50, spread by 0x7c600):
+  - The explosion's kind is the payload's damage type (payload byte +0x20). 0 smoke, 1 alien gas, 2 incendiary, 3 stun gas, 4 high explosive, 5 stun and 6 psionic each have their own case in the jump table at 0x7c99c.
+  - **Depletion floor:** if `10 × depletion < power`, depletion becomes `power / 10 + 1`. So no explosion reaches past ten tiles, whatever its payload says.
+  - **Spread:** the original works in a 21 × 21 × 13 box around the blast. It casts a straight 3D line to every cell.
+  - **Loss per step** (0x7c020, table at 0x293178): `depletion × factor / 16`, rounded down. The factor is 16 straight, 22 diagonal, 26 up or down, 30 up or down and straight, and 34 up or down and diagonal. Map parts in the way take off their own blocking value as well (0x79c40–0x79c70).
+  - **Where it ends:** a cell is hit while any power is left. High explosive (0x7d156) damages every map part, unit and item in a cell with power above 0.
+  - **Gas** (smoke 0x7ca96, stun gas 0x7cbc1, alien gas 0x7ccf1): a cell only fills with gas if the power there is over 24. Its density is that power, capped at 63.
+  - **Before:**
+    - OpenApoc used no floor.
+    - It charged 1.5 × depletion for a diagonal or vertical step.
+    - It only entered a tile with at least twice the depletion left, so every blast fell one tile short.
+    - Gas filled every tile reached, at full power.
+  - **Now:**
+    - `BattleExplosion` applies the floor and the original's step factors.
+    - It goes on while power is above 0.
+    - A gas cloud fills only the tiles where the spreading power is over 24.
+  - A blast of power 100 with a slow fade now reaches 9 tiles straight and 6 diagonally.
+  - **Smoke from high explosive** (0x7d156 to 0x7d3ed):
+    - For each map part in a cell, the original calls 0x62b80. That scales the power by the damage type's modifier for the part (`power × modifier / 100`, table at 0x2b1bb8). If the result reaches the part's constitution, and the part isn't indestructible (255), it breaks the part and returns 1.
+    - Only then does the cell get smoke: 15 more density for each broken part, up to 63.
+    - **Before:** OpenApoc filled every tile a blast touched with smoke, at the blast's power. So an HE round left a cloud as big as a smoke grenade's (#1216).
+    - **Now:** smoke appears only where the blast breaks map parts, 15 for each, up to 63, added to smoke already there.
+  - **Not changed:**
+    - OpenApoc still spreads tile by tile instead of along lines from the centre. On open ground that costs the same as the original's lines.
+    - Walls still block twice their blocking value; the original's blocking functions weren't checked.
+    - Gas density keeps OpenApoc's own scale.
+- **Gas map** (helpers at 0x79fe0–0x7a0a0, grid at 0x1d3738): the original keeps one byte per cell for all gas.
+  - The top two bits are the kind: 0 smoke, 1 alien gas, 2 fire, 3 stun gas. For gas the low six bits are the density, 0 to 63.
+    - Fire's low bits are instead an age (0x7a6b0 adds 1 each pass). Its strength is a 28-entry curve at 0x293050 that rises from 5 to 75 and falls back to 0, when the fire goes out. A fire cell burns map parts whose burn threshold its age has reached (0x627c0).
+    - Earlier notes here called kind 2 alien gas. The sight costs, path costs and the unit routine below all show kind 2 is fire.
+  - A cell holds one kind of gas at a time, and reading it as another kind gives 0. So high explosive's smoke replaces another gas in a cell where it breaks something.
+  - **Spreading** (0x7a140): each step, a cell with gas picks one random direction from east, south, west, north and up (table at 0x2930a4; gas never sinks).
+    - The neighbour must be in the map and hold no gas or the same kind.
+    - The walls or floor between must block less than the cell's density (0x79cf0, 0x79c80).
+    - The two cells then both get `(cell + neighbour) / 2`, rounded down. There is no other decay: gas thins only by that rounding and by spreading out.
+    - A cell is redrawn when its density crosses an eighth.
+  - **Timing** (0x7aad0, every tick): the routine works through `map rows / 72` rows a tick (0x79e37), so every cell takes one step every 72 ticks, 2 seconds.
+  - **Before:**
+    - OpenApoc's gas was a set of hazard objects that lived a random time from the hazard type (12–24 updates for smoke) at full strength.
+    - Each update had a 10% chance to copy itself into a neighbour.
+    - Smoke blocked vision by its remaining lifetime.
+  - **Now:**
+    - Gas from explosions and grenades (smoke, alien gas, stun gas, and high explosive's smoke) is density gas (`BattleHazard::densityGas`): its power is the original's 0–63 density.
+    - Every hazard update (2 seconds, the original's 72 ticks) it takes the original's spreading step, and it disappears at 0.
+    - Its sprite follows its density, thick gas showing as young.
+  - **Sight** (0x750b4, 0x75aab): a line of sight adds 2 per step (3 diagonally) and ends at 1200. Each cell it crosses adds 8 per point of smoke and 4 per point of alien or stun gas; fire adds nothing.
+    - That makes about 60 per tile over OpenApoc's 20-tile view, so a cell of smoke costs about density / 7.5 tiles of sight.
+    - Smoke blocks vision by density / 8 tiles. Stun gas now blocks by density / 16; it didn't block at all before. Alien gas still doesn't (OpenApoc only lets smoke and stun hazards block).
+  - **Effect on units** (0x7b090): in real time every unit is checked once a second (every 36 ticks, 0x7ab69). It takes a dose from the gas in its tile, through the normal shield and armour rules:
+    - smoke: stun of `density / 16 + 1`. If that would take stun to 255, half of it is done as damage instead;
+    - alien gas: damage of `density + 16`;
+    - stun gas: stun of `density + 32`;
+    - alien and stun gas skip a dose that would take stun to 255;
+    - fire: damage of `(curve + 19) / 20`, 1 to 4, and it sets the unit burning.
+    - Being in gas also burns out a burning unit faster: its burning counter (+0x82) drops by 8 in smoke and 4 in alien or stun gas.
+    - The body part is the head for kind-0 armour, otherwise random.
+  - **OpenApoc before** hit a unit with the gas's full density as a normal, rolled hit every other update (4 seconds). Now density gas gives the original's doses, two per 2-second update, as exact amounts (`DamageSource::Gas`).
+  - **Not changed:**
+    - Fire cells, and smoke rising from fire, keep OpenApoc's model (see "Burning units" below for what has changed).
+    - In real time the body part still comes from OpenApoc's hit direction.
+  - **Turn-based** (0xbae4e, 0xb95c2–0xb9709): there is no clock, so a unit takes its doses as it spends time units. An action costing T of its M time units gives `(T × 400 / M) / 16` doses, rounded down with no carry-over. At the end of its side's turn a unit takes the same for its unused TU. A whole turn is 25 doses, as many as 25 seconds of real time. Each dose is a burning step and a gas dose (0x7b090). They stop once the unit is down, and then the action fails (0xbae90).
+    - **OpenApoc before** dosed units in gas only when the gas's owner ended its turn, 8 doses, and burned units 4 steps a turn.
+    - **Now:** `BattleUnit::applyGasDoses` runs from `spendTU`, `spendRemainingTU` and the end of the side's turn. Gas hazards no longer dose units in turn-based play, and burning only ticks with time in real time.
+    - The doses hit the body part OpenApoc works out from where the gas is.
+- **Burning units** (unit byte +0x82):
+  - **Catching fire:** an incendiary blast stronger than 24 in a unit's tile sets it burning at that strength and deals `(strength + 19) / 20` at once (0x7d0c5–0x7d0f4). Standing in a fire cell deals `(curve + 19) / 20` a second, and if that hurts the unit it burns at the curve's value when that's more than it already has (0x7b1a3–0x7b21b).
+  - **Burning** (0x7b0e7): once a second a burning unit takes `(strength + 19) / 20` damage through shields and armour, and the strength drops by 4. A blast of 100 burns for 25 seconds, from 5 damage a second down to 1. Smoke takes another 8 a second off it, alien and stun gas 4.
+  - **OpenApoc before:**
+    - a burning unit took 5–10 damage a second for 5 turns (20 seconds), scaled by its fire modifier;
+    - an incendiary hit dealt 0 or 5–10;
+    - any incendiary hit that did damage set it alight.
+  - **Now:** burning follows the original's strength (`BattleUnit::burningStrength`, which also sizes the flames sprite), and incendiary hits deal `(strength + 19) / 20` and set the unit alight above 24. Gas smothers burning units.
+  - **Not changed:** OpenApoc's fire cells don't follow the original's curve. A unit hurt by one catches fire at OpenApoc's 40% chance, at strength 75, the curve's peak. Fire cells still do OpenApoc's 1–12 damage. A burning unit in the original also lights its own tile (0x7a3a0), which isn't done.
+- **Body parts:** the original numbers them 0 legs, 1 body, 2 left arm, 3 right arm, 4 head. These are OpenApoc's own `AGENT_ARMOR_BODY_PART_*` values for armour items, and gas always hits part 4.
+  - The agent type's natural armour is stored in that order (0x1fefe copies it slot by slot into the battle unit).
+  - OpenApoc's extractor read it as head, body, right arm, left arm, legs, which swapped the legs and head and the two arms. It now reads it in the right order.
+- **Hits to a leg or an arm** (0x5f5f7, parts 0, 2 and 3): for kinds 0 and 1, the damage is capped at a third of the unit's maximum health. OpenApoc had no cap and now does.
+- **Fatal wounds** (0x5f5a8):
+  - A hit over an eighth of the unit's maximum health causes a wound if `rand(0..100) < 100 × damage / maximum health`.
+  - The roll uses the damage before the leg and arm cap.
+  - Wounds are counted per body part (unit bytes +0x52 to +0x56), at most 5 each.
   - OpenApoc used the same rule with `rand(0..99)`, and now uses 0..100.
+- **Bleeding** (0x22210): every 100 ticks, a unit loses 1 HP for each fatal wound it has, and dies if that's all its health.
+  - In real time, units take turns on that cycle (0x6583c).
+  - In turn-based play, the original runs 400 ticks of game time after each round (0xb6f80), so a wounded unit bleeds 4 times a turn.
+  - **Before:** OpenApoc bled once every 4 seconds (144 of the original's ticks) and once a turn in turn-based play.
+  - **Now:** every 100 ticks, and 4 times a turn (`TICKS_PER_WOUND_EFFECT`, `TICKS_OF_WOUNDS_PER_TURN`).
+- **Medikit in real time** (0xa3828):
+  - Each hand holding a medikit treats a body part. Every 150 ticks it closes one wound there and heals 5 HP, up to the unit's maximum health.
+  - The timer is separate from bleeding.
+  - **Before:** OpenApoc healed on the bleeding cycle, with 6 HP to cancel that tick's bleeding, and the turn-based medikit could heal past maximum health.
+  - **Now:** it has its own 150-tick timer and heals 5 HP up to the maximum.
+- **Medikit in turn-based play** (0x40068): costs `max TU × 150 / 400` (37.5%), as in OpenApoc, and closes one wound. It heals no health. OpenApoc also healed 5 HP, with no cap, and now doesn't.
+  - **Two medikits:** each hand has its own target body part and timer (unit bytes +0x480 to +0x486), so with a medikit in each hand the original treats two body parts at once in real time. OpenApoc treated one. Now, ordering a second body part while one is being treated, with a medikit in each hand, treats both, each on its own 150-tick timer. With one medikit, the new order replaces the old one, as before.
+
+### Improvement after a battle (TACP.EXE 0xb2510)
+
+Each surviving X-COM unit improves when the battle ends, before promotions:
+
+| Stat | Original | OpenApoc before |
+|---|---|---|
+| Accuracy | Dispersion above 4 falls by `hits / 4` %, with hits capped at 40 (unit word +0x8c) | Same |
+| Stamina | Rises by stamina spent (+0x6a) / maximum stamina, to at most 200 | Same |
+| Speed | Half the stamina gain (at most 5) goes to unit byte +0x5a, the current TU. The base TU is +0x58, and only that is saved back to the agent (0x156a0), so speed never improves | The full stamina gain, at most 5 |
+| Reactions | Rises by reaction hits (+0x6e) / reactions, at most 5, to at most 100 | Same |
+| Health | Rises by kill score (+0x42) / 15, at most 2, to at most 100 | Same |
+| Bravery | Rises by 10 if kill score / (bravery / 10) is over 5. A unit with no bravery never gains any | Rose by 10 if `kill score × 2 > bravery`, and always from 0 |
+
+OpenApoc now matches the original's speed and bravery rules (`BattleUnit::processExperience`).
 
 ### Promotions (TACP.EXE 0xb26f0)
 
@@ -393,6 +772,30 @@ Addresses below are in UFO2P.EXE.
 - **OpenApoc's `ufo_growth_lists.xml` matches the table row for row** (`UFO_GROWTH_n` is row n − 1, and `UFO_GROWTH_DEFAULT` is row 15) and the caps. Not changed.
 - **Not settled:** at a new game the original zeroes the counts and sets the week counter to 1 (0x6cfe7), and the weekly routine increments it before growing. So the first growth there uses row 1. OpenApoc grows row 0 (9 probes, 9 scouts) at the start instead. Whether start-up data fills the counts in the original hasn't been checked, so this is left as it is.
 
+### UFO launches and the mass attack (0x6d3f0 timer, 0x6d000 choice, 0x709d0 mass attack)
+
+- **Timer:** while X-COM are in the city, a countdown runs to the next UFO mission. At a new game it is 10 hours plus up to 2 (0x6cfb6); after each launch it is 24 hours, plus up to 2820 minutes, plus up to 3600 seconds, so 24 to 72 hours (0x6d439). OpenApoc's first launch matched; the later delay was 24 to 96 hours and now follows the original.
+- **Choice:** the week's row of the table at 0xf3ac0 gives a mission kind: infiltration (missions 0–19), subversion (20–29), attack (30–39) or overspawn (40–44). The first mission from the kind's start that the alien fleet can man is launched. The 45 missions are at 0xdc758, 42 bytes each; OpenApoc's `ufo_incursions.xml` holds the same list, with priority n for mission n − 1.
+- **Mass attack trigger:** winning a battle at the Control Chamber (alien building function 7) sets a flag (battle result handling at 0xb4095). The next launch then counts up to 20 UFOs, taking one of each type in turn from the scout to the mothership, as far as the fleet has them; probes never go. With fewer than 10 the flag is cleared and a normal mission goes instead. Otherwise the UFOs go one after another, each with a building attack mission (byte 2 at 0x6daa0, against no set target).
+- **Now in OpenApoc:** `GameState::alienMassAttack` is set in the RaidAliens result, and `GameState::invasion` sends the UFOs from `pickMassAttack` on attack missions. They all arrive at once rather than one per update.
+- **Overspawn (now ported):** an overspawn UFO (mission kind 5 at 0x6daa0) flies to open ground found by a spiral search from a random point (0x70f00; 0x711a0 accepts a tile with no building on it). When it lands (0x3b217), 0x70d50 creates a new vehicle of type 33 there, the Overspawn, and gives it a building attack mission (kind 4, target from 0x70ad0). The UFO then leaves.
+  - **Its data.** UFO2P.EXE's vehicle table (0x189C8C, 126 bytes an entry) has a 34th entry, number 33, that OpenApoc's extractor didn't read (`NUM_VEHICLES` is 33): owner aliens, movement type 2 (no other vehicle uses it), 1×1×3 tiles, top speed 4, constitution 1800, armour 17 all round, weight 24000, aggressiveness 800, score 400, no equipment, loftemps 120 for a body 44 voxels high, a 168×144 image with its anchor at (88, 104), and a blank name.
+  - **Its graphics.** `UFODATA/OVER-A` (body), `OVER-B` (lower body) and `OVER-S` (shadow) hold the parts; `OVER-.UF` lists 188 frames of three parts each, drawn shadow, lower body, body. `OVER-.AD` picks one of the 28 animations in `OVER-.UA` for each of 6 states and 4 facings (N, E, S, W). State 3 is walking (10 frames) and state 4 is the arms-up attack (6 frames). The first frame of the south walk shows it lying down, unlike the other three, so the port uses the next one.
+  - **Movement** (type 2, in the vehicle update at 0x39ab0 and 0x3a6e0): it walks in a straight line to a random spot by a building that is intact and not the aliens' own (0x70ad0, 0x3b7c0). After each step, and on a timer every 6 updates while it is held up, 0x41580 checks the tiles its body fills between its old and new position, below level 10. Solid scenery there stops it. While stopped it destroys one such tile at a time, which counts as an attack on the building's owner and leaves an explosion (doodad type 3), then checks again. With nothing left in the way it walks on.
+  - **Targeting:** in the vehicle firing routine (0x59b70) any armed craft may fire at an Overspawn, whatever its owner's relations.
+  - **Now in OpenApoc:**
+    - The extractor reads entry 33 into `VEHICLETYPE_OVERSPAWN` (`extract_overspawn.cpp`), an all-terrain vehicle with the new `eatsScenery` flag. A new `overspawn_sprites` extractor step draws each walking and eating frame's body and lower body into `data/overspawn/overspawn.raw` (64 frames of 168×144, palette indices), so the frames keep the city's day and night palettes. The vehicle type's `walk_sprites` and `eat_sprites` point into it.
+    - An Overspawn incursion sends its motherships on the infiltration mission with a new `overspawn` flag. Over its building (never one of the aliens'), the mothership drops the Overspawn on the nearest open ground, searching outwards from below it, and its mission ends, so it flies home.
+    - `OverspawnMover` walks it at street level (its body fills levels 2 to 4) at its top speed, towards a random tile of a random building that isn't the aliens'. When solid scenery (not walk-into or walk-onto) fills its tile or the one it is stepping into, it stops and destroys one tile every 6 game ticks (at normal speed), lowest first. Each one lowers the owner's relation with the aliens as a destroyed tile does, raises the building's under-attack response, and counts as city damage. The tile's destruction makes the explosion. On reaching its spot it picks another building. It is never given missions, and the automatic "go home" for alien craft leaves it alone.
+    - `findClosestEnemy` takes an Overspawn as a target for any craft not owned by its owner.
+    - `test_overspawn` checks the type and frames, the drop, the walk, eating into a building with its effects, the targeting, a two-hour run of the whole city (in one run it lasted 23 game minutes before the city's craft killed it), and that it can be killed.
+  - **Not ported or not checked:**
+    - Its look in the game hasn't been checked: the anchor (its feet at (88, 104) of the frame), the facings and the animation speed were worked out from the data, not by watching it. Its shadow and its 4 other animations (states 0, 1, 2 and 5, which look like falling and dying) aren't used.
+    - Corrected: it doesn't put aliens into buildings. 0x59e20, called at 0x59da4, is the routine that fires a weapon slot at a target vehicle (it measures from the shooter to the vehicle in +0x158). The type 33 check there lets a craft fire at the Overspawn even when its attitude table (0x12d8e3) wouldn't let it fire at that owner, which is the targeting rule already ported. Other checks: 0x3b0fd picks its mover, 0x4fb5c its map icon, 0x501d1 and 0x5d2ad its mouse-over text, 0x602cc counts it as armed (not ported), 0x57d5b its autopsy (below). The UI checks at 0xa63f5–0xa8d2b weren't read.
+    - Fixed: the Overspawn Autopsy. When a vehicle is destroyed and it's the Overspawn, 0x57d5b sets byte 0xde404. That is the "available" flag (+0) of research topic 34 in the research state table at 0xde2b0 (10 bytes a topic; +8 is checked as done). Topic 34 is "Overspawn Autopsy" with the dead Overspawn (alien item 29) as its prerequisite; topic 35, with the same name, needs a live one (alien item 14). The research list's check (0xab502) accepts a topic whose available flag is set without looking at its prerequisites, the same way a recovered UFO unlocks its "UFO type" topic (0xacbf6, 0xb427f). So the original makes the dead Overspawn's autopsy researchable as soon as the Overspawn dies, whoever kills it, with nothing to bring home.
+    - OpenApoc's autopsy needed `AEQUIPMENTTYPE_OVERSPAWN_DEAD` in base stores, which can never arrive. It now depends on a hidden `RESEARCH_UNLOCK_OVERSPAWN_AUTOPSY` topic, which `Vehicle::die` completes when the Overspawn is destroyed, as recovered UFOs do with their unlock topics. The live Overspawn's autopsy (`_1`) still needs a live one, which can't be captured in the original either.
+- **Not ported:** the original doesn't take mass-attack UFOs off the fleet counts (0x6d3f0 only adds them to the city count). In OpenApoc the UFOs are real vehicles, so they leave the alien dimension.
+
 ### Alien life cycle in buildings (0x6f3c0, hourly)
 
 - **Scope:** the routine covers every building in the human city.
@@ -425,12 +828,40 @@ Addresses below are in UFO2P.EXE.
   - it gave the +20 when the *destination's* owner was friendly or allied;
   - it moved each building's aliens before their growth.
 
-### Organisation vehicle purchases (0x967e0, hourly) — not ported
+### Organisation vehicle purchases (0x967e0, hourly)
 
-- **Budget:** each hour, every organisation spends a share of its balance on vehicles. The share is its own percentage (table at 0x127804) plus 2 for each organisation at relation ≤ −50 with it.
-- **Purchases:** it makes 50 random picks from a 20-entry shopping list (0x127874; organisation 3 has its own list). It buys a vehicle if the price (0x12c516) fits in the remaining budget and its stock of that type (0x170ec0, 34 types per organisation) is under the type's maximum (0x127914). Unspent money goes back.
+- **When:** the hour counter (0xd4d68) reaches the call at 0x11c24 every hour, which runs 0x4aab0 and so the purchases. A new game runs them twice (0xba3da).
+- **Budget:** every organisation from 2 to 26 spends a share of its balance on vehicles. The share is its own percentage (0x127804) plus 2 for each organisation (bar the aliens and itself, X-COM included) it is at relation ≤ −50 with.
+  - Megapol 55, the Cult of Sirius 30, Marsec 10, Psyke, Diablo and Osiron 60, S.E.L.F. and the Mutant Alliance 20, and 2–6 for most others.
+- **Purchases:** it makes 50 random picks from the first 19 entries of a shopping list (0x127874).
+  - Most organisations: 7 Phoenix Hovercars, 3 Hoverbikes, 5 Valkyries, 4 Hawks.
+  - Megapol: 6 Police Hovercars, 5 Police Cars, 3 Griffons, 3 Valkyries, 2 Hawks.
+  - It buys a vehicle if the price fits in the remaining budget and it owns fewer of that type than the type's limit (0x127914): 15 Police Hovercars, 15 Police Cars, 7 Phoenix, 4 Hoverbikes, 4 Valkyries, 2 Hawks, 1 Griffon. Unspent money goes back.
 - **Strength:** the organisation's strength (field +0x12) is then the sum, over its vehicles in the city and its stock, of each type's strength value (0x12862a).
-- **OpenApoc** instead tops each organisation's fixed vehicle park up to its target every day, without checking funds. Moving to the original's budget-and-stock model is a larger change and hasn't been made.
+- **OpenApoc now matches.** Before, its extractor read the budget table as a "vehicle park" class and gave each organisation a made-up fleet (up to 24 Phoenix Hovercars and 15 Hawks for the gangs), topped up every day for free. Now combat vehicles are bought each hour from the organisation's own money, at economy prices. Service vehicles (construction, rescue, civilian cars) and Transtellar's taxis and liners are still topped up daily. Organisation strength isn't modelled.
+
+### Organisation missions and illegal flyers (0x92550 scheduling, 0x92970 running)
+
+- **Scheduling** (0x92550, at the end of the daily routine 0x6bd34):
+  - Every organisation from 2 to 26 looks at each organisation it is hostile to (relation ≤ −50, 0x1277e4). The aliens are never a target; X-COM can be.
+  - A mission is set up when the long-term minus current relation (at least 1) beats a roll of 0 to the timer (0x1277a4). The timer then resets to `80 − 2 × difficulty`, and drops by 1 on every miss. OpenApoc already did this.
+  - There are only 10 mission slots for the whole city (0x13e280, 8 bytes each, found by 0x92340). With all 10 pending, nothing new is set up and the timer drops.
+  - The mission runs after `rand(240) + 10` mission ticks (OpenApoc's 50–1250 minutes).
+- **Which mission:** a table with a row for the attacker's strength against the target's, and ten columns.
+  - The row is 0 if the attacker is weaker, 1 if it is up to twice as strong, and 2 if stronger. Megapol never uses row 2. Strength is building workforce × average guards².
+  - The column (0x636d0, called with 9 and 3) is the sum of three rolls of 0–9, less `(4 − difficulty) × 9 / 4`, rerolled until it is 0–9. On the easiest difficulty it averages 4.5. On the hardest it is the sum itself, so it leans hard to the right of the table, where the more hostile missions are.
+  - Militarized organisations (Megapol, Psyke, Diablo, Osiron, and any taken over) use 0x1277a8; the rest use 0x1277c6. Codes: 1 attack, 2 raid, 3 storm, 6 illegal flyers, 8 incite, 9 treaty.
+    - Militarized: row 0 `9 8 9 8 9 8 1 2 6 2`, row 1 `9 8 1 6 9 1 1 2 2 3`, row 2 `8 9 1 6 2 2 2 3 6 6`.
+    - Others: row 0 `9 9 9 9 8 8 9 8 9 2`, row 1 `9 9 8 9 8 9 8 8 8 2`, row 2 `9 8 9 9 9 8 8 1 1 2`.
+  - Every roll gives a mission; there is no "nothing" entry. Only militarized organisations send illegal flyers.
+- **Running** (0x92970, a switch at 0x929d3):
+  - Attack (1) is skipped against an X-COM building. Otherwise the target's relation to the attacker drops by 5 and the attacker's to the target rises by 2.
+  - Illegal flyers (6, 0x92ef5): two passes. Each sends one craft of the first type, in the vehicle table's order, that is a flyer with a strength value above 0 and that the attacker has more than one of. That is the police hovercar, Phoenix, hoverbike, Valkyrie and Hawk. So at most 2 craft. "An illegal flyer has been detected" is shown unless the second pass sent a police hovercar.
+  - Incite (8, 0x930cd): the target's relation to the organisation the attacker likes least (the aliens if none is lower) drops by 25, if the target likes the attacker more than it. No message.
+  - Treaty (9, 0x93158, not between X-COM or the aliens): "Treaty signed", then 0x5f830 moves the target's relation by `−50 −` the attacker's relation to it, and if the attacker's own relation is still −50 or less it becomes −45. OpenApoc sets both to −50, which is close; 0x5f830's exact effect wasn't traced.
+- **OpenApoc before** (#1714): made-up chance tables where most rolls did nothing, no cap on pending missions, and an illegal flyer mission sent up to 5 craft (one per building's worth of vehicles), so the city filled with illegal flyers later in the game.
+- **Now:** the original's tables, column roll, 10-mission cap, 2-craft illegal flyers, the hovercar message rule, Incite, and no attacks on X-COM buildings.
+- **Not changed:** the original spawns the illegal craft from its vehicle stock at a random building of the attacker; OpenApoc sends a craft already parked in one. The original's strength when the attacker has no building in the city (0x92651) isn't used. "An illegal road vehicle has been detected" (message 20) is never shown by this code.
 
 ### Bribe requests (0x97170, one organisation per hour)
 

@@ -32,6 +32,7 @@
 #include "game/state/rules/city/vammotype.h"
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/rules/doodadtype.h"
+#include "game/state/shared/aequipment.h"
 #include "game/state/shared/organisation.h"
 #include "game/state/shared/projectile.h"
 #include "game/state/tilemap/tilemap.h"
@@ -573,6 +574,9 @@ void GameState::fillOrgStartingProperty()
 	for (auto &o : this->organisations)
 	{
 		o.second->updateVehicleAgentPark(*this);
+		// The original buys combat vehicles twice when a game starts (UFO2P.EXE 0xba3da)
+		o.second->buyCombatVehicles(*this);
+		o.second->buyCombatVehicles(*this);
 		o.second->updateHirableAgents(*this);
 		for (auto &m : o.second->recurring_missions[{this, "CITYMAP_HUMAN"}])
 		{
@@ -834,6 +838,28 @@ void GameState::fillPlayerStartingProperty()
 						agent->addEquipmentByType(*this, {this, t->id}, false);
 					}
 				}
+				// As in the original game (UFO2P.EXE 0xadb4d): a starting weapon comes loaded
+				// with its own full clip, of the first type its kit lists (AP for the
+				// autocannon, #1216), on top of the clips the agent carries
+				for (auto &e : agent->equipment)
+				{
+					if (e->type->type != AEquipmentType::Type::Weapon || e->payloadType ||
+					    e->type->ammo_types.empty())
+					{
+						continue;
+					}
+					for (auto &t : *it)
+					{
+						StateRef<AEquipmentType> ammoType = {this, t->id};
+						if (t->type == AEquipmentType::Type::Ammo &&
+						    e->type->ammo_types.count(ammoType) > 0)
+						{
+							e->payloadType = ammoType;
+							e->ammo = ammoType->max_ammo;
+							break;
+						}
+					}
+				}
 				it++;
 			}
 		}
@@ -854,8 +880,7 @@ void GameState::invasion()
 		nextInvasion += TICKS_PER_MINUTE;
 		return;
 	}
-	nextInvasion = gameTime.getTicks() + 24 * TICKS_PER_HOUR +
-	               randBoundsInclusive(rng, 0, (int)(72 * TICKS_PER_HOUR));
+	nextInvasion = gameTime.getTicks() + rollInvasionDelay();
 
 	auto invadingCity = StateRef<City>{this, "CITYMAP_ALIEN"};
 	auto invadingOrg = StateRef<Organisation>{this, "ORG_ALIEN"};
@@ -869,6 +894,30 @@ void GameState::invasion()
 		{
 			vehicleLimits[v.second->type.id]++;
 			invaders[v.second->type.id].push_back(v.second);
+		}
+	}
+
+	// As in the original game (UFO2P.EXE 0x6d0c4): after X-COM destroy the Control Chamber, the
+	// next launch is a mass attack on the city, if the aliens have 10 UFOs for it
+	if (alienMassAttack)
+	{
+		alienMassAttack = false;
+		auto attackers = pickMassAttack(vehicleLimits);
+		if (!attackers.empty())
+		{
+			for (auto &typeId : attackers)
+			{
+				auto invader = invaders[typeId].front();
+				invaders[typeId].pop_front();
+
+				invader->enterDimensionGate(*this);
+				invader->equipDefaultEquipment(*this);
+				invader->city = invadedCity;
+				invader->setMission(*this,
+				                    VehicleMission::arriveFromDimensionGate(*this, *invader));
+				invader->addMission(*this, VehicleMission::attackBuilding(*this, *invader), true);
+			}
+			return;
 		}
 	}
 	// Select a random mission type
@@ -956,11 +1005,14 @@ void GameState::invasion()
 					    true);
 					break;
 				case UFOIncursion::PrimaryMission::Overspawn:
-					LogWarning("Implement Overspawn, just attacking for now");
-					// FIXME: Implement Overspawn, just attacking for now
-					invader->addMission(*this, VehicleMission::attackBuilding(*this, *invader),
-					                    true);
+				{
+					// Flies over a building and drops an Overspawn there
+					auto mission =
+					    VehicleMission::infiltrateOrSubvertBuilding(*this, *invader, false);
+					mission.overspawn = true;
+					invader->addMission(*this, mission, true);
 					break;
+				}
 			}
 			escorted.emplace(this, invader);
 		}
@@ -1001,6 +1053,58 @@ void GameState::invasion()
 			invader->addMission(*this, VehicleMission::attackBuilding(*this, *invader), true);
 		}
 	}
+}
+
+std::vector<UString> GameState::pickMassAttack(const std::map<UString, int> &available)
+{
+	// UFO types 1 to 9 in the original's order: all but the probe
+	static const std::vector<UString> TYPES = {"VEHICLETYPE_ALIEN_SCOUT",
+	                                           "VEHICLETYPE_ALIEN_TRANSPORTER",
+	                                           "VEHICLETYPE_ALIEN_FAST_ATTACK_SHIP",
+	                                           "VEHICLETYPE_ALIEN_DESTROYER",
+	                                           "VEHICLETYPE_ALIEN_ASSAULT_SHIP",
+	                                           "VEHICLETYPE_ALIEN_BOMBER",
+	                                           "VEHICLETYPE_ALIEN_ESCORT",
+	                                           "VEHICLETYPE_ALIEN_BATTLESHIP",
+	                                           "VEHICLETYPE_ALIEN_MOTHERSHIP"};
+	static const int MAX_ATTACKERS = 20;
+	static const int MIN_ATTACKERS = 10;
+
+	std::vector<UString> attackers;
+	std::map<UString, int> taken;
+	size_t next = 0;
+	while ((int)attackers.size() < MAX_ATTACKERS)
+	{
+		bool found = false;
+		for (size_t tries = 0; tries < TYPES.size(); tries++)
+		{
+			const auto &type = TYPES[next];
+			next = (next + 1) % TYPES.size();
+			auto it = available.find(type);
+			if (it != available.end() && taken[type] < it->second)
+			{
+				taken[type]++;
+				attackers.push_back(type);
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+		{
+			break;
+		}
+	}
+	if ((int)attackers.size() < MIN_ATTACKERS)
+	{
+		attackers.clear();
+	}
+	return attackers;
+}
+
+uint64_t GameState::rollInvasionDelay()
+{
+	return 24 * TICKS_PER_HOUR + (uint64_t)randBoundsInclusive(rng, 0, 2820) * TICKS_PER_MINUTE +
+	       (uint64_t)randBoundsInclusive(rng, 0, 3600) * TICKS_PER_SECOND;
 }
 
 bool GameState::canTurbo() const
@@ -1321,6 +1425,8 @@ void GameState::updateEndOfHour()
 	for (auto &o : this->organisations)
 	{
 		o.second->updateInfiltration(*this);
+		// Combat vehicles are bought every hour (UFO2P.EXE 0x11c24 calls 0x4aab0 each hour)
+		o.second->buyCombatVehicles(*this);
 	}
 }
 
@@ -1357,6 +1463,8 @@ void GameState::updateEndOfDay()
 			{
 				fw().pushEvent(new GameOrganisationEvent(GameEventType::OrganisationRequestBribe,
 				                                         {this, o.first}));
+				// The original re-bases the long-term relation when it asks (UFO2P.EXE 0x97472)
+				o.second->long_term_relations[player] = o.second->getRelationTo(player);
 			}
 
 			o.second->setRaidMissions(*this, current_city);

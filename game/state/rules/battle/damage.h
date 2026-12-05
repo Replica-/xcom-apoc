@@ -45,7 +45,9 @@ enum class DamageSource
 {
 	Impact,
 	Hazard,
-	Debuff
+	Debuff,
+	// A gas dose: the amount is exact, not rolled
+	Gas
 };
 
 class DamageType : public StateObject<DamageType>

@@ -29,6 +29,7 @@
 #include "game/state/tilemap/collision.h"
 #include "game/state/tilemap/tilemap.h"
 #include "game/state/tilemap/tileobject_projectile.h"
+#include "game/state/tilemap/tileobject_scenery.h"
 #include "game/state/tilemap/tileobject_shadow.h"
 #include "game/state/tilemap/tileobject_vehicle.h"
 #include "library/sp.h"
@@ -847,6 +848,273 @@ class GroundVehicleMover : public VehicleMover
 	}
 };
 
+// The Overspawn (UFO2P.EXE vehicle movement type 2). It walks in a straight line at street level
+// to a spot in a random building that is not the aliens' own (0x70ad0, 0x3b7c0). After every
+// step, and on a timer while it is blocked, it checks the tiles its body is about to fill
+// (0x41580): any solid scenery there stops it, and while stopped it destroys one such tile at a
+// time, which counts as an attack on the building's owner and leaves an explosion. When nothing
+// is left in its way it walks on. Having reached its spot it picks another building.
+class OverspawnMover : public VehicleMover
+{
+  public:
+	OverspawnMover(Vehicle &v) : VehicleMover(v) {}
+
+	// The street is at level 2 (level 1 is the ground block under it)
+	static constexpr int STREET_LEVEL = 2;
+	// The original checks once every 6 updates
+	static constexpr unsigned TICKS_PER_BITE = 6 * TICKS_MULTIPLIER;
+	static constexpr unsigned TICKS_PER_FRAME = 3 * TICKS_MULTIPLIER;
+	// Only scenery below this level is ever eaten (0x41580)
+	static constexpr int MAX_EATEN_LEVEL = 10;
+
+	void update(GameState &state, unsigned int ticks) override
+	{
+		if (!vehicle.tileObject || !vehicle.city)
+		{
+			return;
+		}
+		if (vehicle.crashed || vehicle.falling || vehicle.sliding || vehicle.carriedByVehicle)
+		{
+			vehicle.eating = false;
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			return;
+		}
+
+		auto &map = *vehicle.city->map;
+		Vec2<float> position = {vehicle.position.x, vehicle.position.y};
+		Vec2<float> goal = {vehicle.goalPosition.x, vehicle.goalPosition.y};
+		if (!map.tileIsValid(vehicle.goalPosition) || glm::length(goal - position) < 0.05f)
+		{
+			if (!pickDestination(state))
+			{
+				vehicle.eating = false;
+				vehicle.velocity = {0.0f, 0.0f, 0.0f};
+				return;
+			}
+			goal = {vehicle.goalPosition.x, vehicle.goalPosition.y};
+		}
+		auto direction = glm::normalize(goal - position);
+		vehicle.facing = xyToFacing(direction);
+		vehicle.goalFacing = vehicle.facing;
+
+		auto blocking = findBlockingScenery(direction);
+		if (blocking)
+		{
+			if (!vehicle.eating)
+			{
+				vehicle.eating = true;
+				vehicle.overspawnFrame = 0;
+				vehicle.overspawnEatTicks = 0;
+			}
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			animate(ticks);
+			vehicle.overspawnEatTicks += ticks;
+			while (blocking && vehicle.overspawnEatTicks >= TICKS_PER_BITE)
+			{
+				vehicle.overspawnEatTicks -= TICKS_PER_BITE;
+				eat(state, blocking);
+				blocking = findBlockingScenery(direction);
+			}
+			return;
+		}
+		if (vehicle.eating)
+		{
+			vehicle.eating = false;
+			vehicle.overspawnFrame = 0;
+		}
+
+		// Walk: speed / (TICK_SCALE * VELOCITY_SCALE_CITY.x) tiles a tick, as other vehicles
+		const float speed = vehicle.getSpeed();
+		const float step = speed * (float)ticks / (float)TICK_SCALE / VELOCITY_SCALE_CITY.x;
+		const float distance = glm::length(goal - position);
+		auto newPosition = step >= distance ? goal : position + direction * step;
+		vehicle.velocity = Vec3<float>{direction.x, direction.y, 0.0f} * speed;
+		vehicle.setPosition({newPosition.x, newPosition.y, vehicle.position.z});
+		animate(ticks);
+	}
+
+	// The middle of the creature's three tile high body standing at street level
+	static float bodyCentreZ() { return (float)STREET_LEVEL + 1.5f; }
+
+  private:
+	void animate(unsigned int ticks)
+	{
+		vehicle.overspawnFrameTicks += ticks;
+		while (vehicle.overspawnFrameTicks >= TICKS_PER_FRAME)
+		{
+			vehicle.overspawnFrameTicks -= TICKS_PER_FRAME;
+			vehicle.overspawnFrame++;
+		}
+	}
+
+	bool pickDestination(GameState &state)
+	{
+		std::vector<StateRef<Building>> buildings;
+		for (auto &b : vehicle.city->buildings)
+		{
+			if (b->isAlive() && b->owner != state.getAliens())
+			{
+				buildings.push_back(b);
+			}
+		}
+		if (buildings.empty())
+		{
+			return false;
+		}
+		auto b = pickRandom(state.rng, buildings);
+		int x = randBoundsExclusive(state.rng, b->bounds.p0.x,
+		                            std::max(b->bounds.p0.x + 1, b->bounds.p1.x));
+		int y = randBoundsExclusive(state.rng, b->bounds.p0.y,
+		                            std::max(b->bounds.p0.y + 1, b->bounds.p1.y));
+		vehicle.goalPosition = {(float)x + 0.5f, (float)y + 0.5f, vehicle.position.z};
+		return true;
+	}
+
+	// The lowest solid scenery in the tiles the body fills now or after its next step
+	sp<Scenery> findBlockingScenery(Vec2<float> direction)
+	{
+		auto &map = *vehicle.city->map;
+		const int bottom = (int)floorf(vehicle.position.z - 1.5f);
+		std::vector<Vec2<int>> columns = {
+		    {(int)floorf(vehicle.position.x), (int)floorf(vehicle.position.y)},
+		    {(int)floorf(vehicle.position.x + direction.x * 0.6f),
+		     (int)floorf(vehicle.position.y + direction.y * 0.6f)}};
+		for (int z = bottom; z < bottom + 3 && z < MAX_EATEN_LEVEL; z++)
+		{
+			for (auto &column : columns)
+			{
+				if (!map.tileIsValid(column.x, column.y, z))
+				{
+					continue;
+				}
+				for (auto &object : map.getTile(column.x, column.y, z)->ownedObjects)
+				{
+					if (object->getType() != TileObject::Type::Scenery)
+					{
+						continue;
+					}
+					auto scenery = std::static_pointer_cast<TileObjectScenery>(object)->getOwner();
+					if (scenery && scenery->isAlive() && !scenery->falling &&
+					    scenery->type->walk_mode == SceneryTileType::WalkMode::None)
+					{
+						return scenery;
+					}
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	void eat(GameState &state, sp<Scenery> scenery)
+	{
+		if (scenery->building && !scenery->type->commonProperty)
+		{
+			scenery->updateRelationWithAttacker(state, vehicle.owner, true);
+			scenery->building->underAttack(state, vehicle.owner);
+		}
+		// Destroying it leaves an explosion (doodad type 3) as in the original
+		scenery->die(state, true);
+	}
+};
+
+sp<Vehicle> Vehicle::placeOverspawn(GameState &state, StateRef<City> city,
+                                    StateRef<Organisation> owner, Vec2<float> position)
+{
+	if (state.vehicle_types.find("VEHICLETYPE_OVERSPAWN") == state.vehicle_types.end() || !city)
+	{
+		LogError("Cannot place an Overspawn: no Overspawn vehicle type (extract the data again)");
+		return nullptr;
+	}
+	auto type = StateRef<VehicleType>{&state, "VEHICLETYPE_OVERSPAWN"};
+
+	// As in the original (0x70f00, 0x711a0), it goes down on open ground: the nearest tile,
+	// searching outwards, with no building on it
+	auto &map = *city->map;
+	auto openGround = [&map](int x, int y)
+	{
+		if (!map.tileIsValid(x, y, OverspawnMover::STREET_LEVEL + 2))
+		{
+			return false;
+		}
+		for (int z = OverspawnMover::STREET_LEVEL - 1; z <= OverspawnMover::STREET_LEVEL + 2; z++)
+		{
+			for (auto &object : map.getTile(x, y, z)->ownedObjects)
+			{
+				if (object->getType() != TileObject::Type::Scenery)
+				{
+					continue;
+				}
+				auto scenery = std::static_pointer_cast<TileObjectScenery>(object)->getOwner();
+				if (!scenery->isAlive())
+				{
+					continue;
+				}
+				if (scenery->building ||
+				    (z >= OverspawnMover::STREET_LEVEL &&
+				     scenery->type->walk_mode == SceneryTileType::WalkMode::None))
+				{
+					return false;
+				}
+			}
+		}
+		return true;
+	};
+	Vec2<int> spot = {(int)floorf(position.x), (int)floorf(position.y)};
+	bool found = false;
+	for (int radius = 0; radius < 20 && !found; radius++)
+	{
+		for (int dx = -radius; dx <= radius && !found; dx++)
+		{
+			for (int dy = -radius; dy <= radius && !found; dy++)
+			{
+				if (std::max(std::abs(dx), std::abs(dy)) != radius)
+				{
+					continue;
+				}
+				if (openGround(spot.x + dx, spot.y + dy))
+				{
+					spot += Vec2<int>{dx, dy};
+					found = true;
+				}
+			}
+		}
+	}
+
+	auto overspawn = city->placeVehicle(
+	    state, type, owner,
+	    Vec3<float>{(float)spot.x + 0.5f, (float)spot.y + 0.5f, OverspawnMover::bodyCentreZ()},
+	    0.0f);
+	if (overspawn)
+	{
+		overspawn->goalPosition = overspawn->position;
+	}
+	return overspawn;
+}
+
+sp<Image> Vehicle::getOverspawnImage() const
+{
+	static const VehicleType::Direction facings[4] = {
+	    VehicleType::Direction::N, VehicleType::Direction::E, VehicleType::Direction::S,
+	    VehicleType::Direction::W};
+	int index = (int)std::lround(facing / (M_PI / 2.0)) % 4;
+	if (index < 0)
+	{
+		index += 4;
+	}
+	const bool walking = velocity.x != 0.0f || velocity.y != 0.0f;
+	auto &sprites = eating ? type->eat_sprites : type->walk_sprites;
+	auto it = sprites.find(facings[index]);
+	if (it == sprites.end() || it->second.empty())
+	{
+		return nullptr;
+	}
+	if (!eating && !walking)
+	{
+		return it->second.front();
+	}
+	return it->second[overspawnFrame % it->second.size()];
+}
+
 VehicleMover::VehicleMover(Vehicle &v) : vehicle(v) {}
 
 namespace
@@ -1425,7 +1693,11 @@ void Vehicle::enterBuilding(GameState &state, StateRef<Building> b)
 
 void Vehicle::setupMover()
 {
-	if (type->isGround())
+	if (type->eatsScenery)
+	{
+		this->mover.reset(new OverspawnMover(*this));
+	}
+	else if (type->isGround())
 	{
 		this->mover.reset(new GroundVehicleMover(*this));
 	}
@@ -1927,6 +2199,17 @@ void Vehicle::die(GameState &state, bool silent, StateRef<Vehicle> attacker)
 		agent->die(state, true);
 	}
 
+	// The Overspawn leaves no body to recover: the original makes the Overspawn Autopsy
+	// available as soon as it's destroyed, whoever destroys it (UFO2P.EXE 0x57d5b sets research
+	// topic 34's available flag, which the research list accepts on its own, 0xab502).
+	if (type->eatsScenery)
+	{
+		for (auto &u : type->researchUnlock)
+		{
+			u->forceComplete();
+		}
+	}
+
 	// Adjust relationships
 	if (attacker && !crashed)
 	{
@@ -2187,8 +2470,13 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 						// not..
 						arc = {equipment->type->firing_arc_1, equipment->type->firing_arc_2};
 					}
-					has_active_pd = equipment->type->point_defence;
-					if (has_active_pd && arcPD.x < equipment->type->firing_arc_1)
+					// Any point defence weapon counts, not just the last weapon in the list
+					// (#1088: a defence array fitted before another weapon never fired)
+					if (equipment->type->point_defence)
+					{
+						has_active_pd = true;
+					}
+					if (equipment->type->point_defence && arcPD.x < equipment->type->firing_arc_1)
 					{
 						// FIXME: Are vertical firing arcs actually working in vanilla? I think
 						// not..
@@ -2344,7 +2632,8 @@ void Vehicle::updateEachSecond(GameState &state)
 	// Update cargo
 	updateCargo(state);
 	// Automated missions
-	if (missions.empty() && !currentBuilding && owner != state.getPlayer())
+	// The Overspawn has no missions: it just keeps walking from building to building
+	if (missions.empty() && !currentBuilding && owner != state.getPlayer() && !type->eatsScenery)
 	{
 		if (owner == state.getAliens())
 		{
@@ -2546,6 +2835,58 @@ bool Vehicle::hasEngine() const
 	}
 }
 
+int Vehicle::getRetreatThreshold() const
+{
+	int percent = 25;
+	switch (attackMode)
+	{
+		case AttackMode::Evasive:
+			percent = 75;
+			break;
+		case AttackMode::Defensive:
+			percent = 50;
+			break;
+		case AttackMode::Standard:
+			percent = 25;
+			break;
+		case AttackMode::Aggressive:
+			percent = 15;
+			break;
+	}
+	return type->health * percent / 100;
+}
+
+void Vehicle::checkDamagedRetreat(GameState &state)
+{
+	// As in the original game (UFO2P.EXE 0x586c0): a hit that leaves a craft with a home base
+	// below its threshold, but not crashing, sends it home with "Vehicle returning to base as
+	// damaged", unless it has a target. The threshold is the type's constitution times the attack
+	// mode's share (0x5db20).
+	if (owner != state.getPlayer() || !homeBuilding || currentBuilding || crashed || falling ||
+	    health <= type->crash_health || health >= getRetreatThreshold())
+	{
+		return;
+	}
+	if (!missions.empty())
+	{
+		const auto &mission = missions.front();
+		if (mission.type == VehicleMission::MissionType::AttackVehicle ||
+		    mission.type == VehicleMission::MissionType::AttackBuilding)
+		{
+			return;
+		}
+		// Already on its way home
+		if (mission.type == VehicleMission::MissionType::GotoBuilding &&
+		    mission.targetBuilding == homeBuilding)
+		{
+			return;
+		}
+	}
+	fw().pushEvent(
+	    new GameVehicleEvent(GameEventType::VehicleEscaping, {&state, shared_from_this()}));
+	setMission(state, VehicleMission::gotoBuilding(state, *this, homeBuilding));
+}
+
 bool Vehicle::applyDamage(GameState &state, int damage, float armour)
 {
 	bool soundHandled = false;
@@ -2612,6 +2953,7 @@ bool Vehicle::applyDamage(GameState &state, int damage, float armour, bool &soun
 				}
 				return false;
 			}
+			checkDamagedRetreat(state);
 		}
 	}
 	else
@@ -2708,7 +3050,12 @@ sp<TileObjectVehicle> Vehicle::findClosestEnemy(GameState &state, sp<TileObjectV
 			/* Can't fire on things a world away */
 			continue;
 		}
-		if (this->owner->isRelatedTo(otherVehicle->owner) != Organisation::Relation::Hostile)
+		// Any armed craft fires at an Overspawn, whatever its owner's relations (UFO2P.EXE
+		// 0x59b70)
+		const bool overspawn =
+		    otherVehicle->type->eatsScenery && otherVehicle->owner != this->owner;
+		if (!overspawn &&
+		    this->owner->isRelatedTo(otherVehicle->owner) != Organisation::Relation::Hostile)
 		{
 			/* Not hostile, skip */
 			continue;
@@ -2762,9 +3109,17 @@ sp<TileObjectProjectile> Vehicle::findClosestHostileMissile(GameState &state,
 			continue;
 		}
 #ifndef DEBUG_ALLOW_PROJECTILE_ON_PROJECTILE_FRIENDLY_FIRE
-		// Can't fire at friendly projectiles
-		if (projectile->firerVehicle->owner == owner ||
-		    owner->isRelatedTo(projectile->firerVehicle->owner) != Organisation::Relation::Hostile)
+		// As in the original game (UFO2P.EXE 0x59530): point defence goes for guided missiles
+		// aimed at a craft whose owner is this craft's owner or allied to it (the target's
+		// relation to us at 75 or more, 0x922b0), whoever fired them. Missiles aimed at anyone
+		// else, at buildings or at the ground are left alone.
+		if (projectile->type != Projectile::Type::Missile || !projectile->trackedVehicle)
+		{
+			continue;
+		}
+		auto targetOwner = projectile->trackedVehicle->owner;
+		if (targetOwner != owner &&
+		    targetOwner->isRelatedTo(owner) != Organisation::Relation::Allied)
 		{
 			continue;
 		}
@@ -2953,6 +3308,12 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 		}
 		// Not a PD weapon (if need to be)
 		if (pd && !eq->type->point_defence)
+		{
+			continue;
+		}
+		// A point defence weapon only ever shoots at missiles (UFO2P.EXE 0x59cc0: a weapon with
+		// the point defence flag fires at its missile target or not at all)
+		if (!pd && eq->type->point_defence)
 		{
 			continue;
 		}

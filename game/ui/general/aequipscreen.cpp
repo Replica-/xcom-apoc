@@ -31,7 +31,9 @@
 #include "game/ui/general/aequipmentsheet.h"
 #include "game/ui/general/agentsheet.h"
 #include "game/ui/general/messagebox.h"
+#include <algorithm>
 #include <boost/algorithm/string/join.hpp>
+#include <vector>
 
 namespace OpenApoc
 {
@@ -988,7 +990,16 @@ void AEquipScreen::populateInventoryItemsBase()
 	// Find base which is in the current building
 	StateRef<Base> base = getAgentBase(currentAgent);
 
-	for (auto &invPair : base->inventoryAgentEquipment)
+	// List items in the original game's item table order, each weapon followed by its ammo (#740)
+	std::vector<std::pair<UString, unsigned>> sortedInventory(base->inventoryAgentEquipment.begin(),
+	                                                          base->inventoryAgentEquipment.end());
+	std::stable_sort(sortedInventory.begin(), sortedInventory.end(),
+	                 [this](const auto &a, const auto &b)
+	                 {
+		                 return StateRef<AEquipmentType>{state.get(), a.first}->listOrder <
+		                        StateRef<AEquipmentType>{state.get(), b.first}->listOrder;
+	                 });
+	for (auto &invPair : sortedInventory)
 	{
 		StateRef<AEquipmentType> type = {state.get(), invPair.first};
 
@@ -1649,6 +1660,11 @@ void AEquipScreen::processTemplate(int idx, bool remember)
 					    std::min(payloadType->max_ammo,
 					             static_cast<int>(base->inventoryAgentEquipment[payloadType.id]));
 					ammo = countPayload;
+					// None left in stores: the weapon comes out unloaded, not loaded with no rounds
+					if (countPayload == 0)
+					{
+						payloadType.clear();
+					}
 				}
 				// For equipment with no ammo, just set it to max
 				if (type->ammo_types.empty())

@@ -934,16 +934,25 @@ void Agent::updateModifiedStats()
 
 void Agent::updatePsiDefence()
 {
-	int mindShieldsInUse = 0;
-	for (auto &item : equipment)
+	// As in the original game (TACP.EXE 0x65bab): a mind shield in either hand sets psi defence to
+	// its base plus 30, at most 200 (two don't add up). Without one, a raised psi defence falls
+	// back by 1 a second (BattleUnit::updateRegen), never below the base.
+	bool held = false;
+	for (auto slot : {EquipmentSlotType::LeftHand, EquipmentSlotType::RightHand})
 	{
-		if (item->type->type == AEquipmentType::Type::MindShield && item->inUse)
-		{
-			mindShieldsInUse++;
-		}
+		auto item = getFirstItemInSlot(slot);
+		held = held || (item && item->type->type == AEquipmentType::Type::MindShield);
 	}
-	modified_stats.psi_defence =
-	    current_stats.psi_defence + MIND_SHIELD_PSI_DEFENCE_BONUS * mindShieldsInUse;
+	if (held)
+	{
+		modified_stats.psi_defence =
+		    std::min(200, current_stats.psi_defence + MIND_SHIELD_PSI_DEFENCE_BONUS);
+	}
+	else
+	{
+		modified_stats.psi_defence =
+		    std::max(modified_stats.psi_defence, current_stats.psi_defence);
+	}
 }
 
 void Agent::updateIsBrainsucker()
@@ -1655,6 +1664,24 @@ unsigned int Agent::getKills() const { return killCount; }
 unsigned int Agent::getMissions() const { return missionCount; }
 
 int Agent::getScore() const { return type->score + 2 * static_cast<int>(rank); }
+
+void Agent::applyBattleDifficulty(int difficulty)
+{
+	// TACP.EXE 0x1fb07: health, reactions and stamina +4% a level; psi energy +2% and psi attack
+	// +1% (both at most 100); psi defence +2 points then +1% (at most 100); dispersion (100 -
+	// accuracy) -4% a level. Bravery and strength are not raised.
+	const int d = difficulty;
+	auto &s = current_stats;
+	s.health = s.health * (100 + 4 * d) / 100;
+	s.reactions = s.reactions * (100 + 4 * d) / 100;
+	s.stamina = s.stamina * (100 + 4 * d) / 100;
+	s.psi_energy = std::min(100, s.psi_energy * (100 + 2 * d) / 100);
+	s.psi_attack = std::min(100, s.psi_attack * (100 + d) / 100);
+	s.psi_defence = std::min(100, (s.psi_defence + 2 * d) * (100 + d) / 100);
+	s.accuracy = 100 - (100 - s.accuracy) * (100 - 4 * d) / 100;
+	modified_stats.health = s.health;
+	updateModifiedStats();
+}
 
 unsigned int Agent::getVictoryPoints(const GameState &state) const
 {

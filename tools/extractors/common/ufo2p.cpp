@@ -60,6 +60,8 @@ UFO2P::UFO2P(std::string file_name)
 
 	this->vehicle_data.reset(
 	    new DataChunk<VehicleData>(file, VEHICLE_DATA_OFFSET_START, VEHICLE_DATA_OFFSET_END));
+	this->overspawn_data.reset(new DataChunk<VehicleData>(
+	    file, VEHICLE_DATA_OFFSET_END, VEHICLE_DATA_OFFSET_END + sizeof(struct VehicleData)));
 	this->vehicle_names.reset(
 	    new StrTab(file, VEHICLE_NAME_STRTAB_OFFSET_START, VEHICLE_NAME_STRTAB_OFFSET_END));
 

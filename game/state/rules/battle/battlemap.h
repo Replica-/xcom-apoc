@@ -86,9 +86,16 @@ class BattleMap : public StateObject<BattleMap>
 	                        StateRef<Building> mission_location_building,
 	                        StateRef<Vehicle> mission_location_vehicle);
 
+  public:
+	// With forcedSize, the map is that size in chunks, as the original game chooses it
 	bool generateMap(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> &size, GameState &state,
-	                 GenerationSize genSize);
+	                 GenerationSize genSize, const Vec3<int> *forcedSize = nullptr);
+	// The original's map size for this many units (UFO2P.EXE 0xb44c0, table 0xdffbc), or
+	// {0, 0, 0} if it has none for this map
+	Vec3<int> getOriginalBattleSize(GameState &state,
+	                                const std::list<StateRef<Agent>> &participants) const;
 
+  private:
 	bool generateBase(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> &size, GameState &state,
 	                  StateRef<Building> mission_location);
 

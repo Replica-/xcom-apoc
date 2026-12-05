@@ -1,16 +1,143 @@
 #pragma once
 #include "game/state/battle/ai/unitai.h"
+#include "game/state/gametime.h"
+#include "game/state/rules/agenttype.h"
+#include "library/sp.h"
+#include "library/vec.h"
 
 namespace OpenApoc
 {
 
+class BattleUnit;
+class AIMovement;
+
 // AI that handles unit's behavior (Aggressive, Normal, Cautious)
+//
+// Ported from the original's per-unit routine (TACP.EXE 0x65d70), run in real time every half
+// second for each unit:
+// - normal: a unit idling behind cover pops up to fire and ducks back down (0x6a730); it goes
+//   to and holds the best spot next to it, and steps out to a tile with a line of fire when it
+//   has none (0x69c30);
+// - evasive: the unit falls back, running, to the best spot near it to fight from (0x691b0,
+//   0x66fd0), found by the original's spot search (0x67110, 0x673a0), and runs whenever it moves
+//   in a fight;
+// - aggressive: the unit chases the enemy it was ordered to attack until it can shoot at it
+//   (0x66e10, 0x6ad60, 0x401c0);
+// - any setting: an attack order sends the unit after the target (0x3df95), and a player's order
+//   is followed for a while before the behaviour takes over again (+0x28a).
+// Not ported yet: the re-step into a remembered peek tile (0x6cdd0) and retargeting (0x67b60).
 class UnitAIBehavior : public UnitAI
 {
   public:
+	// Duck-and-pop state, as the original keeps it per unit (+0x2a9)
+	enum class CoverState
+	{
+		// Waiting behind cover for something to shoot
+		Idle,
+		// Up for a line of fire
+		Popped,
+		// Just ducked back down (back to Idle on the next think)
+		Ducked
+	};
+
 	UnitAIBehavior();
 
 	void reset(GameState &state, BattleUnit &u) override;
 	std::tuple<AIDecision, bool> think(GameState &state, BattleUnit &u, bool interrupt) override;
+
+	CoverState coverState = CoverState::Idle;
+	// Passes left before a unit that lost its enemy stops being alert
+	int alertPasses = 0;
+	static constexpr int ALERT_PASSES = 3;
+	// Passes left in which the unit holds its spot (+0x2a6 set by 0x66fd0: 4 - behaviour)
+	int spotPasses = 0;
+	// Ticks between passes: 18 of the original's
+	static constexpr uint64_t PASS_TICKS = 18 * TICKS_MULTIPLIER;
+	// Ticks between spot searches for a unit: the original searches for one unit a tick, every
+	// other tick, over its 60 unit slots
+	static constexpr uint64_t SPOT_TICKS = 120 * TICKS_MULTIPLIER;
+
+	// The original's rules, public for the tests
+
+	// Height of the cover between the unit and the tile it faces (0x69070): the wall on the
+	// shared edge when facing straight along an axis, and the feature in the faced tile. -1 when
+	// the faced tile is off the map
+	static int coverHeight(const BattleUnit &u);
+	// The unit's height kneeling and prone, as the original sets them (0x4d2d0, 0x4d270): 18/32
+	// and 6/32 of its full height
+	static int kneelHeight(const BattleUnit &u);
+	static int proneHeight(const BattleUnit &u);
+	// Whether the unit would duck all the way down: it can lie here, and its stance modes are
+	// prone or kneeling (0x6a730 checks 0x4d090 and unit +0x224/+0x22a)
+	static bool canDuckProne(const BattleUnit &u);
+	// Whether ducking hides the unit: the cover is higher than 4/5 of its ducked height
+	static bool coverHides(const BattleUnit &u, int cover);
+	// The stance to pop up to for a line of fire at the target: kneeling when that is enough,
+	// else standing. False when neither has a line
+	static bool popStance(const BattleUnit &u, const BattleUnit &target, BodyState &stance);
+	// The stance to duck to: prone if the cover is lower than the unit kneeling and it may lie
+	// down, else kneeling
+	static BodyState duckStance(const BattleUnit &u, int cover);
+	// Point the original aims at on a unit: 4/5 of its current height up
+	static Vec3<float> aimPoint(const BattleUnit &target);
+
+	// The original's distances, in half tiles: 2 x the longer of dx, dy plus the shorter
+	// (0x1f100), and with height counted too (0x1f1f0)
+	static int distance2D(Vec3<int> a, Vec3<int> b);
+	static int distance3D(Vec3<int> a, Vec3<int> b);
+	// Width of the square searched for a spot: 3, 5, 7 or 9 tiles, wider the further the
+	// nearest enemy is (0x67110, 0x677e0)
+	static int spotSearchSize(GameState &state, BattleUnit &u, const sp<BattleUnit> &target);
+	// Height of the cover next to a tile, seen from a place along a straight line (0x214e0): the
+	// first obstacle the line meets at or next to the tile. -1 if a full-height obstacle hides
+	// the tile before that
+	static int coverFrom(BattleUnit &u, Vec3<int> from, Vec3<int> tile);
+	// Score of a tile as a spot to fight from (0x673a0); 0 or less if it's no good
+	static int spotScore(GameState &state, BattleUnit &u, Vec3<int> tile, bool holding);
+	// Whether the tile can be a spot at all (0x67110): free, reachable, next to cover, not
+	// someone else's spot or destination, no fire or smoke
+	static bool spotCandidate(GameState &state, BattleUnit &u, Vec3<int> tile);
+	// Searches for the unit's spot and stores it on the unit
+	static void findSpot(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+	                     bool holding);
+	// Whether an evasive (or normal) unit should fall back to its spot (0x691b0): the target
+	// is far enough compared with the spot, or there is none
+	static bool shouldFallBack(GameState &state, BattleUnit &u, const sp<BattleUnit> &target);
+
+  private:
+	sp<AIMovement> thinkEvasive(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+	                            bool armed);
+	sp<AIMovement> thinkAggressive(GameState &state, BattleUnit &u, bool armed);
+	sp<AIMovement> chase(GameState &state, BattleUnit &u, bool closeIn);
+	void thinkCover(GameState &state, BattleUnit &u, const sp<BattleUnit> &target, bool armed);
+	sp<AIMovement> thinkNormal(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+	                           bool armed);
+
+	// Where the unit was when it last thought; moving off starts the cover routine over
+	Vec3<int> lastPosition = {-1, -1, -1};
+	uint64_t nextPassTicks = 0;
+	uint64_t nextSpotTicks = 0;
+
+  public:
+	// The sidestep (0x69c30), the original's +0x2a8
+	enum class PeekState
+	{
+		None,
+		// Stepping out to, or standing on, a tile with a line of fire
+		Peeking,
+		// Going back to the spot
+		Returning
+	};
+	PeekState peekState = PeekState::None;
+	// Where the unit stepped out from
+	Vec3<int> peekFrom = {0, 0, 0};
+	// The tile next to the unit, tried straight ones first, from which it has a line of fire at
+	// the target and the target is in range (0x69c30). False if there's none
+	static bool findPeekTile(GameState &state, BattleUnit &u, const BattleUnit &target,
+	                         Vec3<int> &tile);
+	// Whether the unit would have a line of fire at the target from a tile
+	static bool lineFrom(const BattleUnit &u, Vec3<int> tile, const BattleUnit &target);
+	// A wall on the tile's edges or a feature taller than 5 next to it (0x67930)
+	static bool nextToCover(BattleUnit &u, Vec3<int> tile);
 };
 } // namespace OpenApoc

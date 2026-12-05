@@ -23,6 +23,9 @@
 #include "game/ui/general/messagebox.h"
 #include "game/ui/general/vehiclesheet.h"
 #include "library/strings_format.h"
+#include <algorithm>
+#include <climits>
+#include <vector>
 
 namespace OpenApoc
 {
@@ -445,7 +448,18 @@ void VEquipScreen::render()
 	{
 		auto inventoryControl = form->findControlTyped<Graphic>("INVENTORY");
 		Vec2<int> inventoryPosition = inventoryControl->getLocationOnScreen();
-		for (auto &invPair : base->inventoryVehicleEquipment)
+		// List items in the original game's equipment table order (#740)
+		std::vector<std::pair<UString, unsigned>> sortedInventory(
+		    base->inventoryVehicleEquipment.begin(), base->inventoryVehicleEquipment.end());
+		auto orderOf = [this](const UString &id)
+		{
+			auto it = state->vehicle_equipment.find(id);
+			return it == state->vehicle_equipment.end() ? INT_MAX : it->second->listOrder;
+		};
+		std::stable_sort(sortedInventory.begin(), sortedInventory.end(),
+		                 [&](const auto &a, const auto &b)
+		                 { return orderOf(a.first) < orderOf(b.first); });
+		for (auto &invPair : sortedInventory)
 		{
 			// The gap between the bottom of the inventory image and the count label
 			static const int INVENTORY_COUNT_Y_GAP = 4;

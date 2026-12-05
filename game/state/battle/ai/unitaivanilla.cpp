@@ -2,14 +2,18 @@
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaihelper.h"
+#include "game/state/battle/battle.h"
+#include "game/state/battle/battleexplosion.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/gamestate.h"
 #include "game/state/gametime.h"
 #include "game/state/rules/battle/battleunitanimationpack.h"
 #include "game/state/rules/battle/damage.h"
 #include "game/state/shared/aequipment.h"
+#include "game/state/shared/organisation.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include <cfloat>
+#include <glm/glm.hpp>
 
 namespace OpenApoc
 {
@@ -244,6 +248,56 @@ UnitAIVanilla::getGrenadeDecision(GameState &state, BattleUnit &u, sp<AEquipment
 	                         MovementState::None, {1, 1})) *
 	             (float)TICKS_PER_FRAME_UNIT / (float)TICKS_PER_SECOND;
 
+	// As in the original game (TACP.EXE 0x613d0, 0x7dc50): before throwing an explosive the unit
+	// works out what the blast would do at the target, to every unit of its own side or that it can
+	// see. Units it's friendly with (relation above 50) count as friends hit, and a score loses
+	// the blast's power there x relation / 100 for each unit (twice for the thrower). An evasive
+	// unit won't hit a friend at all; a normal one only if the score is 20 or more; an aggressive
+	// one only if it's 0 or more.
+	{
+		const int power = payload->damage;
+		const int rate =
+		    BattleExplosion::getOriginalDepletionRate(power, payload->explosion_depletion_rate);
+		const auto &seen = state.current_battle->visibleUnits[u.owner];
+		int friendsHit = 0;
+		int score = 0;
+		for (auto &t : state.current_battle->units)
+		{
+			if (t.second->isDead())
+			{
+				continue;
+			}
+			StateRef<BattleUnit> tRef = {&state, t.first};
+			if (t.second->owner != u.owner && seen.find(tRef) == seen.end())
+			{
+				continue;
+			}
+			const float distance = glm::distance(t.second->position, target->position);
+			const int blast = power - (int)((float)rate * distance);
+			if (blast <= 0 ||
+			    payload->damage_type->dealDamage(100, t.second->agent->type->damage_modifier) == 0)
+			{
+				continue;
+			}
+			const int relation = (int)u.owner->getRelationTo(t.second->owner);
+			if (relation > 50)
+			{
+				friendsHit++;
+			}
+			score -= (t.second->id == u.id ? 2 * blast : blast) * relation / 100;
+		}
+		if (friendsHit > 0)
+		{
+			const bool unsafe = u.behavior_mode == BattleUnit::BehaviorMode::Evasive  ? true
+			                    : u.behavior_mode == BattleUnit::BehaviorMode::Normal ? score < 20
+			                                                                          : score < 0;
+			if (unsafe)
+			{
+				return NULLTUPLE3;
+			}
+		}
+	}
+
 	float damage = 0.0f;
 	for (auto &t : state.current_battle->units)
 	{
@@ -251,7 +305,9 @@ UnitAIVanilla::getGrenadeDecision(GameState &state, BattleUnit &u, sp<AEquipment
 		{
 			continue;
 		}
-		float distance = BattleUnitTileHelper::getDistanceStatic(t.second->position, u.position);
+		// The blast is at the target, not at the thrower
+		float distance =
+		    BattleUnitTileHelper::getDistanceStatic(t.second->position, target->position);
 		if (distance > 16.0f)
 		{
 			continue;

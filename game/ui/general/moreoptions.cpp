@@ -11,7 +11,9 @@
 #include "framework/event.h"
 #include "framework/framework.h"
 #include "framework/keycodes.h"
+#include "framework/options.h"
 #include "game/state/gamestate.h"
+#include <algorithm>
 #include <functional>
 #include <iomanip>
 #include <regex>
@@ -21,6 +23,19 @@ namespace OpenApoc
 {
 namespace
 {
+// Options shown on each tab of the More Options screen
+static const std::list<std::pair<UString, UString>> battlescapeList = {
+    {"OpenApoc.NewFeature", "InstantExplosionDamage"},
+    {"OpenApoc.NewFeature", "UFODamageModel"},
+    {"OpenApoc.NewFeature", "NoInstantThrows"},
+    {"OpenApoc.NewFeature", "GravliftLineOfFire"},
+    {"OpenApoc.NewFeature", "PayloadExplosion"},
+    {"OpenApoc.NewFeature", "AllowForceFiringParallel"},
+    {"OpenApoc.NewFeature", "RunAndKneel"},
+    {"OpenApoc.NewFeature", "AutoReload"},
+    {"OpenApoc.NewFeature", "LoadSameAmmo"},
+};
+
 static const std::list<std::pair<UString, UString>> cityscapeList = {
     {"OpenApoc.NewFeature", "FerryChecksRelationshipWhenBuying"},
     {"OpenApoc.NewFeature", "AllowManualCityTeleporters"},
@@ -34,42 +49,48 @@ static const std::list<std::pair<UString, UString>> cityscapeList = {
     {"OpenApoc.NewFeature", "AllowBuildingLootDeposit"},
     {"OpenApoc.NewFeature", "ArmoredRoads"},
     {"OpenApoc.NewFeature", "CrashingGroundVehicles"},
-    {"OpenApoc.NewFeature", "OpenApocCityControls"},
     {"OpenApoc.NewFeature", "CollapseRaidedBuilding"},
     {"OpenApoc.NewFeature", "ScrambleOnUnintentionalHit"},
-    {"OpenApoc.NewFeature", "MarketOnRight"},
-    {"OpenApoc.NewFeature", "LeftClickIconEquip"},
     {"OpenApoc.NewFeature", "CrashingDimensionGate"},
-    {"OpenApoc.NewFeature", "SkipTurboMovement"},
     {"OpenApoc.NewFeature", "CrashingOutOfFuel"},
     {"OpenApoc.NewFeature", "ATVUFOMission"},
+};
+
+static const std::list<std::pair<UString, UString>> interfaceList = {
+    {"OpenApoc.NewFeature", "OpenApocCityControls"},
+    {"OpenApoc.NewFeature", "BattlescapeVertScroll"},
+    {"OpenApoc.NewFeature", "SingleSquadSelect"},
+    {"OpenApoc.NewFeature", "DisplayUnitPaths"},
+    {"OpenApoc.NewFeature", "IsoOnlyFollow"},
+    {"OpenApoc.NewFeature", "SkipTurboMovement"},
+    {"OpenApoc.NewFeature", "MarketOnRight"},
+    {"OpenApoc.NewFeature", "LeftClickIconEquip"},
     {"OpenApoc.NewFeature", "ShowCurrentDimensionVehicles"},
     {"OpenApoc.NewFeature", "ShowNonXCOMVehiclesPrefix"},
-    {"OpenApoc.NewFeature", "IsoOnlyFollow"},
     {"OpenApoc.NewFeature", "formatAsCurrency"},
-    {"OpenApoc.Mod", "MaxTileRepair"},
-    {"OpenApoc.Mod", "SceneryRepairCostFactor"},
-    {"OpenApoc.Mod", "RaidHostileAction"},
+    {"OpenApoc.NewFeature", "GravliftSounds"},
+    {"OpenApoc.NewFeature", "AlternateVehicleShieldSound"},
+};
+
+static const std::list<std::pair<UString, UString>> tweaksList = {
+    {"OpenApoc.Mod", "MaxTileRepair"},     {"OpenApoc.Mod", "SceneryRepairCostFactor"},
+    {"OpenApoc.Mod", "RaidHostileAction"}, {"OpenApoc.Mod", "StunHostileAction"},
     {"OpenApoc.Mod", "InvulnerableRoads"},
 };
 
-static const std::list<std::pair<UString, UString>> battlescapeList = {
-    {"OpenApoc.NewFeature", "InstantExplosionDamage"},
-    {"OpenApoc.NewFeature", "UFODamageModel"},
-    {"OpenApoc.NewFeature", "GravliftSounds"},
-    {"OpenApoc.NewFeature", "NoInstantThrows"},
-    {"OpenApoc.NewFeature", "GravliftLineOfFire"},
-    {"OpenApoc.NewFeature", "PayloadExplosion"},
-    {"OpenApoc.NewFeature", "DisplayUnitPaths"},
-    {"OpenApoc.NewFeature", "AllowForceFiringParallel"},
-    {"OpenApoc.NewFeature", "AlternateVehicleShieldSound"},
-    {"OpenApoc.NewFeature", "RunAndKneel"},
-    {"OpenApoc.NewFeature", "AutoReload"},
-    {"OpenApoc.NewFeature", "BattlescapeVertScroll"},
-    {"OpenApoc.NewFeature", "SingleSquadSelect"},
-    {"OpenApoc.NewFeature", "LoadSameAmmo"},
-    {"OpenApoc.Mod", "StunHostileAction"},
-};
+// Each option list and the list box that shows it
+static const std::list<std::pair<UString, const std::list<std::pair<UString, UString>> *>>
+    optionPages = {{"BATTLE_NOTIFICATIONS_LIST", &battlescapeList},
+                   {"CITY_NOTIFICATIONS_LIST", &cityscapeList},
+                   {"INTERFACE_NOTIFICATIONS_LIST", &interfaceList},
+                   {"TWEAKS_NOTIFICATIONS_LIST", &tweaksList}};
+
+// Tab buttons and the page each one shows
+static const std::list<std::pair<UString, UString>> tabPages = {{"TAB_BATTLE", "PAGE_BATTLE"},
+                                                                {"TAB_CITY", "PAGE_CITY"},
+                                                                {"TAB_INTERFACE", "PAGE_INTERFACE"},
+                                                                {"TAB_TWEAKS", "PAGE_TWEAKS"},
+                                                                {"TAB_GENERAL", "PAGE_GENERAL"}};
 
 // Vanilla mode: the value each option must have to behave like the original game.
 // Every option listed here defaults to the opposite value in OpenApoc, so turning vanilla mode
@@ -147,6 +168,10 @@ sp<BitmapFont> font = nullptr;
 static const float NUMERIC_OPTION_MAX_LIMIT = 100.0;
 static const float NUMERIC_OPTION_MIN_LIMIT = 0;
 
+static const int UI_SCALE_MIN = 50;
+static const int UI_SCALE_MAX = 300;
+static const int UI_SCALE_STEP = 10;
+
 } // namespace
 MoreOptions::MoreOptions(sp<GameState> state)
     : Stage(), menuform(ui().getForm("moreoptions")), state(state)
@@ -196,15 +221,21 @@ bool MoreOptions::getIfOptionFloat(const UString &optionSection, const UString &
 
 void MoreOptions::saveLists()
 {
-	const std::list<UString> notificationsList = {"CITY_NOTIFICATIONS_LIST",
-	                                              "BATTLE_NOTIFICATIONS_LIST"};
-
-	for (const auto &notification : notificationsList)
+	for (const auto &page : optionPages)
 	{
-		const auto listbox = menuform->findControlTyped<ListBox>(notification);
+		const auto listbox = menuform->findControlTyped<ListBox>(page.first);
 		for (const auto &control : listbox->Controls)
 		{
 			const auto name = control->getData<UString>();
+			// Number options are a row holding a text box
+			sp<TextEdit> numberEdit;
+			for (const auto &child : control->Controls)
+			{
+				if (auto edit = std::dynamic_pointer_cast<TextEdit>(child))
+				{
+					numberEdit = edit;
+				}
+			}
 
 			const auto isOptionInt = getIfOptionInt(*name);
 
@@ -215,7 +246,7 @@ void MoreOptions::saveLists()
 
 				try
 				{
-					value = std::stoi(std::dynamic_pointer_cast<TextEdit>(control)->getText());
+					value = std::stoi(numberEdit ? numberEdit->getText() : UString());
 
 					if (value > NUMERIC_OPTION_MAX_LIMIT)
 						value = (int)NUMERIC_OPTION_MAX_LIMIT;
@@ -239,7 +270,7 @@ void MoreOptions::saveLists()
 
 				try
 				{
-					value = std::stof(std::dynamic_pointer_cast<TextEdit>(control)->getText());
+					value = std::stof(numberEdit ? numberEdit->getText() : UString());
 
 					if (value > NUMERIC_OPTION_MAX_LIMIT)
 						value = NUMERIC_OPTION_MAX_LIMIT;
@@ -263,29 +294,15 @@ void MoreOptions::loadLists()
 {
 	saveLists();
 
-	// Unifying options treatment at both city notification and battle notification
-	const auto optionTupleList = {std::make_tuple("CITYLIST_NAME", "Cityscape Options",
-	                                              "CITY_NOTIFICATIONS_LIST", &cityscapeList),
-	                              std::make_tuple("BATTLELIST_NAME", "Battlescape Options",
-	                                              "BATTLE_NOTIFICATIONS_LIST", &battlescapeList)};
-
 	std::list<std::pair<std::list<std::pair<UString, UString>>, sp<ListBox>>>
 	    notificationControlPairList = {};
 
-	for (const auto &optionTuple : optionTupleList)
+	for (const auto &page : optionPages)
 	{
-		const auto listNameString = std::get<0>(optionTuple);
-		const auto scapeOptionsString = std::get<1>(optionTuple);
-		const auto notificationsListString = std::get<2>(optionTuple);
-		const auto scapeList = std::get<3>(optionTuple);
-
-		menuform->findControlTyped<Label>(listNameString)->setText(scapeOptionsString);
-		const auto *notificationList = scapeList;
-
-		const auto listControl = menuform->findControlTyped<ListBox>(notificationsListString);
+		const auto listControl = menuform->findControlTyped<ListBox>(page.first);
 		listControl->clear();
 
-		notificationControlPairList.push_back({*notificationList, listControl});
+		notificationControlPairList.push_back({*page.second, listControl});
 	}
 
 	font = ui().getFont("smalfont");
@@ -352,13 +369,19 @@ void MoreOptions::loadLists()
 					}
 				};
 
-				addButtonsToNumericOption(textEdit, listControl, buttonUpCallback,
-				                          buttonDownCallback);
+				// The row holds the text box, its arrows and its name side by side: a control
+				// only draws its children inside its own size
+				const auto row = mksp<Control>();
+				row->Size = {listControl->Size.x, listControl->ItemSize};
+				row->setData(mksp<UString>(fullName));
+				textEdit->setParent(row);
 
-				addChildLabelToControl(textEdit, notification.first, notification.second,
-				                       listControl, 65);
+				addButtonsToNumericOption(row, listControl, buttonUpCallback, buttonDownCallback);
 
-				listControl->addItem(textEdit);
+				addChildLabelToControl(row, notification.first, notification.second, listControl,
+				                       65);
+
+				listControl->addItem(row);
 				textEditList.push_back(textEdit);
 
 				continue;
@@ -423,13 +446,19 @@ void MoreOptions::loadLists()
 					}
 				};
 
-				addButtonsToNumericOption(textEdit, listControl, buttonUpCallback,
-				                          buttonDownCallback);
+				// The row holds the text box, its arrows and its name side by side: a control
+				// only draws its children inside its own size
+				const auto row = mksp<Control>();
+				row->Size = {listControl->Size.x, listControl->ItemSize};
+				row->setData(mksp<UString>(fullName));
+				textEdit->setParent(row);
 
-				addChildLabelToControl(textEdit, notification.first, notification.second,
-				                       listControl, 65);
+				addButtonsToNumericOption(row, listControl, buttonUpCallback, buttonDownCallback);
 
-				listControl->addItem(textEdit);
+				addChildLabelToControl(row, notification.first, notification.second, listControl,
+				                       65);
+
+				listControl->addItem(row);
 				textEditList.push_back(textEdit);
 
 				continue;
@@ -455,7 +484,7 @@ void MoreOptions::configureOptionControlAndAddToControlListBox(const sp<Control>
 {
 	const auto optionFullName = getOptionFullName(optionSection, optionName);
 
-	control->Size = {240, listControl->ItemSize};
+	control->Size = {listControl->Size.x, listControl->ItemSize};
 	control->setData(mksp<UString>(optionFullName));
 	addChildLabelToControl(control, optionSection, optionName, listControl, labelLocationHeight);
 	listControl->addItem(control);
@@ -575,7 +604,7 @@ void MoreOptions::addChildLabelToControl(const sp<Control> &control, const UStri
 {
 	const auto chidlLabel =
 	    control->createChild<Label>(config().describe(optionSection, optionName), font);
-	chidlLabel->Size = {216, listControl->ItemSize};
+	chidlLabel->Size = {listControl->Size.x - labelLocationHeight, listControl->ItemSize};
 	chidlLabel->Location = {labelLocationHeight, 0};
 	chidlLabel->ToolTipText = config().describe(optionSection, optionName);
 	chidlLabel->ToolTipFont = font;
@@ -610,6 +639,25 @@ void MoreOptions::begin()
 	menuform->findControlTyped<Label>("TEXT_FUNDS")->setText(state->getPlayerBalance());
 	loadLists();
 	loadGeneralToggles();
+	setTab(currentTab);
+}
+
+void MoreOptions::setTab(const UString &tab)
+{
+	currentTab = tab;
+	for (const auto &tabPage : tabPages)
+	{
+		const bool active = tabPage.first == tab;
+		menuform->findControl(tabPage.second)->setVisible(active);
+		if (active)
+		{
+			const auto button = menuform->findControl(tabPage.first);
+			const auto marker = menuform->findControl("TAB_MARKER");
+			marker->Location.x = button->Location.x;
+			marker->Size.x = button->Size.x;
+			marker->setDirty();
+		}
+	}
 }
 
 void MoreOptions::loadGeneralToggles()
@@ -631,6 +679,16 @@ void MoreOptions::loadGeneralToggles()
 	// Right side
 	menuform->findControlTyped<CheckBox>("MOUSEGRAB_TOGGLE")
 	    ->setChecked(config().getBool("Framework.MouseCapture"));
+	changeUIScale(0);
+}
+
+void MoreOptions::changeUIScale(int step)
+{
+	const int value = std::clamp(Options::screenUIScaleOption.get() + step * UI_SCALE_STEP,
+	                             UI_SCALE_MIN, UI_SCALE_MAX);
+	Options::screenUIScaleOption.set(value);
+	menuform->findControlTyped<Label>("UISCALE_VALUE")
+	    ->setText(UString(std::to_string(value)) + "%");
 }
 
 void MoreOptions::pause() {}
@@ -655,8 +713,6 @@ void MoreOptions::applyVanillaToggle(bool vanilla)
 		return;
 	}
 	setVanillaMode(vanilla);
-	menuform->findControlTyped<ListBox>("CITY_NOTIFICATIONS_LIST")->clear();
-	menuform->findControlTyped<ListBox>("BATTLE_NOTIFICATIONS_LIST")->clear();
 	loadLists();
 	loadGeneralToggles();
 }
@@ -697,6 +753,24 @@ void MoreOptions::eventOccurred(Event *e)
 		if (e->forms().RaisedBy->Name == "BUTTON_OK")
 		{
 			fw().stageQueueCommand({StageCmd::Command::POP});
+			return;
+		}
+		for (const auto &tabPage : tabPages)
+		{
+			if (e->forms().RaisedBy->Name == tabPage.first)
+			{
+				setTab(tabPage.first);
+				return;
+			}
+		}
+		if (e->forms().RaisedBy->Name == "UISCALE_DOWN")
+		{
+			changeUIScale(-1);
+			return;
+		}
+		if (e->forms().RaisedBy->Name == "UISCALE_UP")
+		{
+			changeUIScale(1);
 			return;
 		}
 	}

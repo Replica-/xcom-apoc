@@ -57,11 +57,14 @@ struct AgentTypeData
 	uint8_t unknown7;
 	uint8_t inventory;
 	uint8_t unknown8;
-	uint16_t armor_head;
-	uint16_t armor_body;
-	uint16_t armor_right;
-	uint16_t armor_left;
+	// Natural armour by body part, in the original's body part order (legs, body, left arm, right
+	// arm, head: the AGENT_ARMOR_BODY_PART_* values). TACP.EXE 0x1fefe copies them in this order
+	// into the battle unit's armour slots, where gas always hits slot 4, the head.
 	uint16_t armor_leg;
+	uint16_t armor_body;
+	uint16_t armor_left;
+	uint16_t armor_right;
+	uint16_t armor_head;
 	uint16_t armor_unknown;
 	uint8_t unknown9;
 	uint8_t equipment_sets[5];

@@ -265,6 +265,13 @@ void Battle::initBattle(GameState &state, bool first)
 	// Every thing TB
 	if (state.current_battle->mode == Battle::Mode::TurnBased)
 	{
+		// As in the original game (TACP.EXE 0xb6e50), a new battle starts every unit with a quarter
+		// of its time units; each side gets its full time units when its own turn begins. Until
+		// then, a unit can only react with that quarter, and its reaction value is a quarter.
+		for (auto &u : units)
+		{
+			u.second->agent->modified_stats.time_units = u.second->initialTU / 4;
+		}
 		state.current_battle->beginTurn(state);
 	}
 	// Maybe this battle has no enemies
@@ -570,6 +577,54 @@ enum class UnitMovement
 	Any
 };
 
+int Battle::getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize)
+{
+	// The original's bounds are inclusive
+	const int x0 = start.x, y0 = start.y, x1 = end.x - 1, y1 = end.y - 1;
+	const bool clearOfWestEast = x0 > 6 && x1 < mapSize.x - 6;
+	const bool clearOfNorthSouth = y0 > 6 && y1 < mapSize.y - 6;
+	int sides = 0;
+	if (y0 < 6 && clearOfWestEast)
+	{
+		sides |= 1;
+	}
+	if (x1 > mapSize.x - 6 && clearOfNorthSouth)
+	{
+		sides |= 2;
+	}
+	if (y1 > mapSize.y - 6 && clearOfWestEast)
+	{
+		sides |= 4;
+	}
+	if (x0 < 6 && clearOfNorthSouth)
+	{
+		sides |= 8;
+	}
+	return sides;
+}
+
+int Battle::pickSquadSide(int allowedSides, int &usedSides, int startSide)
+{
+	for (int i = 0; i < 4; i++)
+	{
+		int side = 1 << ((startSide + i) % 4);
+		if ((allowedSides & side) && !(usedSides & side))
+		{
+			usedSides |= side;
+			return side;
+		}
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		int side = 1 << ((startSide + i) % 4);
+		if (allowedSides & side)
+		{
+			return side;
+		}
+	}
+	return 0;
+}
+
 void Battle::initialUnitSpawn(GameState &state)
 {
 	class SpawnBlock
@@ -579,6 +634,8 @@ void Battle::initialUnitSpawn(GameState &state)
 		std::map<bool, std::set<Vec3<int>>> positions;
 		Vec3<int> start;
 		Vec3<int> end;
+		// Map edges the block is on, see getSpawnBlockSides
+		int sides = 0;
 	};
 	class SpawnKey
 	{
@@ -649,6 +706,7 @@ void Battle::initialUnitSpawn(GameState &state)
 		}
 		sb->start = lb->start;
 		sb->end = lb->end;
+		sb->sides = getSpawnBlockSides(lb->start, lb->end, size);
 		spawnBlocks.push_back(sb);
 
 		if (lb->spawn_priority == 0)
@@ -768,10 +826,38 @@ void Battle::initialUnitSpawn(GameState &state)
 				}
 			}
 		}
+		// As in the original game (TACP.EXE 0xa3fd0, 0xa51d0): each X-COM squad enters from its
+		// own side of the map while there is one free, and spawns within 6 tiles of that edge
+		int allowedSides = 0;
+		int usedSides = 0;
+		const bool squadsTakeSides = f.first == state.getPlayer() && !baseDefendingSide &&
+		                             mission_type != Battle::MissionType::BaseDefense && battle_map;
+		if (squadsTakeSides)
+		{
+			static const std::pair<MapDirection, int> SIDES[] = {{MapDirection::North, 1},
+			                                                     {MapDirection::East, 2},
+			                                                     {MapDirection::South, 4},
+			                                                     {MapDirection::West, 8}};
+			for (auto &s : SIDES)
+			{
+				auto it = battle_map->allow_entrance.find(s.first);
+				if (it != battle_map->allow_entrance.end() && it->second)
+				{
+					allowedSides |= s.second;
+				}
+			}
+		}
+
 		// Go through groups and spawn
 		for (auto &list : unitGroupsToSpawn)
 		{
 			auto &unitsToSpawn = list;
+			int squadSide = 0;
+			if (squadsTakeSides && !unitsToSpawn.empty())
+			{
+				squadSide =
+				    pickSquadSide(allowedSides, usedSides, randBoundsInclusive(state.rng, 0, 3));
+			}
 
 			while (unitsToSpawn.size() > 0)
 			{
@@ -890,14 +976,37 @@ void Battle::initialUnitSpawn(GameState &state)
 				}
 				priorityList.push_back(&spawnOther);
 
-				// Select a block randomly
-				for (auto &l : priorityList)
+				// Select a block randomly, on the squad's own side if it has one
+				if (squadSide != 0)
 				{
-					if (l->size() == 0)
-						continue;
-					block = pickRandom(state.rng, *l);
-					if (block)
-						break;
+					for (auto &l : priorityList)
+					{
+						std::vector<sp<SpawnBlock>> onSide;
+						for (auto &candidate : *l)
+						{
+							if ((candidate->sides & squadSide) &&
+							    !candidate->positions[needWalker].empty())
+							{
+								onSide.push_back(candidate);
+							}
+						}
+						if (!onSide.empty())
+						{
+							block = pickRandom(state.rng, onSide);
+							break;
+						}
+					}
+				}
+				if (!block)
+				{
+					for (auto &l : priorityList)
+					{
+						if (l->size() == 0)
+							continue;
+						block = pickRandom(state.rng, *l);
+						if (block)
+							break;
+					}
 				}
 
 				// If there is no block then just spawn anywhere
@@ -1224,6 +1333,17 @@ sp<BattleUnit> Battle::placeUnit(GameState &state, StateRef<Agent> agent)
 	unit->initCryTimer(state);
 	unit->position = {-1.0, -1.0, -1.0};
 	units[id] = unit;
+	// Units the battle creates itself (everyone but X-COM's agents) are raised by the difficulty,
+	// as in the original game (TACP.EXE 0x1fb07); natural armour gets +16% a level (0x1fef6),
+	// kept as negative wear on the unit
+	if (agent->owner != state.getPlayer())
+	{
+		agent->applyBattleDifficulty(state.difficulty);
+		for (auto &entry : agent->type->armor)
+		{
+			unit->naturalArmorWear[entry.first] = -(entry.second * 16 * state.difficulty / 100);
+		}
+	}
 	unit->init(state);
 	return unit;
 }
@@ -1832,6 +1952,16 @@ void Battle::updateTBBegin(GameState &state)
 
 void Battle::updateTBEnd(GameState &state)
 {
+	// As in the original game (TACP.EXE 0xb95c2): the side's units take the gas and burning doses
+	// for the TU they left unused
+	for (auto &u : units)
+	{
+		if (u.second->owner == currentActiveOrganisation && !u.second->isDead() &&
+		    !u.second->retreated)
+		{
+			u.second->applyGasDoses(state, u.second->agent->modified_stats.time_units);
+		}
+	}
 	for (auto it = this->hazards.begin(); it != this->hazards.end();)
 	{
 		if ((*it)->ownerOrganisation == currentActiveOrganisation && (*it)->updateTB(state))
@@ -2658,6 +2788,12 @@ void Battle::finishBattle(GameState &state)
 		std::list<sp<AEquipment>> itemsToStrip;
 		for (auto &e : u.second->agent->equipment)
 		{
+			// A built-in weapon (a base turret's gun) is part of the unit, never loot (#1561)
+			if (e->type == u.second->agent->type->built_in_weapon_right ||
+			    e->type == u.second->agent->type->built_in_weapon_left)
+			{
+				continue;
+			}
 			if (u.second->isDead() || e->type->bioStorage || !e->type->canBeUsed(state, player) ||
 			    (e->payloadType && !e->payloadType->canBeUsed(state, player)))
 			{
@@ -3471,6 +3607,12 @@ void Battle::exitBattle(GameState &state)
 				{
 					state.weekScore.alienBuildingsDestroyed += scoreIt->second;
 					state.totalScore.alienBuildingsDestroyed += scoreIt->second;
+				}
+				// As in the original game (UFO2P.EXE 0xb4095): destroying the Control Chamber
+				// makes the aliens' next launch a mass attack on the city
+				if (building->function.id == "BUILDINGFUNCTION_CONTROL_CHAMBER")
+				{
+					state.alienMassAttack = true;
 				}
 				building->collapse(state);
 				for (auto v : returningVehicles)

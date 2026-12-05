@@ -8,6 +8,7 @@
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaihelper.h"
 #include "game/state/battle/battle.h"
+#include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battleitem.h"
 #include "game/state/gameevent.h"
 #include "game/state/gamestate.h"
@@ -17,6 +18,7 @@
 #include "game/state/shared/aequipment.h"
 #include "game/state/shared/projectile.h"
 #include "game/state/tilemap/collision.h"
+#include "game/state/tilemap/tileobject_battlehazard.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include "game/state/tilemap/tileobject_shadow.h"
 #include "library/strings_format.h"
@@ -860,6 +862,33 @@ void BattleUnit::setFocus(GameState &state, StateRef<BattleUnit> unit)
 	focusUnit->focusedByUnits.push_back(sru);
 }
 
+bool BattleUnit::hasFirableWeaponInHand(GameState &state) const
+{
+	for (auto slot : {EquipmentSlotType::RightHand, EquipmentSlotType::LeftHand})
+	{
+		auto item = agent->getFirstItemInSlot(slot);
+		if (item && item->canFire(state))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool BattleUnit::readyWeapon(GameState &state, Vec3<int> target)
+{
+	if (!hasFirableWeaponInHand(state))
+	{
+		return false;
+	}
+	if ((Vec3<int>)position != target)
+	{
+		setMission(state, BattleUnitMission::turn(*this, target));
+	}
+	holdingAim = true;
+	return true;
+}
+
 bool BattleUnit::startAttacking(GameState &state, WeaponStatus status)
 {
 	switch (state.current_battle->mode)
@@ -1031,6 +1060,31 @@ bool BattleUnit::hasLineToUnit(const sp<BattleUnit> unit, bool useLOS) const
 		targetPosition -= targetvVectorDelta;
 	}
 	return hasLineToPosition(targetPosition, useLOS);
+}
+
+bool BattleUnit::hasUnitLineToUnit(const sp<BattleUnit> unit) const
+{
+	auto muzzleLocation = getMuzzleLocation();
+	auto targetPosition = unit->tileObject->getVoxelCentrePosition();
+	auto cUnitObj =
+	    tileObject->map.findCollision(muzzleLocation, targetPosition, unitSet, tileObject);
+	auto cUnit = cUnitObj ? std::static_pointer_cast<TileObjectBattleUnit>(cUnitObj.obj)->getUnit()
+	                      : nullptr;
+	return !cUnit || owner->isRelatedTo(cUnit->owner) == Organisation::Relation::Hostile ||
+	       cUnit->brainSucker;
+}
+
+bool BattleUnit::hasLineFromPosition(Vec3<float> from, Vec3<float> targetPosition) const
+{
+	if (tileObject->map.findCollision(from, targetPosition, mapPartSet, tileObject))
+	{
+		return false;
+	}
+	auto cUnitObj = tileObject->map.findCollision(from, targetPosition, unitSet, tileObject);
+	auto cUnit = cUnitObj ? std::static_pointer_cast<TileObjectBattleUnit>(cUnitObj.obj)->getUnit()
+	                      : nullptr;
+	return !cUnit || owner->isRelatedTo(cUnit->owner) == Organisation::Relation::Hostile ||
+	       cUnit->brainSucker;
 }
 
 bool BattleUnit::hasLineToPosition(Vec3<float> targetPosition, bool useLOS) const
@@ -1336,6 +1390,12 @@ bool BattleUnit::spendTU(GameState &state, int cost, bool ignoreKneelReserve,
 		return false;
 	}
 	agent->modified_stats.time_units -= cost;
+	applyGasDoses(state, cost);
+	if (!isConscious())
+	{
+		// The original (0xbae90) fails the action if the doses took the unit down
+		return false;
+	}
 	state.current_battle->notifyAction(position, {&state, id});
 	// If doing any action other than moving that triggers reaction, we give interrupt chance here
 	// If moving we do not give it here, and instead give interrupt chance when changing tiles
@@ -1347,8 +1407,67 @@ bool BattleUnit::spendTU(GameState &state, int cost, bool ignoreKneelReserve,
 	return true;
 }
 
+void BattleUnit::applyGasDoses(GameState &state, int timeUnits)
+{
+	// As in the original game (TACP.EXE 0xbae4e, 0xb960a): in turn-based play a unit takes its gas
+	// and burning doses as it spends time units, (TU * 400 / max TU) / 16 of them for the TU an
+	// action costs, and the same for the TU left unused at the end of its side's turn. A whole
+	// turn's TU is 25 doses, as many as 25 seconds of real time. Each dose is a burning step and
+	// a dose of the gas on the unit's tile (0x7b090); they stop once the unit is down.
+	if (state.current_battle->mode != Battle::Mode::TurnBased || timeUnits <= 0)
+	{
+		return;
+	}
+	const int maxTU = agent->current_stats.time_units;
+	if (maxTU <= 0)
+	{
+		return;
+	}
+	const int doses = timeUnits * 400 / maxTU / 16;
+	if (doses <= 0)
+	{
+		return;
+	}
+	sp<BattleHazard> gas;
+	auto tile = tileObject ? tileObject->getOwningTile() : nullptr;
+	if (tile)
+	{
+		for (auto &obj : tile->ownedObjects)
+		{
+			if (obj->getType() == TileObject::Type::Hazard)
+			{
+				auto hazard = std::static_pointer_cast<TileObjectBattleHazard>(obj)->getHazard();
+				if (hazard && hazard->densityGas)
+				{
+					gas = hazard;
+				}
+				break;
+			}
+		}
+	}
+	static const std::vector<BodyPart> bodyParts = {
+	    BodyPart::Legs, BodyPart::Body, BodyPart::LeftArm, BodyPart::RightArm, BodyPart::Helmet};
+	for (int dose = 0; dose < doses && isConscious(); dose++)
+	{
+		if (burningStrength > 0)
+		{
+			applyDamage(state, (burningStrength + 19) / 20, {&state, "DAMAGETYPE_INCENDIARY"},
+			            BodyPart::Body, DamageSource::Gas);
+			burningStrength = std::max(0, burningStrength - BURNING_LOSS_PER_SECOND);
+		}
+		if (gas && isConscious())
+		{
+			// The head for kind-0 armour, otherwise a random part
+			auto part =
+			    agent->type->armorKind == 0 ? BodyPart::Helmet : pickRandom(state.rng, bodyParts);
+			gas->applyGasToUnit(state, {&state, id}, part, 1);
+		}
+	}
+}
+
 void BattleUnit::spendRemainingTU(GameState &state, bool allowInterrupt)
 {
+	applyGasDoses(state, agent->modified_stats.time_units);
 	agent->modified_stats.time_units = 0;
 	if (allowInterrupt)
 	{
@@ -1420,6 +1539,13 @@ void BattleUnit::beginTurn(GameState &state)
 	std::ignore = state;
 	tilesMoved = 0;
 	agent->modified_stats.restoreTU();
+	// As in the original game (TACP.EXE 0xb9920): units with limbs lose 10 TU a turn while their
+	// legs are fatally wounded, and nobody gets fewer than 10
+	if (agent->type->armorKind < 2 && fatalWounds[BodyPart::Legs] > 0)
+	{
+		agent->modified_stats.time_units -= 10;
+	}
+	agent->modified_stats.time_units = std::max(agent->modified_stats.time_units, 10);
 	initialTU = agent->modified_stats.time_units;
 	if (!missions.empty() && missions.front()->type == BattleUnitMission::Type::AcquireTU)
 	{
@@ -1743,14 +1869,19 @@ void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType>
 bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
                              BodyPart bodyPart, DamageSource source, StateRef<BattleUnit> attacker)
 {
-	if (damageType->doesImpactDamage())
+	// A gas dose every second is not a hit, so it makes no hit sound
+	if (damageType->doesImpactDamage() && source != DamageSource::Gas)
 	{
 		fw().soundBackend->playSample(pickRandom(state.rng, *genericHitSounds), position);
 	}
 
 	// Calculate damage
 	int damage = 0;
-	if (damageType->effectType == DamageType::EffectType::Smoke) // smoke deals 1-3 stun damage
+	if (source == DamageSource::Gas)
+	{
+		damage = power;
+	}
+	else if (damageType->effectType == DamageType::EffectType::Smoke) // smoke deals 1-3 stun damage
 	{
 		power = 2;
 		damage = randDamage050150(state.rng, power);
@@ -1760,16 +1891,17 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		switch (source)
 		{
 			case DamageSource::Impact:
-			{
-				static const std::list<int> damageDistribution = {0, 5, 6, 7, 8, 9, 10};
-				damage = pickRandom(state.rng, damageDistribution);
+				// As in the original game (TACP.EXE 0x7d0f4, 0x7afb0): an incendiary blast burns
+				// for (its strength + 19) / 20 at once
+				damage = (std::min(power, 255) + 19) / 20;
 				break;
-			}
 			case DamageSource::Hazard:
 				damage = randBoundsInclusive(state.rng, 1, 12);
 				break;
 			case DamageSource::Debuff:
 				damage = randBoundsInclusive(state.rng, 5, 10);
+				break;
+			case DamageSource::Gas:
 				break;
 		}
 	}
@@ -1813,12 +1945,13 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		}
 	}
 
-	// Apply enzyme if penetrated shields
-	if (damageType->effectType == DamageType::EffectType::Enzyme)
+	// Apply enzyme if penetrated shields: as in the original game (TACP.EXE 0x5da3c), a hit adds
+	// the weapon's power to the enzyme's intensity, up to 255. The enzyme's own hits on the body
+	// (a Debuff) don't add more.
+	if (damageType->effectType == DamageType::EffectType::Enzyme && source != DamageSource::Debuff)
 	{
-		enzymeDebuffIntensity += power * 2;
-		enzymeDebuffTicksAccumulated = 0;
-		applyEnzymeEffect(state);
+		enzymeDebuffIntensity = std::min(255, enzymeDebuffIntensity + power);
+		enzymeAttacker = attacker;
 	}
 
 	// Find out armor type
@@ -1846,24 +1979,29 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 	// Catch on fire
 	if (damageType->effectType == DamageType::EffectType::Fire)
 	{
-		bool catchOnFire = false;
 		switch (source)
 		{
 			case DamageSource::Impact:
-				catchOnFire = damage > 0;
+				// As in the original game (TACP.EXE 0x7d0c5-0x7d0ee): a blast stronger than 24
+				// sets the unit burning at the blast's strength
+				if (power > BURNING_MIN_BLAST)
+				{
+					burningStrength = std::min(power, 255);
+					fireDebuffTicksAccumulated = 0;
+				}
 				break;
 			case DamageSource::Hazard:
-				catchOnFire = randBoundsExclusive(state.rng, 0, 100) <
-				              damageType->dealDamage(40, damageModifier);
+				// OpenApoc's own chance; the original lights a unit its fire has hurt at the
+				// fire's strength, if that is more than the unit is burning (0x7b206)
+				if (randBoundsExclusive(state.rng, 0, 100) <
+				    damageType->dealDamage(40, damageModifier))
+				{
+					burningStrength = std::max(burningStrength, (int)BURNING_FROM_FIRE);
+				}
 				break;
 			case DamageSource::Debuff:
+			case DamageSource::Gas:
 				break;
-		}
-		if (catchOnFire)
-		{
-			fireDebuffTicksRemaining =
-			    (unsigned int)damageType->dealDamage(5 * TICKS_PER_TURN, damageModifier);
-			fireDebuffTicksAccumulated = 0;
 		}
 	}
 	// Armour, as in the original game (TACP.EXE 0x5f3b1): the hit is scaled by the armour's
@@ -1916,12 +2054,12 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		return false;
 	}
 
-	// As in the original game (TACP.EXE 0x5f5f7): a hit to the head or an arm takes at most a
-	// third of the unit's health, for units that have limbs. The fatal wound roll still uses the
-	// full damage.
+	// As in the original game (TACP.EXE 0x5f5f7): a hit to a leg or an arm (the original's body
+	// parts 0, 2 and 3) takes at most a third of the unit's health, for units that have limbs. The
+	// fatal wound roll still uses the full damage.
 	const int woundDamage = damage;
 	if (agent->type->armorKind < 2 &&
-	    (bodyPart == BodyPart::Helmet || bodyPart == BodyPart::LeftArm ||
+	    (bodyPart == BodyPart::Legs || bodyPart == BodyPart::LeftArm ||
 	     bodyPart == BodyPart::RightArm))
 	{
 		damage = std::min(damage, agent->current_stats.health / 3);
@@ -1929,8 +2067,9 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 
 	// Explosions also stun, as a separate hit (BattleExplosion, as in TACP.EXE 0x7d656)
 	applyDamageDirect(state, damage, damageType->dealsFatalWounds(), bodyPart,
-	                  damageType->dealsStunDamage() ? power : 0, attacker, !damageType->non_violent,
-	                  woundDamage);
+	                  // A gas dose given as damage is damage (TACP.EXE 0x5f240 has no stun case)
+	                  damageType->dealsStunDamage() && source != DamageSource::Gas ? power : 0,
+	                  attacker, !damageType->non_violent, woundDamage);
 
 	return false;
 }
@@ -2234,11 +2373,15 @@ void BattleUnit::updateStateAndStats(GameState &state, unsigned int ticks)
 		updateWoundsAndHealing(state, ticks);
 	}
 
-	// Process enzyme
+	// Process enzyme. In turn-based play this runs once a turn, standing for the original's 400
+	// ticks a round (TACP.EXE 0xb7001 runs it every 6 of them).
 	if (enzymeDebuffIntensity > 0)
 	{
-		enzymeDebuffTicksAccumulated += ticks;
-		while (enzymeDebuffTicksAccumulated >= TICKS_PER_ENZYME_EFFECT && enzymeDebuffIntensity > 0)
+		enzymeDebuffTicksAccumulated += state.current_battle->mode == Battle::Mode::TurnBased
+		                                    ? TICKS_OF_WOUNDS_PER_TURN
+		                                    : ticks;
+		while (enzymeDebuffTicksAccumulated >= TICKS_PER_ENZYME_EFFECT &&
+		       enzymeDebuffIntensity > 0 && !isDead())
 		{
 			enzymeDebuffTicksAccumulated -= TICKS_PER_ENZYME_EFFECT;
 
@@ -2247,19 +2390,26 @@ void BattleUnit::updateStateAndStats(GameState &state, unsigned int ticks)
 	}
 
 	// Process fire
-	if (fireDebuffTicksRemaining > 0)
+	if (fireDebuffTicksRemaining > 0 && burningStrength == 0)
 	{
+		// A save from before burning followed the original: 4 strength per second left
+		burningStrength = std::min(255, (int)(fireDebuffTicksRemaining / TICKS_PER_FIRE_EFFECT) *
+		                                    BURNING_LOSS_PER_SECOND);
+	}
+	fireDebuffTicksRemaining = 0;
+	if (burningStrength > 0 && realTime)
+	{
+		// As in the original game (TACP.EXE 0x7b0e7): once a second a burning unit takes
+		// (strength + 19) / 20 damage, and the strength drops by 4. In turn-based play that is
+		// part of the doses for TU spent (applyGasDoses).
 		fireDebuffTicksAccumulated += ticks;
-		while (fireDebuffTicksAccumulated >= TICKS_PER_FIRE_EFFECT && fireDebuffTicksRemaining > 0)
+		while (fireDebuffTicksAccumulated >= TICKS_PER_FIRE_EFFECT && burningStrength > 0 &&
+		       !isDead())
 		{
 			fireDebuffTicksAccumulated -= TICKS_PER_FIRE_EFFECT;
-
-			// Damage (power is irrelevant here)
-			applyDamage(state, 1, {&state, "DAMAGETYPE_INCENDIARY"}, BodyPart::Body,
-			            DamageSource::Debuff);
-
-			// Finally, reduce debuff
-			fireDebuffTicksRemaining -= TICKS_PER_FIRE_EFFECT;
+			applyDamage(state, (burningStrength + 19) / 20, {&state, "DAMAGETYPE_INCENDIARY"},
+			            BodyPart::Body, DamageSource::Gas);
+			burningStrength = std::max(0, burningStrength - BURNING_LOSS_PER_SECOND);
 		}
 	}
 }
@@ -2269,11 +2419,15 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 	auto e1 = agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
 	auto e2 = agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
 
-	// As in the original game (TACP.EXE 0xb1460), checked once a turn (in real time, once per
-	// turn's worth of ticks). A panicking unit gains 5 morale a check and recovers once over 30,
+	// As in the original game (TACP.EXE 0xb1460), checked once a turn, and every 100 ticks in real
+	// time (0x65609). A panicking unit gains 5 morale a check and recovers once over 30,
 	// gaining 20 more (0xb1c70). A calm unit with morale of 30 or less panics if rand(0..30) >=
 	// morale; rand(0..9) - morale then picks the state: 6 or more freezes, 3 to 5 goes berserk
 	// (frozen instead without a weapon in hand), less runs.
+	if (state.current_battle->mode == Battle::Mode::TurnBased)
+	{
+		ticks = LOWMORALE_CHECK_INTERVAL;
+	}
 	if (moraleState != MoraleState::Normal)
 	{
 		moraleTicksAccumulated += ticks;
@@ -2319,6 +2473,10 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 				{
 					moraleState = isWeapon(e1) || isWeapon(e2) ? MoraleState::Berserk
 					                                           : MoraleState::PanicFreeze;
+				}
+				else if (agent->type->freezesInsteadOfPanicking())
+				{
+					moraleState = MoraleState::PanicFreeze;
 				}
 				else
 				{
@@ -2366,24 +2524,23 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 
 void BattleUnit::updateWoundsAndHealing(GameState &state, unsigned int ticks)
 {
-	auto e1 = agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
-	auto e2 = agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
-
-	// Ensure still have item if healing
-	if (isHealing)
+	// Ensure still have item if healing: one medikit for each body part being treated
+	int medikitsInHand = countMedikitsInHand();
+	if (medikitsInHand < 2)
+	{
+		isSecondHealing = false;
+	}
+	if (medikitsInHand < 1)
 	{
 		isHealing = false;
-		if (e1 && e1->type->type == AEquipmentType::Type::MediKit)
-		{
-			isHealing = true;
-		}
-		else if (e2 && e2->type->type == AEquipmentType::Type::MediKit)
-		{
-			isHealing = true;
-		}
 	}
 
 	bool unconscious = isUnconscious();
+	// In turn-based play this runs once a turn, standing for the original's 400 ticks a round
+	if (state.current_battle->mode == Battle::Mode::TurnBased)
+	{
+		ticks = TICKS_OF_WOUNDS_PER_TURN;
+	}
 	woundTicksAccumulated += ticks;
 	while (woundTicksAccumulated >= TICKS_PER_WOUND_EFFECT)
 	{
@@ -2398,21 +2555,60 @@ void BattleUnit::updateWoundsAndHealing(GameState &state, unsigned int ticks)
 					    std::min(w.second, std::max(0, agent->modified_stats.health)));
 				}
 				agent->modified_stats.health -= w.second;
-				if (isHealing && healingBodyPart == w.first)
-				{
-					w.second--;
-					// healing fatal wound heals 5hp, as well as 1hp we just dealt in damage
-					agent->modified_stats.health += 6;
-					agent->modified_stats.health =
-					    std::min(agent->modified_stats.health, agent->current_stats.health);
-				}
 			}
 		}
+	}
+	// A medikit in hand closes one wound of the treated body part every 150 ticks and heals 5 HP,
+	// up to the unit's maximum (TACP.EXE 0xa3828)
+	if (isHealing && state.current_battle->mode == Battle::Mode::RealTime)
+	{
+		healingTicksAccumulated += ticks;
+		while (healingTicksAccumulated >= TICKS_PER_MEDIKIT_HEAL &&
+		       fatalWounds[healingBodyPart] > 0)
+		{
+			healingTicksAccumulated -= TICKS_PER_MEDIKIT_HEAL;
+			fatalWounds[healingBodyPart]--;
+			agent->modified_stats.health =
+			    std::min(agent->modified_stats.health + 5, agent->current_stats.health);
+		}
+	}
+	else
+	{
+		healingTicksAccumulated = 0;
+	}
+	if (isSecondHealing && state.current_battle->mode == Battle::Mode::RealTime)
+	{
+		secondHealingTicksAccumulated += ticks;
+		while (secondHealingTicksAccumulated >= TICKS_PER_MEDIKIT_HEAL &&
+		       fatalWounds[secondHealingBodyPart] > 0)
+		{
+			secondHealingTicksAccumulated -= TICKS_PER_MEDIKIT_HEAL;
+			fatalWounds[secondHealingBodyPart]--;
+			agent->modified_stats.health =
+			    std::min(agent->modified_stats.health + 5, agent->current_stats.health);
+		}
+	}
+	else
+	{
+		secondHealingTicksAccumulated = 0;
 	}
 	// If fully healed the body part
 	if (isHealing && fatalWounds[healingBodyPart] == 0)
 	{
 		isHealing = false;
+	}
+	if (isSecondHealing && fatalWounds[secondHealingBodyPart] == 0)
+	{
+		isSecondHealing = false;
+	}
+	// The second medikit carries on alone
+	if (!isHealing && isSecondHealing)
+	{
+		isHealing = true;
+		healingBodyPart = secondHealingBodyPart;
+		healingTicksAccumulated = secondHealingTicksAccumulated;
+		isSecondHealing = false;
+		secondHealingTicksAccumulated = 0;
 	}
 	// If died or went unconscious due to wounds
 	if (isDead())
@@ -2448,6 +2644,12 @@ void BattleUnit::updateRegen(GameState &state, unsigned int ticks)
 		{
 			agent->modified_stats.psi_energy++;
 		}
+		// A mind shield's bonus wears off by 1 a second once it's out of hand (TACP.EXE 0x65b35)
+		if (agent->modified_stats.psi_defence > agent->current_stats.psi_defence)
+		{
+			agent->modified_stats.psi_defence--;
+		}
+		agent->updatePsiDefence();
 		// Sta regen or expenditure RT
 		if (realTime)
 		{
@@ -2497,16 +2699,26 @@ void BattleUnit::updateRegen(GameState &state, unsigned int ticks)
 					}
 					break;
 			}
+			// As in the original game (TACP.EXE 0x65323), firing while moving costs 1 more
+			if (firedSinceRegen && current_movement_state != MovementState::None &&
+			    agent->modified_stats.stamina > 0)
+			{
+				const int cost = std::min(10, agent->modified_stats.stamina);
+				agent->modified_stats.stamina -= cost;
+				experience.staminaSpent += cost;
+			}
 		}
+		firedSinceRegen = false;
 	}
-	// Sta regen TB
-	if (!realTime)
+	// Sta regen TB, as in the original game (TACP.EXE 0xb71af): when the unit's turn begins, it
+	// recovers max(1, max stamina / 64) points for every 36 of (TU left * 400 / max TU), so up to
+	// 11 steps if it spent no time units. The original's stamina points are 10 of ours, the same
+	// scale as the real-time rates above.
+	if (!realTime && initialTU > 0)
 	{
-		int staRegen = agent->current_stats.stamina >= 1920
-		                   ? 60
-		                   : (agent->current_stats.stamina >= 1280 ? 40 : 20);
-		int tuLeft = 100 * agent->modified_stats.time_units / agent->current_stats.time_units;
-		staRegen = tuLeft < 9 ? 0 : (tuLeft < 18 ? staRegen / 2 : staRegen);
+		const int maxStamina = agent->current_stats.stamina / 10;
+		const int steps = agent->modified_stats.time_units * 400 / initialTU / 36;
+		const int staRegen = std::max(1, maxStamina / 64) * steps * 10;
 		agent->modified_stats.stamina =
 		    std::min(agent->modified_stats.stamina + staRegen, agent->current_stats.stamina);
 	}
@@ -2659,8 +2871,20 @@ void BattleUnit::updateIdling(GameState &state)
 		                       state.current_battle->interruptUnits.find({&state, id}) !=
 		                           state.current_battle->interruptUnits.end())))
 		{
+			// The behaviour AI's stance (popping up from cover or ducking behind it) wins over
+			// the one the stance modes give
+			if (aiStanceSet && realTime)
+			{
+				if (current_body_state != aiStance && agent->isBodyStateAllowed(aiStance) &&
+				    (aiStance != BodyState::Kneeling || canKneel()) &&
+				    (aiStance != BodyState::Prone || canProne(position, facing)) &&
+				    canAfford(state, getBodyStateChangeCost(target_body_state, aiStance), true))
+				{
+					setMission(state, BattleUnitMission::changeStance(*this, aiStance));
+				}
+			}
 			// Kneel if not kneeling and should kneel
-			if (kneeling_mode == KneelingMode::Kneeling &&
+			else if (kneeling_mode == KneelingMode::Kneeling &&
 			    current_body_state != BodyState::Kneeling && canKneel() &&
 			    canAfford(state, getBodyStateChangeCost(target_body_state, BodyState::Kneeling),
 			              true))
@@ -3550,7 +3774,7 @@ bool BattleUnit::updateAttackingRunCanFireChecks(GameState &state, unsigned int 
 			    state.current_battle->visibleEnemies[owner].end())
 			{
 				targetTile = targetUnit->position;
-				targetMIA = targetMIA && !hasLineToUnit(targetUnit);
+				targetMIA = targetMIA && !hasUnitLineToUnit(targetUnit);
 			}
 			if (targetMIA)
 			{
@@ -3710,8 +3934,21 @@ void BattleUnit::updateAttacking(GameState &state, unsigned int ticks)
 	// - just fired and stopped firing
 	if (!isAttacking())
 	{
+		// A readied weapon stays up until the unit moves or has nothing to fire (#1395)
+		if (holdingAim && (current_movement_state != MovementState::None ||
+		                   !hasFirableWeaponInHand(state) || !isConscious()))
+		{
+			holdingAim = false;
+		}
+		if (holdingAim)
+		{
+			if (canHandStateChange(HandState::Aiming))
+			{
+				beginHandStateChange(HandState::Aiming);
+			}
+		}
 		// Decrement timer for residual aiming
-		if (residual_aiming_ticks_remaining > 0)
+		else if (residual_aiming_ticks_remaining > 0)
 		{
 			residual_aiming_ticks_remaining -= ticks;
 		}
@@ -3802,10 +4039,14 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 			if (glm::angle(glm::normalize(targetVector),
 			               glm::normalize(Vec3<float>{facing.x, facing.y, 0})) < M_PI / 2)
 			{
+				// As in the original game (TACP.EXE 0xbd3e0 only checks TU and, for explosives,
+				// the blast on its own side): a unit fires at a target it can see even if map
+				// parts are in the way, and the shot hits them (#357). It still holds fire if a
+				// unit of its own side is in the line.
 				if (targetingMode == TargetingMode::Unit &&
 				    (state.current_battle->visibleEnemies[owner].find(targetUnit) ==
 				         state.current_battle->visibleEnemies[owner].end() ||
-				     !hasLineToUnit(targetUnit)))
+				     !hasUnitLineToUnit(targetUnit)))
 				{
 					// No LOF to target unit
 					// Raise targetMIA flag, so that we start tracking how long is it MIA
@@ -3821,12 +4062,28 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 					firingWeapon->fire(state, targetPosAdjusted,
 					                   targetingMode == TargetingMode::Unit ? targetUnit : nullptr);
 					cloakTicksAccumulated = 0;
+					firedSinceRegen = true;
 					if (agent->type->inventory)
 					{
 						displayedItem = firingWeapon->type;
 					}
 					setHandState(HandState::Firing);
 					weaponFired = true;
+					// As in the original game (TACP.EXE 0xbcff5–0xbd017), a reaction in
+					// turn-based play is a single action: a reacting unit fires once, then hands
+					// the turn back
+					if (!realTime)
+					{
+						auto &interruptUnits = state.current_battle->interruptUnits;
+						auto it = interruptUnits.find({&state, id});
+						if (it != interruptUnits.end() &&
+						    owner != state.current_battle->currentActiveOrganisation)
+						{
+							interruptUnits.erase(it);
+							focusUnit.clear();
+							stopAttacking();
+						}
+					}
 				}
 				else
 				{
@@ -4227,8 +4484,9 @@ void BattleUnit::startMoving(GameState &state)
 	if (targetMovementMode == MovementState::None)
 	{
 		// Only standing (or flying) units can run: there are no running frames while kneeling
-		// or prone (#1320)
-		if (movement_mode == MovementMode::Running &&
+		// or prone (#1320). The behaviour AI may have the unit run whatever its mode
+		if ((movement_mode == MovementMode::Running ||
+		     (aiRunning && agent->isMovementStateAllowed(MovementState::Running))) &&
 		    (current_body_state == BodyState::Standing || current_body_state == BodyState::Flying))
 		{
 			targetMovementMode = MovementState::Running;
@@ -4320,29 +4578,145 @@ void BattleUnit::requestGiveWay(const BattleUnit &requestor,
 
 void BattleUnit::applyEnzymeEffect(GameState &state)
 {
+	// As in the original game (TACP.EXE 0x222a0): the enzyme does damage equal to its intensity,
+	// first to the unit's armour, then whatever armour didn't stop to its carried items, and only
+	// if it carries none to every body part. Then the intensity falls by 1.
 	spawnEnzymeSmoke(state);
 
-	// Damage random item
-	if (agent->type->inventory && !agent->equipment.empty())
+	auto destroyItem = [&](sp<AEquipment> item)
 	{
-		auto item = pickRandom(state.rng, agent->equipment);
-		item->armor -= enzymeDebuffIntensity / 2;
-
-		// Item destroyed
-		if (item->armor <= 0)
+		if (item->type->type == AEquipmentType::Type::Grenade)
 		{
-			if (item->type->type == AEquipmentType::Type::Grenade)
+			item->explode(state);
+		}
+		else
+		{
+			agent->removeEquipment(state, item);
+		}
+	};
+	static const std::vector<BodyPart> partOrder = {
+	    BodyPart::Legs, BodyPart::Body, BodyPart::LeftArm, BodyPart::RightArm, BodyPart::Helmet};
+	int damage = enzymeDebuffIntensity;
+
+	// Armour
+	if (agent->type->armorKind == 0)
+	{
+		// One random piece of worn armour takes it all; only what a destroyed piece couldn't
+		// absorb goes on
+		std::vector<sp<AEquipment>> pieces;
+		for (auto part : partOrder)
+		{
+			auto piece = agent->getArmor(part);
+			if (piece && std::find(pieces.begin(), pieces.end(), piece) == pieces.end())
 			{
-				item->explode(state);
+				pieces.push_back(piece);
 			}
-			else
+		}
+		if (!pieces.empty())
+		{
+			auto piece = pickRandom(state.rng, pieces);
+			piece->armor -= damage;
+			damage = 0;
+			if (piece->armor <= 0)
 			{
-				agent->removeEquipment(state, item);
+				damage = -piece->armor;
+				destroyItem(piece);
 			}
 		}
 	}
+	else
+	{
+		// Natural armour: each body part in turn loses max(1, damage / parts not yet done), so the
+		// last takes it all; whatever goes below 0 goes on
+		std::vector<BodyPart> parts;
+		for (auto part : partOrder)
+		{
+			if (agent->type->armor.find(part) != agent->type->armor.end())
+			{
+				parts.push_back(part);
+			}
+		}
+		if (!parts.empty())
+		{
+			int overflow = 0;
+			int left = (int)parts.size();
+			for (auto part : parts)
+			{
+				const int share = std::max(1, damage / left--);
+				const int remaining = agent->type->armor.at(part) - naturalArmorWear[part] - share;
+				naturalArmorWear[part] += share;
+				if (remaining < 0)
+				{
+					overflow -= remaining;
+					naturalArmorWear[part] = agent->type->armor.at(part);
+				}
+			}
+			damage = overflow;
+		}
+	}
 
-	// Finally, reduce debuff
+	// Carried items, apart from the aliens' own built-in weapons: each loses armour in proportion
+	// to its size
+	if (damage > 0)
+	{
+		StateRef<Organisation> aliens = {&state, "ORG_ALIEN"};
+		std::vector<sp<AEquipment>> items;
+		int totalSize = 0;
+		for (auto &item : agent->equipment)
+		{
+			if (item->type->manufacturer == aliens)
+			{
+				continue;
+			}
+			bool worn = false;
+			for (auto part : partOrder)
+			{
+				worn = worn || agent->getArmor(part) == item;
+			}
+			if (worn)
+			{
+				continue;
+			}
+			items.push_back(item);
+			totalSize += item->type->equipscreen_size.x * item->type->equipscreen_size.y;
+		}
+		if (totalSize > 0)
+		{
+			const int perSquare = std::max(1, damage / totalSize);
+			for (auto &item : items)
+			{
+				item->armor -=
+				    item->type->equipscreen_size.x * item->type->equipscreen_size.y * perSquare;
+				if (item->armor <= 0)
+				{
+					item->armor = 0;
+					destroyItem(item);
+				}
+			}
+			damage = 0;
+		}
+	}
+
+	// The body: every body part takes an Entropy Pod's hit (TACP.EXE 0x22578), a sixth part of a
+	// unit without limbs on the body
+	if (damage > 0)
+	{
+		StateRef<AEquipmentType> pod = {&state, "AEQUIPMENTTYPE_ENTROPY_POD"};
+		auto parts = partOrder;
+		if (agent->type->armorKind == 2)
+		{
+			parts.push_back(BodyPart::Body);
+		}
+		for (auto part : parts)
+		{
+			if (isDead())
+			{
+				break;
+			}
+			applyDamage(state, pod->damage, pod->damage_type, part, DamageSource::Debuff,
+			            enzymeAttacker);
+		}
+	}
 
 	enzymeDebuffIntensity--;
 }
@@ -4398,11 +4772,9 @@ void BattleUnit::processExperience(GameState &state)
 		int rawGain = staminaXP / displayStamina;
 		if (rawGain > 0)
 		{
-			if (agent->current_stats.speed < 100)
-			{
-				agent->current_stats.speed =
-				    std::min(100, agent->current_stats.speed + std::min(rawGain, 5));
-			}
+			// The original game (TACP.EXE 0xb25ee) adds half of this, at most 5, to the unit's
+			// current time units instead of its base, and only the base is saved back to the
+			// agent (0x156a0), so a battle never improves speed. Nothing is added here.
 			if (agent->current_stats.stamina < 2000)
 			{
 				agent->current_stats.stamina =
@@ -4419,11 +4791,12 @@ void BattleUnit::processExperience(GameState &state)
 			agent->current_stats.health += healthGain;
 			agent->modified_stats.health += healthGain;
 		}
+		// As in the original game (TACP.EXE 0xb2690), bravery counts in tens and rises by one if
+		// the kill score divided by it is over 5; a unit with no bravery never gains any
 		if (agent->current_stats.bravery < 100)
 		{
-			bool gain = agent->current_stats.bravery <= 0
-			                ? true
-			                : experience.killScore * 2 > agent->current_stats.bravery;
+			const int braveryTens = agent->current_stats.bravery / 10;
+			bool gain = braveryTens > 0 && experience.killScore / braveryTens > 5;
 			if (gain)
 			{
 				agent->current_stats.bravery = std::min(100, agent->current_stats.bravery + 10);
@@ -4757,6 +5130,7 @@ void BattleUnit::dropDown(GameState &state)
 	startFalling(state);
 	brainSucker.clear();
 	fireDebuffTicksRemaining = 0;
+	burningStrength = 0;
 	enzymeDebuffIntensity = 0;
 	moraleState = MoraleState::Normal;
 	BodyState targetState = isDead() ? BodyState::Dead : BodyState::Downed;
@@ -5419,15 +5793,45 @@ bool BattleUnit::useMedikit(GameState &state, BodyPart part)
 			LogWarning("Notify unsufficient TU for medikit");
 			return false;
 		}
+		// As in the original game (TACP.EXE 0x40068), this closes the wound but heals no health,
+		// unlike a medikit in real time
 		fatalWounds[part]--;
-		agent->modified_stats.health += 5;
 	}
 	else
 	{
-		isHealing = true;
-		healingBodyPart = part;
+		if ((isHealing && healingBodyPart == part) ||
+		    (isSecondHealing && secondHealingBodyPart == part))
+		{
+			return true;
+		}
+		// With a medikit in each hand, a second body part is treated alongside the first
+		if (isHealing && countMedikitsInHand() >= 2)
+		{
+			isSecondHealing = true;
+			secondHealingBodyPart = part;
+			secondHealingTicksAccumulated = 0;
+		}
+		else
+		{
+			isHealing = true;
+			healingBodyPart = part;
+		}
 	}
 	return true;
+}
+
+int BattleUnit::countMedikitsInHand() const
+{
+	int count = 0;
+	for (auto slot : {EquipmentSlotType::LeftHand, EquipmentSlotType::RightHand})
+	{
+		auto e = agent->getFirstItemInSlot(slot);
+		if (e && e->type->type == AEquipmentType::Type::MediKit)
+		{
+			count++;
+		}
+	}
+	return count;
 }
 
 unsigned int BattleUnit::getBodyAnimationFrame() const
@@ -5633,8 +6037,57 @@ void BattleUnit::setMovementState(MovementState state)
 	current_movement_state = state;
 }
 
+int BattleUnit::originalBehaviour() const
+{
+	switch (behavior_mode)
+	{
+		case BehaviorMode::Evasive:
+			return 0;
+		case BehaviorMode::Normal:
+			return 1;
+		case BehaviorMode::Aggressive:
+			return 2;
+	}
+	return 1;
+}
+
+void BattleUnit::notifyPlayerOrder(GameState &state, bool attack, Vec3<int> target)
+{
+	// The order resets the AI's speed and stance
+	aiRunning = false;
+	clearAIStance();
+	aiAttackOrdered = attack;
+	aiDisplaced = false;
+	if (!attack)
+	{
+		// The mission's own destination replaces this once the AI sees it (a group move gives
+		// each unit its own tile)
+		orderedPosition = target;
+		aiMoveOrdered = true;
+	}
+	// A unit in a fight follows the order for (behaviour + 1) x 40 + 20 ticks before its
+	// behaviour takes over again (TACP.EXE 0x3deda, 0xa1e83, 0xa1f19)
+	if (!visibleEnemies.empty() || focusUnit)
+	{
+		aiObeyUntil = state.gameTime.getTicks() +
+		              (uint64_t)((originalBehaviour() + 1) * 40 + 20) * TICKS_MULTIPLIER;
+	}
+}
+
+void BattleUnit::setAIStance(BodyState state)
+{
+	aiStanceSet = true;
+	aiStance = state;
+}
+
 void BattleUnit::setMovementMode(MovementMode mode)
 {
+	// A new stance mode drops the AI's stance, as the original resets its wanted body state from
+	// the modes when they change (TACP.EXE 0x65d70)
+	if (mode != movement_mode)
+	{
+		clearAIStance();
+	}
 	switch (mode)
 	{
 		case MovementMode::Prone:
@@ -5659,7 +6112,14 @@ void BattleUnit::setMovementMode(MovementMode mode)
 	}
 }
 
-void BattleUnit::setKneelingMode(KneelingMode mode) { kneeling_mode = mode; }
+void BattleUnit::setKneelingMode(KneelingMode mode)
+{
+	if (mode != kneeling_mode)
+	{
+		clearAIStance();
+	}
+	kneeling_mode = mode;
+}
 
 void BattleUnit::setWeaponAimingMode(WeaponAimingMode mode) { fire_aiming_mode = mode; }
 
@@ -5776,6 +6236,13 @@ bool BattleUnit::getNewGoal(GameState &state)
 		setMovementState(MovementState::None);
 	}
 	return acquired;
+}
+
+Vec3<float> BattleUnit::getMuzzleLocation(BodyState bodyState) const
+{
+	return position +
+	       Vec3<float>{0.0f, 0.0f,
+	                   (float)agent->type->bodyType->muzzleZPosition.at(bodyState) / 40.0f};
 }
 
 Vec3<float> BattleUnit::getMuzzleLocation() const
@@ -6053,6 +6520,14 @@ bool BattleUnit::setMission(GameState &state, BattleUnitMission *mission)
 		default:
 			// Nothing to check for in other missions
 			break;
+	}
+	// Moving off drops the AI's cover stance, as the original clears its duck state when a unit
+	// is sent somewhere (TACP.EXE 0x66e10)
+	if (mission->type == BattleUnitMission::Type::GotoLocation ||
+	    mission->type == BattleUnitMission::Type::Jump ||
+	    mission->type == BattleUnitMission::Type::Teleport)
+	{
+		clearAIStance();
 	}
 
 	if (!cancelMissions(state))
