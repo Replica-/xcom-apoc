@@ -199,6 +199,10 @@ class AgentType : public StateObject<AgentType>
 	AIType aiType;
 	// Fatal woulds immunity
 	bool immuneToFatalWounds = false;
+	// How the original game (byte +0x45 of the agent type record) treats this type's armour:
+	// 0 wears armour items, 1 has natural armour and limbs, 2 has natural armour and no limbs.
+	// Types below 2 take at most a third of their health from a hit to the head or an arm.
+	int armorKind = 0;
 
 	int infiltrationSpeed = 0;
 	int growthChance = 0;

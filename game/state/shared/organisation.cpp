@@ -12,6 +12,7 @@
 #include "game/state/rules/city/baselayout.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "library/strings.h"
+#include <algorithm>
 
 // Uncomment to turn off org missions
 // #define DEBUG_TURN_OFF_ORG_MISSIONS
@@ -41,7 +42,9 @@ StateRef<Building> Organisation::pickRandomBuilding(GameState &state, StateRef<C
 
 void Organisation::takeOver(GameState &state, bool forced)
 {
-	if (!forced && randBoundsExclusive(state.rng, 0, 200) >= infiltrationValue)
+	// As in the original game (UFO2P.EXE 0x6fe10): rand(0..100) < infiltration - 100, so an org
+	// can only be taken over once its infiltration is past 100
+	if (!forced && randBoundsInclusive(state.rng, 0, 100) >= infiltrationValue - 100)
 	{
 		return;
 	}
@@ -497,6 +500,66 @@ void Organisation::updateMissions(GameState &state)
 	}
 }
 
+namespace
+{
+// An agent waiting to be hired by X-COM
+bool isApplicant(GameState &state, const Agent &a)
+{
+	return a.owner != state.getPlayer() &&
+	       a.owner->hirableAgentTypes.find(a.type) != a.owner->hirableAgentTypes.end();
+}
+
+// How many more agents of this role X-COM's staff and applicants together can grow by: the
+// original (UFO2P.EXE 0x784a0) allows 100 soldiers and 50 of each kind of scientist
+int roomForStaff(GameState &state, AgentType::Role role)
+{
+	int limit = role == AgentType::Role::Soldier ? 100 : 50;
+	int count = 0;
+	for (auto &a : state.agents)
+	{
+		if (a.second->type->role == role && !a.second->isDead() &&
+		    (a.second->owner == state.getPlayer() || isApplicant(state, *a.second)))
+		{
+			count++;
+		}
+	}
+	return std::max(0, limit - count);
+}
+} // namespace
+
+void Organisation::updateLeavingApplicants(GameState &state)
+{
+	// As in the original game (UFO2P.EXE 0x7a5d0): each day, for each role, rand(0..n/3+1) of the
+	// n applicants give up, the longest waiting first
+	for (auto role : {AgentType::Role::Soldier, AgentType::Role::Physicist,
+	                  AgentType::Role::BioChemist, AgentType::Role::Engineer})
+	{
+		std::vector<std::pair<UString, sp<Agent>>> applicants;
+		for (auto &a : state.agents)
+		{
+			if (a.second->type->role == role && !a.second->isDead() &&
+			    isApplicant(state, *a.second))
+			{
+				applicants.emplace_back(a.first, a.second);
+			}
+		}
+		// Agent IDs count up (AGENT_9, AGENT_10), so the shortest and then lowest ID has waited
+		// longest
+		std::sort(applicants.begin(), applicants.end(),
+		          [](const auto &x, const auto &y)
+		          {
+			          return x.first.size() != y.first.size() ? x.first.size() < y.first.size()
+			                                                  : x.first < y.first;
+		          });
+		int leaving = randBoundsInclusive(state.rng, 0, (int)applicants.size() / 3 + 1);
+		for (int i = 0; i < leaving && i < (int)applicants.size(); i++)
+		{
+			applicants[i].second->die(state, true);
+			applicants[i].second->handleDeath(state);
+		}
+	}
+}
+
 void Organisation::updateHirableAgents(GameState &state)
 {
 	if (hirableAgentTypes.empty())
@@ -527,23 +590,7 @@ void Organisation::updateHirableAgents(GameState &state)
 		}
 		hireeLocation = pickRandom(state.rng, buildings);
 	}
-	std::set<sp<Agent>> agentsToRemove;
-	for (auto &a : state.agents)
-	{
-		if (a.second->owner.id == this->id &&
-		    hirableAgentTypes.find(a.second->type) != hirableAgentTypes.end())
-		{
-			if (randBoundsExclusive(state.rng, 0, 100) < CHANGE_HIREE_GONE)
-			{
-				agentsToRemove.insert(a.second);
-			}
-		}
-	}
-	for (auto &a : agentsToRemove)
-	{
-		a->die(state, true);
-		a->handleDeath(state);
-	}
+	// Applicants leave in updateLeavingApplicants()
 	for (auto &entry : hirableAgentTypes)
 	{
 		// As in the original game (UFO2P.EXE 0x7a5d0), relations don't change how many recruits
@@ -580,6 +627,8 @@ void Organisation::updateHirableAgents(GameState &state)
 				}
 			}
 		}
+		// The original keeps X-COM's staff and applicants of each role within a limit
+		newAgentsCount = std::min(newAgentsCount, roomForStaff(state, entry.first->role));
 		for (int i = 0; i < newAgentsCount; i++)
 		{
 			auto a = state.agent_generator.createAgent(state, {&state, id}, entry.first);
@@ -609,9 +658,9 @@ void Organisation::updateInfiltration(GameState &state)
 		return;
 	}
 
-	// FIXME: Properly read incursions value and difficulty
-	int ufoIncursions = 1;
-	int divizor = 42 - ufoIncursions;
+	// As in the original game (UFO2P.EXE 0x6fd20, hourly): the aliens in the org's buildings add
+	// to its infiltration, divided by 42 - difficulty, and it falls by 1 every other hour
+	int divizor = 42 - state.difficulty;
 
 	// Calculate infiltration modifier
 	int infiltrationModifier = 0;
@@ -626,7 +675,6 @@ void Organisation::updateInfiltration(GameState &state)
 		infiltrationModifier += infiltrationBuilding;
 	}
 	infiltrationModifier /= divizor;
-	infiltrationModifier -= state.difficulty;
 	if (state.gameTime.getHours() % 2)
 	{
 		infiltrationModifier--;

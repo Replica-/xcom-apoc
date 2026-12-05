@@ -1,5 +1,54 @@
 # OpenApocalypse [![Tweet](https://img.shields.io/twitter/url/http/shields.io.svg?style=social)](https://twitter.com/intent/tweet?text=Are%20you%20a%20fan%20of%20X-Com%20Apocalypse?%20OpenApoc%20is%20a%20clone%20of%20this%20great%20game%20-%20contribute!%20https://github.com/OpenApoc/OpenApoc&hashtags=games,openapoc,xcom)
 
+## This fork: closer to the original game
+
+The `vanilla-mode` branch of this fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
+
+Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle.
+
+**Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
+
+**City and campaign:**
+* **Agent training and healing:** training uses the original's points system, spent once a day. Healing happens at midnight.
+* **Recruits and names:** daily recruits arrive at the original's rates. Agent names come from the original's 240 names by nationality.
+* **Weekly funding:**
+  * the Senate's rating bands and income limits;
+  * the government's own funds capping your income;
+  * bankruptcy below −$5000;
+  * the termination report.
+* **Weekly overheads and the weekly market:** wages by grade, and no upkeep for unfinished facilities. Market restocking, sell-offs and price changes follow the original.
+* **Alien infiltration:**
+  * organisations are taken over at the original's chance and pace;
+  * aliens grow in buildings and lay Queenspawn eggs;
+  * aliens move between neighbouring buildings;
+  * alien buildings are spotted on the original's timers.
+* **Score:**
+  * the "Alien Buildings Destroyed" category;
+  * the final score on the end screens;
+  * each promotion makes an agent worth 2 more points.
+* **Fixes:** many city crashes and wrong behaviours, from issues on the OpenApoc tracker.
+
+**Battles:**
+* **Mission score:**
+  * killing civilians, allies or your own units lowers the combat rating (#410);
+  * live aliens always score;
+  * the leadership bonus stops at 0;
+  * destroyed equipment isn't counted as lost.
+* **Damage:**
+  * armour wears down by the original's formula, including aliens' natural armour;
+  * a hit that breaks a shield goes through;
+  * hits to the head or an arm are capped at a third of the unit's health;
+  * fatal wound chances follow the original.
+* **Stun and explosions:** stun weapons follow their own rules, and stun builds up to at most 255. Explosions add a separate stun hit.
+* **Firing accuracy:** the health, both-hands and Brainsucker penalties follow the original.
+* **Morale:**
+  * wounds and deaths change morale as in the original;
+  * units panic at morale 30 or less;
+  * the panic, freeze or berserk state depends on how low morale is.
+* **Matching rules:** reaction fire, recovery each second and psi attack chances were checked against the original and already matched.
+* **Fixes:** several battle crashes, units getting stuck, and wrong turret and autocannon weapons.
+
+
 > OpenApoc is an open-source re-implementation of the original [X-COM: Apocalypse](https://www.ufopaedia.org/index.php/Apocalypse), that requires the original files to run, licensed under the GPL3 and written in C++ / SDL2. It was originally founded by PmProg in July 2014, and has since grown a significant [community](https://www.ufopaedia.org/index.php/Credits_(OpenApoc)).
 
 [![Windows Build Status](https://img.shields.io/appveyor/build/OpenApoc/openapoc?branch=master&label=AppVeyor%20Windows&logo=appveyor&logoColor=ffffff&labelColor=282828)](https://ci.appveyor.com/project/openapoc/openapoc/branch/master)
@@ -12,6 +61,7 @@
 
 ## Table of Contents
 
+* [This fork: closer to the original game](#this-fork-closer-to-the-original-game)
 * [Copyright](#copyright)
 * [Key Features](#key-features)
 * [What's left to finish?](#whats-left)

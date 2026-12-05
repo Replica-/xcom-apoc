@@ -74,11 +74,19 @@ UString GameEvent::message()
 			return tr("X-COM returning from UFO mission.");
 		case GameEventType::BuildingDisabled:
 			return tr("Building has been disabled");
+		// The original game's end texts (UFO2P.EXE)
 		case GameEventType::GameWon:
-			return tr("The link with the Alien dimension is broken forever. The Aliens are "
-			          "vanquished and victory is ours!");
+			return tr("The Aliens have been defeated. With all Dimension Gates closed and their "
+			          "homeworld destroyed the Aliens cannot get through to our Dimension. We are "
+			          "victorious.");
 		case GameEventType::GameLost:
-			return tr("The last X-COM base has fallen. Earth is lost to the Alien invasion.");
+			return tr("All X-COM bases have been destroyed. All research data is lost and all "
+			          "personnel have left. With no other hope for humanity the Aliens will "
+			          "inevitably conquer Earth.");
+		case GameEventType::GameLostBankrupt:
+			return tr("Due to bad debts the X-COM organization has been closed down. All "
+			          "operations have ceased, bases dismantled and personnel discharged. With no "
+			          "other hope for humanity the Aliens will inevitably conquer Earth.");
 		default:
 			break;
 	}

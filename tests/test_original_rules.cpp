@@ -9,9 +9,12 @@
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
+#include "game/state/battle/battle.h"
 #include "game/state/city/base.h"
 #include "game/state/city/building.h"
 #include "game/state/city/city.h"
+#include "game/state/city/economyinfo.h"
+#include "game/state/city/facility.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/city/facilitytype.h"
@@ -363,6 +366,7 @@ void testRecruits(GameState &state)
 			{
 				before.insert(a.first);
 			}
+			Organisation::updateLeavingApplicants(state);
 			for (auto &o : state.organisations)
 			{
 				o.second->updateHirableAgents(state);
@@ -401,11 +405,431 @@ void testRecruits(GameState &state)
 	          near(a["AGENTTYPE_X-COM_AGENT_ANDROID"], 0.5f),
 	      "half a hybrid and half an android a day, whatever the (non-negative) relation");
 
+	// Applicants leave at rand(0..n/3+1) a day, so the pool settles: about 2.5 soldiers arrive a
+	// day, and a pool of about a dozen loses as many
+	int soldierApplicants = 0;
+	for (auto &ag : state.agents)
+	{
+		soldierApplicants += !ag.second->isDead() && ag.second->owner != player &&
+		                     ag.second->type->role == AgentType::Role::Soldier &&
+		                     ag.second->owner->hirableAgentTypes.count(ag.second->type);
+	}
+	std::cout << "  soldier applicants waiting: " << soldierApplicants << "\n";
+	check(soldierApplicants > 3 && soldierApplicants < 40,
+	      "the soldier applicant pool settles at a dozen or so");
+
 	mutants->current_relations[player] = -1;
 	a = averages(100);
 	check(a["AGENTTYPE_X-COM_AGENT_HYBRID"] == 0.0f,
 	      "no hybrids while the Mutant Alliance's relation is below 0");
 	mutants->current_relations[player] = 0;
+}
+
+void testVehicleRepair(GameState &state)
+{
+	std::cout << "Case: vehicle repair bays\n";
+	auto player = state.getPlayer();
+	StateRef<Base> base;
+	for (auto &b : state.player_bases)
+	{
+		if (b.second->getCapacityTotal(FacilityType::Capacity::Repair) > 0)
+		{
+			base = {&state, b.first};
+			break;
+		}
+	}
+	if (!base)
+	{
+		std::cout << "  SKIP: no base with a repair bay\n";
+		return;
+	}
+	auto &city = base->building->city;
+	int capacity = base->getCapacityTotal(FacilityType::Capacity::Repair);
+
+	// Park `count` damaged vehicles at the base (and repair everything else there)
+	std::vector<sp<Vehicle>> parked;
+	auto type = StateRef<VehicleType>{&state, "VEHICLETYPE_HOVERBIKE"};
+	auto park = [&](int count)
+	{
+		for (auto &v : base->building->currentVehicles)
+		{
+			auto veh = v;
+			veh->health = veh->getMaxHealth();
+		}
+		while ((int)parked.size() < count)
+		{
+			auto v = city->placeVehicle(state, type, player, base->building);
+			v->homeBuilding = base->building;
+			parked.push_back(v);
+		}
+		for (int i = 0; i < (int)parked.size(); i++)
+		{
+			parked[i]->health = i < count ? 1 : parked[i]->getMaxHealth();
+		}
+	};
+
+	park(1);
+	city->repairVehicles(state);
+	check(parked[0]->getHealth() == 1 + std::min(12, capacity),
+	      "a lone damaged vehicle gains 12 an hour per bay, but never more than 12");
+
+	int many = capacity + 1;
+	park(many);
+	city->repairVehicles(state);
+	bool allRepaired = true;
+	for (int i = 0; i < many; i++)
+	{
+		allRepaired = allRepaired && parked[i]->getHealth() == 1 + std::max(1, capacity / many);
+	}
+	check(allRepaired,
+	      "more damaged vehicles than repair points: every one still gains at least 1");
+}
+
+void testAgentNames(GameState &state)
+{
+	std::cout << "Case: agent names\n";
+	auto &gen = state.agent_generator;
+	check(gen.nationality_second_names.size() == 6 && gen.nationality_first_names.size() == 6,
+	      "the original's six nationalities of names are loaded");
+
+	// Which nationality each name belongs to, and whether a first name is female
+	std::map<UString, UString> surnameNation, firstNation;
+	std::set<UString> femaleNames;
+	for (auto &n : gen.nationality_second_names)
+	{
+		for (auto &s : n.second)
+		{
+			surnameNation[s] = n.first;
+		}
+	}
+	for (auto &n : gen.nationality_first_names)
+	{
+		for (auto &g : n.second)
+		{
+			for (auto &f : g.second)
+			{
+				firstNation[f] = n.first;
+				if (g.first == AgentType::Gender::Female)
+				{
+					femaleNames.insert(f);
+				}
+			}
+		}
+	}
+
+	auto player = state.getPlayer();
+	StateRef<AgentType> human = {&state, "AGENTTYPE_X-COM_AGENT_HUMAN"};
+	StateRef<AgentType> android = {&state, "AGENTTYPE_X-COM_AGENT_ANDROID"};
+	int known = 0, sameNation = 0, genderMatches = 0, androidFemaleNames = 0, total = 300;
+	// Each agent is retired once checked: the original never has more than 180 agents, and hundreds
+	// of living test agents would crowd out the same-nationality names through the redraws
+	for (int i = 0; i < total; i++)
+	{
+		auto a = gen.createAgent(state, player, human);
+		a->modified_stats.health = 0;
+		auto space = a->name.find(' ');
+		auto first = a->name.substr(0, space), last = a->name.substr(space + 1);
+		if (firstNation.count(first) && surnameNation.count(last))
+		{
+			known++;
+			sameNation += firstNation[first] == surnameNation[last];
+			genderMatches +=
+			    femaleNames.count(first) == (a->gender == AgentType::Gender::Female ? 1u : 0u);
+		}
+		auto b = gen.createAgent(state, player, android);
+		b->modified_stats.health = 0;
+		androidFemaleNames += femaleNames.count(b->name.substr(0, b->name.find(' ')));
+	}
+	// A name in use by a living agent is drawn again
+	std::set<UString> names;
+	std::vector<StateRef<Agent>> living;
+	const int livingCount = 150;
+	for (int i = 0; i < livingCount; i++)
+	{
+		living.push_back(gen.createAgent(state, player, human));
+		names.insert(living.back()->name);
+	}
+	for (auto &a : living)
+	{
+		a->modified_stats.health = 0;
+	}
+	std::cout << "  " << sameNation << " of " << total << " first names match the surname\n";
+	check(known == total, "every name is one of the original's");
+	check(genderMatches == total, "men get men's first names and women women's");
+	// 71/101 match by choice, and 1 in 6 of the rest by chance: about 75%
+	check(sameNation > total * 65 / 100 && sameNation < total * 85 / 100,
+	      "about three quarters of first names match the surname's nationality");
+	check(androidFemaleNames > 0, "androids can have any first name");
+	check((int)names.size() == livingCount, "no two living agents share a name");
+}
+
+void testFunding(GameState &state)
+{
+	std::cout << "Case: weekly funding\n";
+	auto player = state.getPlayer();
+	auto government = state.getGovernment();
+	auto savedScore = state.weekScore, savedTotal = state.totalScore;
+	auto savedIncome = player->income, savedBalance = player->balance;
+	auto savedGovBalance = government->balance;
+	bool savedTerminated = state.fundingTerminated;
+
+	auto modifierFor = [&](int rating)
+	{
+		state.weekScore.reset();
+		state.weekScore.tacticalMissions = rating;
+		return state.calculateFundingModifier();
+	};
+	// The original's bands (UFO2P.EXE 0x94d0c): the most extreme band passed counts
+	check(modifierFor(0) == 0, "a rating of 0 leaves funding alone");
+	check(modifierFor(-1) == -15, "a rating below 0 cuts funding by 1/15");
+	check(modifierFor(-2000) == -4, "a rating below -1600 cuts funding by 1/4");
+	check(modifierFor(-500) == -10, "a rating below -400 cuts funding by 1/10");
+	check(modifierFor(400) == 0, "a rating of exactly 400 leaves funding alone");
+	check(modifierFor(401) == 20, "a rating above 400 raises funding by 1/20");
+	check(modifierFor(10000) == 5, "a rating above 6400 raises funding by 1/5");
+	check(modifierFor(20000) == 4, "a rating above 12800 raises funding by 1/4");
+
+	// The income set last week is paid, and next week's is set from this week's rating
+	state.totalScore.reset();
+	state.fundingTerminated = false;
+	player->income = 100000;
+	player->balance = 0;
+	government->balance = 10000000;
+	modifierFor(10000);
+	state.weeklyPlayerUpdate();
+	int overheads = -player->balance + 100000;
+	check(player->income == 120000, "a good week raises next week's income by 1/5");
+	check(government->balance == 10000000 - 120000,
+	      "the government pays next week's income at once");
+
+	// The government can only give half of what it has
+	player->income = 100000;
+	player->balance = 0;
+	government->balance = 150000;
+	modifierFor(0);
+	state.weeklyPlayerUpdate();
+	check(player->balance == 100000 - overheads, "the income set last week is paid in full");
+	check(player->income == 75000, "next week's income is at most half the government's money");
+
+	player->income = 100000;
+	government->balance = -10;
+	state.weeklyPlayerUpdate();
+	check(player->income == 0, "a government in debt gives nothing");
+
+	state.weekScore = savedScore;
+	state.totalScore = savedTotal;
+	player->income = savedIncome;
+	player->balance = savedBalance;
+	government->balance = savedGovBalance;
+	state.fundingTerminated = savedTerminated;
+}
+
+void testTakeover(GameState &state)
+{
+	std::cout << "Case: alien takeover\n";
+	// An org nobody has infiltrated yet, with no aliens in its buildings
+	sp<Organisation> org;
+	for (auto &o : state.organisations)
+	{
+		if (o.first == state.getPlayer().id || o.first == state.getAliens().id ||
+		    o.second->takenOver)
+		{
+			continue;
+		}
+		bool aliens = false;
+		for (auto &b : o.second->buildings)
+		{
+			for (auto &c : b->current_crew)
+			{
+				aliens = aliens || c.second > 0;
+			}
+		}
+		if (!aliens)
+		{
+			org = o.second;
+			break;
+		}
+	}
+	check(org != nullptr, "found an org with no aliens");
+	if (!org)
+	{
+		return;
+	}
+	auto savedInfiltration = org->infiltrationValue;
+	auto savedDifficulty = state.difficulty;
+
+	// UFO2P.EXE 0x6fe10: rand(0..100) < infiltration - 100
+	org->infiltrationValue = 100;
+	for (int i = 0; i < 1000 && !org->takenOver; i++)
+	{
+		org->takeOver(state);
+	}
+	check(!org->takenOver, "an org with infiltration 100 is never taken over");
+
+	// UFO2P.EXE 0x6fd20: no aliens, so only the 1 lost every other hour, whatever the difficulty
+	state.difficulty = 4;
+	org->infiltrationValue = 50;
+	org->updateInfiltration(state);
+	bool oddHour = state.gameTime.getHours() % 2;
+	check(org->infiltrationValue == (oddHour ? 49 : 50),
+	      "with no aliens, infiltration only falls by 1 in odd hours");
+
+	org->infiltrationValue = savedInfiltration;
+	state.difficulty = savedDifficulty;
+
+	// UFO2P.EXE 0x6f5b3: a queenspawn lays a multiworm egg every hour
+	auto building = state.cities["CITYMAP_HUMAN"]->buildings.front();
+	auto savedCrew = building->current_crew;
+	building->current_crew.clear();
+	StateRef<AgentType> queen = {&state, "AGENTTYPE_QUEENSPAWN"};
+	StateRef<AgentType> egg = {&state, "AGENTTYPE_MULTIWORM_EGG"};
+	building->current_crew[queen] = 2;
+	building->alienGrowth(state);
+	check(building->current_crew[queen] == 2 && building->current_crew[egg] == 2,
+	      "two queenspawn lay two eggs in an hour");
+	building->current_crew = savedCrew;
+}
+
+void testLeadershipBonus()
+{
+	std::cout << "Case: leadership bonus\n";
+	// TACP.EXE 0x234ea
+	BattleScore score;
+	score.combatRating = 100;
+	score.casualtyPenalty = -10;
+	check(score.getLeadershipBonus() == 70, "a penalty of 10 leaves 70% of the ratings as bonus");
+	score.casualtyPenalty = -33;
+	check(score.getLeadershipBonus() == 1, "a penalty of 33 still leaves 1%");
+	score.casualtyPenalty = -40;
+	check(score.getLeadershipBonus() == 0, "a penalty past 33 gives no bonus rather than a loss");
+
+	// TACP.EXE 0x2333a: civilians killed lower the combat rating but not the bonus's base
+	score.casualtyPenalty = -10;
+	score.friendlyFire = -30;
+	check(score.getCombatRating() == 70,
+	      "killing civilians worth 30 lowers the combat rating by 30");
+	check(score.getLeadershipBonus() == 70, "the bonus counts only the score won from hostiles");
+	check(score.getTotal() == 70 - 10 + 70, "the total uses the lowered combat rating");
+}
+
+void testOverheads(GameState &state)
+{
+	std::cout << "Case: weekly overheads\n";
+	// UFO2P.EXE 0x99050: facilities still being built cost nothing
+	auto player = state.getPlayer();
+	auto base = state.player_bases.begin()->second;
+	sp<Facility> facility;
+	for (auto &f : base->facilities)
+	{
+		if (f->type->weeklyCost > 0 && f->buildTime == 0)
+		{
+			facility = f;
+			break;
+		}
+	}
+	check(facility != nullptr, "found a finished facility with upkeep");
+	if (!facility)
+	{
+		return;
+	}
+	bool savedTerminated = state.fundingTerminated;
+	auto savedBalance = player->balance;
+	state.fundingTerminated = true;
+
+	player->balance = 0;
+	state.weeklyPlayerUpdate();
+	int finishedCosts = -player->balance;
+
+	facility->buildTime = 5;
+	player->balance = 0;
+	state.weeklyPlayerUpdate();
+	int buildingCosts = -player->balance;
+	facility->buildTime = 0;
+
+	check(finishedCosts - buildingCosts == facility->type->weeklyCost,
+	      "a facility still being built has no weekly upkeep");
+
+	state.fundingTerminated = savedTerminated;
+	player->balance = savedBalance;
+}
+
+void testAgentScore(GameState &state)
+{
+	std::cout << "Case: agent score\n";
+	// TACP.EXE 0xb296b: each promotion raises what the unit is worth by 2
+	StateRef<AgentType> human = {&state, "AGENTTYPE_X-COM_AGENT_HUMAN"};
+	auto a = state.agent_generator.createAgent(state, state.getPlayer(), human);
+	check(a->getScore() == human->score, "a rookie is worth its type's score");
+	a->rank = Rank::Captain;
+	check(a->getScore() == human->score + 8, "a captain, four promotions up, is worth 8 more");
+	a->modified_stats.health = 0;
+}
+
+void testArmorKind(GameState &state)
+{
+	std::cout << "Case: armour kind\n";
+	// Byte +0x45 of the agent type record: 0 worn armour, 1 natural with limbs, 2 no limbs.
+	// Only kinds 0 and 1 have head and arm hits capped (TACP.EXE 0x5f5f7)
+	auto kind = [&state](const char *id) { return StateRef<AgentType>{&state, id}->armorKind; };
+	check(kind("AGENTTYPE_X-COM_AGENT_HUMAN") == 0, "X-COM agents wear their armour");
+	check(kind("AGENTTYPE_ANTHROPOD") == 1, "Anthropods have natural armour and limbs");
+	check(kind("AGENTTYPE_BRAINSUCKER") == 2, "Brainsuckers have no limbs");
+	check(kind("AGENTTYPE_QUEENSPAWN") == 2, "the Queenspawn has no limbs");
+}
+
+void testMarket(GameState &state)
+{
+	std::cout << "Case: weekly market\n";
+	// UFO2P.EXE 0x96ab0 (stock) and 0x96c10 (price)
+	auto make = [](int week, int minStock, int maxStock, int stock, int price)
+	{
+		EconomyInfo e;
+		e.weekAvailable = week;
+		e.basePrice = 100;
+		e.minStock = minStock;
+		e.maxStock = maxStock;
+		e.currentStock = stock;
+		e.currentPrice = price;
+		return e;
+	};
+
+	// An item X-COM makes, with none on the market: nothing changes
+	auto e = make(0, 0, 10, 0, 100);
+	e.update(state, true);
+	check(e.currentPrice == 100 && e.currentStock == 0,
+	      "an X-COM item nobody has sold keeps its price");
+
+	// A glut of an X-COM item: price falls 10-15%, stock sells off by at least 1/8
+	bool pricesOk = true, stockOk = true;
+	for (int i = 0; i < 200; i++)
+	{
+		e = make(0, 0, 10, 40, 100);
+		e.update(state, true);
+		// The price follows the stock left after this week's selling off
+		if (e.currentStock >= 20)
+			pricesOk = pricesOk && e.currentPrice >= 85 && e.currentPrice <= 90;
+		else
+			pricesOk = pricesOk && e.currentPrice >= 90 && e.currentPrice <= 95;
+		stockOk = stockOk && e.currentStock <= 35 && e.currentStock >= 35 - 35 / 5 - 28 / 3;
+	}
+	check(pricesOk,
+	      "an X-COM item's price falls 10-15% at twice the maximum stock, 5-10% at the maximum");
+	check(stockOk, "the market sells off at least 1/8 of an X-COM item's stock a week");
+
+	e = make(0, 0, 10, 40, 52);
+	e.update(state, true);
+	check(e.currentPrice == 50, "prices never go below half the base price");
+
+	// An item not yet on sale with stock below its average still gets 3% dearer each week
+	e = make(99, 10, 20, 0, 100);
+	e.update(state, false);
+	check(e.currentPrice == 103 && e.currentStock == 0, "short stock raises the price by 3%");
+	e = make(99, 10, 20, 16, 100);
+	e.update(state, false);
+	check(e.currentPrice == 99, "stock 1 over the average lowers the price by 1%");
+	e = make(99, 10, 20, 0, 199);
+	e.update(state, false);
+	check(e.currentPrice == 200, "prices never go above twice the base price");
 }
 
 } // namespace
@@ -446,6 +870,15 @@ int main(int argc, char **argv)
 	testCaps(*state);
 	testVehicleNumbering(*state);
 	testRecruits(*state);
+	testVehicleRepair(*state);
+	testAgentNames(*state);
+	testFunding(*state);
+	testTakeover(*state);
+	testLeadershipBonus();
+	testAgentScore(*state);
+	testArmorKind(*state);
+	testMarket(*state);
+	testOverheads(*state);
 
 	std::cout << (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -47,6 +47,11 @@
 
 namespace OpenApoc
 {
+// Promotions after a battle, as in the original game: at most this many, and only for units with
+// at least this combat rating
+static const size_t PROMOTIONS_PER_BATTLE = 7;
+static const int PROMOTION_MIN_RATING = 5;
+
 // An ordered list of the types drawn in each layer
 // Within the same layer these are ordered by a calculated z based on the 'center' position
 static std::vector<std::set<TileObject::Type>> layerMap = {
@@ -2604,7 +2609,7 @@ void Battle::finishBattle(GameState &state)
 				u.second->agent->modified_stats.health = -1;
 				if (u.second->agent->owner == player)
 				{
-					state.current_battle->score.casualtyPenalty -= u.second->agent->type->score;
+					state.current_battle->score.casualtyPenalty -= u.second->agent->getScore();
 				}
 			}
 			u.second->owner = u.second->agent->owner;
@@ -2697,13 +2702,41 @@ void Battle::finishBattle(GameState &state)
 	// - give him alien remains
 	if (state.current_battle->playerWon && !state.current_battle->winnerHasRetreated)
 	{
-		const auto baseDefenseWithAlienStorage =
-		    isBaseDefenseWithStorage(state, FacilityType::Capacity::Aliens);
+		// As in the original game (UFO2P.EXE 0xb0f0d sets the flag TACP.EXE reads at 0x1ed350):
+		// live aliens count as captured when a craft at the mission site carries alien
+		// containment (0x72f80 sums a craft's bio modules), or in the alien dimension; otherwise
+		// their score goes to the combat rating instead (TACP.EXE 0x23540). The base's own
+		// containment doesn't count, only craft parked there.
+		auto craftAtSite = Battle::getPlayerVehicles(state);
+		if (auto building = state.current_battle->mission_location_building)
+		{
+			for (auto &v : building->currentVehicles)
+			{
+				if (v->owner == player)
+				{
+					craftAtSite.push_back(v);
+				}
+			}
+		}
+		const auto playerHasAlienStorage =
+		    Battle::isBioCarrierPresent(craftAtSite) ||
+		    (state.current_battle->mission_location_building &&
+		     state.current_battle->mission_location_building->city.id == "CITYMAP_ALIEN");
 
-		const auto playerVehicles = Battle::getPlayerVehicles(state);
-		const auto playerHasCraftBioStorage = Battle::isBioCarrierPresent(playerVehicles);
-
-		const auto playerHasAlienStorage = playerHasCraftBioStorage || baseDefenseWithAlienStorage;
+		// As in the original game (TACP.EXE 0x2336e): hostile non-alien units left unconscious
+		// at a victory count towards the combat rating as if killed
+		for (auto &u : state.current_battle->units)
+		{
+			if (u.second->owner == player || u.second->owner == aliens || u.second->isDead() ||
+			    u.second->isConscious() || u.second->retreated)
+			{
+				continue;
+			}
+			if (player->isRelatedTo(u.second->owner) == Organisation::Relation::Hostile)
+			{
+				state.current_battle->score.combatRating += u.second->agent->getScore();
+			}
+		}
 
 		// Live alien loot
 		for (auto &u : liveAliens)
@@ -2712,8 +2745,11 @@ void Battle::finishBattle(GameState &state)
 			{
 				if (playerHasAlienStorage)
 				{
-					state.current_battle->score.liveAlienCaptured +=
-					    u->agent->type->liveSpeciesItem->score;
+					state.current_battle->score.liveAlienCaptured += u->agent->getScore();
+				}
+				else
+				{
+					state.current_battle->score.combatRating += u->agent->getScore();
 				}
 
 				if (u->agent->type->liveSpeciesItem->bioStorage)
@@ -2898,9 +2934,16 @@ void Battle::finishBattle(GameState &state)
 		}
 		countRanks[a.second->rank]++;
 	}
-	// Rank up top 5 units from list that can accept promotion
+	// Promotions, as in the original game (TACP.EXE 0xb26f0): going down from the best combat
+	// rating to 5, promote units whose rank can take it, at most 7 a battle. Each promotion counts
+	// towards the new rank straight away (the old rank's count is left as it is, as in the
+	// original).
 	for (auto &l : unitsByRating)
 	{
+		if (-l.first < PROMOTION_MIN_RATING)
+		{
+			break;
+		}
 		for (auto &u : l.second)
 		{
 			switch (u->agent->rank)
@@ -2912,15 +2955,15 @@ void Battle::finishBattle(GameState &state)
 					}
 					break;
 				case Rank::Squaddie:
-					if ((countRanks[Rank::Rookie] + countRanks[Rank::Squaddie]) /
-					        (countRanks[Rank::SquadLeader] + 1) <=
+					if (countRanks[Rank::Squaddie] / (countRanks[Rank::SquadLeader] + 1) +
+					        countRanks[Rank::Rookie] <=
 					    4)
 					{
 						continue;
 					}
 					break;
 				case Rank::SquadLeader:
-					if (countRanks[Rank::SquadLeader] / (countRanks[Rank::Sergeant] + 1) <= 2)
+					if (countRanks[Rank::SquadLeader] / (countRanks[Rank::Sergeant] + 1) <= 3)
 					{
 						continue;
 					}
@@ -2947,13 +2990,14 @@ void Battle::finishBattle(GameState &state)
 					continue;
 			}
 			u->agent->rank = (Rank)(((int)u->agent->rank) + 1);
+			countRanks[u->agent->rank]++;
 			state.current_battle->unitsPromoted.push_back({&state, u->id});
-			if (state.current_battle->unitsPromoted.size() >= 5)
+			if (state.current_battle->unitsPromoted.size() >= PROMOTIONS_PER_BATTLE)
 			{
 				break;
 			}
 		}
-		if (state.current_battle->unitsPromoted.size() >= 5)
+		if (state.current_battle->unitsPromoted.size() >= PROMOTIONS_PER_BATTLE)
 		{
 			break;
 		}
@@ -3409,6 +3453,25 @@ void Battle::exitBattle(GameState &state)
 					u->forceComplete();
 				}
 				victory = building->victory;
+				// As in the original game (UFO2P.EXE 0xb402b, values at 0x1304d8 by building
+				// function), destroying an alien building scores in its own category
+				static const std::map<UString, int> ALIEN_BUILDING_SCORE = {
+				    {"BUILDINGFUNCTION_INCUBATOR_CHAMBER", 400},
+				    {"BUILDINGFUNCTION_SPAWNING_CHAMBER", 400},
+				    {"BUILDINGFUNCTION_FOOD_CHAMBER", 300},
+				    {"BUILDINGFUNCTION_MEGAPOD_CHAMBER", 500},
+				    {"BUILDINGFUNCTION_SLEEPING_CHAMBER", 300},
+				    {"BUILDINGFUNCTION_ORGANIC_FACTORY", 250},
+				    {"BUILDINGFUNCTION_ALIEN_FARM", 250},
+				    {"BUILDINGFUNCTION_CONTROL_CHAMBER", 350},
+				    {"BUILDINGFUNCTION_MAINTENANCE_FACTORY", 300},
+				    {"BUILDINGFUNCTION_DIMENSION_GATE_GENERATOR", 500}};
+				auto scoreIt = ALIEN_BUILDING_SCORE.find(building->function.id);
+				if (scoreIt != ALIEN_BUILDING_SCORE.end())
+				{
+					state.weekScore.alienBuildingsDestroyed += scoreIt->second;
+					state.totalScore.alienBuildingsDestroyed += scoreIt->second;
+				}
 				building->collapse(state);
 				for (auto v : returningVehicles)
 				{
@@ -3893,12 +3956,20 @@ const bool Battle::isBioCarrierPresent(const std::list<StateRef<Vehicle>> &playe
 
 int BattleScore::getLeadershipBonus()
 {
-	return (100 + 3 * casualtyPenalty) * (combatRating + friendlyFire + liveAlienCaptured) / 100;
+	// As in the original game (TACP.EXE 0x234ea): heavy losses (a casualty penalty of 34 or more)
+	// cancel the bonus rather than turn it negative
+	if (casualtyPenalty * 30 < -1000)
+	{
+		return 0;
+	}
+	// The base is the score won from hostiles (0x2333a, 0x233eb): kills, and units left
+	// unconscious, live aliens included. Score lost on non-hostile kills is left out.
+	return (100 + 3 * casualtyPenalty) * (combatRating + liveAlienCaptured) / 100;
 }
 
 int BattleScore::getTotal()
 {
-	return combatRating + casualtyPenalty + getLeadershipBonus() + liveAlienCaptured +
+	return getCombatRating() + casualtyPenalty + getLeadershipBonus() + liveAlienCaptured +
 	       equipmentCaptured + equipmentLost;
 }
 

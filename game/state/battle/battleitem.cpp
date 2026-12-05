@@ -88,6 +88,8 @@ void BattleItem::hopTo(GameState &state, Vec3<float> targetPosition)
 // Returns true if sound and doodad were handled by it
 bool BattleItem::applyDamage(GameState &state, int power, StateRef<DamageType> damageType)
 {
+	// Items destroyed during the battle don't count as equipment lost: the original game
+	// (TACP.EXE 0x235f0) only scores the items still in the battle when it ends
 	if (damageType->explosive != true)
 	{
 		return false;
@@ -97,7 +99,7 @@ bool BattleItem::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		case DamageType::EffectType::None:
 			if (item->armor <= power)
 			{
-				die(state);
+				die(state, true, false);
 			}
 			break;
 		case DamageType::EffectType::Fire:
@@ -109,7 +111,7 @@ bool BattleItem::applyDamage(GameState &state, int power, StateRef<DamageType> d
 			item->armor -= power;
 			if (item->armor <= 0)
 			{
-				die(state);
+				die(state, true, false);
 			}
 			break;
 		default:
@@ -284,7 +286,7 @@ void BattleItem::update(GameState &state, unsigned int ticks)
 			{
 				LogError("Item at {0} {1} fell off the end of the world!?", newPosition.x,
 				         newPosition.y);
-				die(state, false);
+				die(state, false, false);
 				return;
 			}
 			collision = true;

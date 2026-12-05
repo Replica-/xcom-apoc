@@ -199,6 +199,7 @@ int AEquipment::getAccuracy(BodyState bodyState, MovementState movementState,
 	float healthDispersion = 0.0f;
 	float woundDispersion = 0.0f;
 	float berserkDispersion = 0.0f;
+	float brainsuckerDispersion = 0.0f;
 	if (ownerAgent)
 	{
 		auto unit = ownerAgent->unit;
@@ -207,10 +208,13 @@ int AEquipment::getAccuracy(BodyState bodyState, MovementState movementState,
 		if (equippedSlotType == EquipmentSlotType::LeftHand ||
 		    equippedSlotType == EquipmentSlotType::RightHand)
 		{
-			// Big guns have a penalty if other hand is occupied : 1.4x dispersion
-			if (type->equipscreen_size.x * type->equipscreen_size.y > 4 &&
-			    ownerAgent->getFirstItemInSlot(EquipmentSlotType::LeftHand) &&
-			    ownerAgent->getFirstItemInSlot(EquipmentSlotType::RightHand))
+			// Both hands full with a big item (over 4 squares) in either: 1.4x dispersion, as in
+			// the original game (TACP.EXE 0x63cb9, 0x63fb0)
+			auto left = ownerAgent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
+			auto right = ownerAgent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+			auto isBig = [](const sp<AEquipment> &e)
+			{ return e->type->equipscreen_size.x * e->type->equipscreen_size.y > 4; };
+			if (left && right && (isBig(left) || isBig(right)))
 			{
 				agentDispersion *= 1.4f;
 			}
@@ -235,19 +239,25 @@ int AEquipment::getAccuracy(BodyState bodyState, MovementState movementState,
 			woundDispersion = totalWounds;
 		}
 
-		// Health penalty
+		// Health penalty: the share of maximum health lost (TACP.EXE 0x63e31)
 		healthDispersion =
 		    (float)(ownerAgent->current_stats.health - ownerAgent->modified_stats.health) /
-		    (float)ownerAgent->modified_stats.health;
+		    (float)std::max(1, ownerAgent->current_stats.health);
 
 		// Berserk penalty
 		berserkDispersion = unit->moraleState == MoraleState::Berserk ? 2.0f : 0.0f;
+
+		// A brainsucker on the head: 10 more (1000 in the original's units, TACP.EXE 0x63f4a)
+		if (unit && unit->brainSucker)
+		{
+			brainsuckerDispersion = 10.0f;
+		}
 	}
 
-	float totalDispersion =
-	    sqrtf(agentDispersion * agentDispersion + weaponDispersion * weaponDispersion +
-	          healthDispersion * healthDispersion + woundDispersion * woundDispersion +
-	          berserkDispersion * berserkDispersion);
+	float totalDispersion = sqrtf(
+	    agentDispersion * agentDispersion + weaponDispersion * weaponDispersion +
+	    healthDispersion * healthDispersion + woundDispersion * woundDispersion +
+	    berserkDispersion * berserkDispersion + brainsuckerDispersion * brainsuckerDispersion);
 	return std::max(0, (int)(100.0f - totalDispersion * 100.0f));
 }
 

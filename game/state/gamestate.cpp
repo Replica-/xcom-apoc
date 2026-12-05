@@ -46,6 +46,9 @@ namespace OpenApoc
 
 namespace
 {
+// X-COM is closed down when a week ends with its balance below this (the original game's rule)
+constexpr int BANKRUPTCY_BALANCE = -5000;
+
 // Removes the projectiles fired by, or homing on, the given vehicle
 void removeProjectilesReferringTo(City &city, const UString &vehicleId)
 {
@@ -1338,6 +1341,7 @@ void GameState::updateEndOfDay()
 			}
 		}
 	}
+	Organisation::updateLeavingApplicants(*this);
 	for (auto &o : this->organisations)
 	{
 		o.second->updateVehicleAgentPark(*this);
@@ -1517,6 +1521,13 @@ void GameState::updateEndOfWeek(bool gameStart)
 	fw().pushEvent(new GameEvent(GameEventType::WeeklyReport));
 	weeklyPlayerUpdate();
 
+	// As in the original game (UFO2P.EXE 0x60bd0, called at the end of the weekly finances), X-COM
+	// is closed down if the week leaves it more than 5000 in debt
+	if (!gameStart && player->balance < BANKRUPTCY_BALANCE)
+	{
+		fw().pushEvent(new GameEvent(GameEventType::GameLostBankrupt));
+	}
+
 	if (!gameStart)
 	{
 		int maxOrgTechLevel = 1;
@@ -1545,8 +1556,12 @@ void GameState::updateEndOfWeek(bool gameStart)
 void GameState::weeklyPlayerUpdate()
 {
 	// Player government income
+	// As in the original game (UFO2P.EXE 0x946b0): X-COM is paid the income set last week, then
+	// the Senate sets next week's income from this week's rating, at most half of what the
+	// government has, and the government pays it over at once
 	if (!fundingTerminated)
 	{
+		previousWeekIncome = player->income;
 		if (government->isRelatedTo(player) == Organisation::Relation::Hostile ||
 		    totalScore.getTotal() < -2400)
 		{
@@ -1555,33 +1570,40 @@ void GameState::weeklyPlayerUpdate()
 		}
 		else
 		{
-			int income = player->income;
-			previousWeekIncome = player->income;
+			player->balance += player->income;
 
-			// Reduce this week's income if government doesn't have enough funds
-			const int availableGovFunds = government->balance / 2;
-			if (availableGovFunds < income)
-			{
-				income = (availableGovFunds < 0) ? 0 : availableGovFunds;
-			}
-
-			// Actual money transfer
-			player->balance += income;
-			government->balance -= income;
-
+			int nextIncome = player->income;
 			const int fundingModifier = calculateFundingModifier();
 			if (fundingModifier != 0)
 			{
-				player->income += player->income / fundingModifier;
+				nextIncome += player->income / fundingModifier;
 			}
+			const int availableGovFunds = government->balance / 2;
+			if (availableGovFunds <= 0 || nextIncome <= 0)
+			{
+				nextIncome = 0;
+			}
+			else
+			{
+				nextIncome = std::min(nextIncome, availableGovFunds);
+			}
+			player->income = nextIncome;
+			government->balance -= nextIncome;
 		}
 	}
+	else
+	{
+		// Marks a week after the one funding stopped, which has no funding report
+		previousWeekIncome = -1;
+	}
 
-	// Player overheads: salary and base upkeep
+	// Player overheads: salary and base upkeep, as in the original game's finance screen
+	// (UFO2P.EXE 0x99050). Every X-COM agent costs 200 x its wage grade + 1 a week; the agent type
+	// table gives grade 2 (600) for agents, androids and hybrids and 3 (800) for scientists
 	int totalSalary = 0;
 	for (const auto &a : agents)
 	{
-		if (a.second->owner == player)
+		if (a.second->owner == player && !a.second->isDead())
 		{
 			auto it = agent_salary.find(a.second->type->role);
 			if (it != agent_salary.end())
@@ -1596,6 +1618,12 @@ void GameState::weeklyPlayerUpdate()
 	{
 		for (const auto &f : b.second->facilities)
 		{
+			// Facilities still being built cost nothing (the original skips a facility while its
+			// build days are above 0)
+			if (f->buildTime > 0)
+			{
+				continue;
+			}
 			basesCosts += f->type->weeklyCost;
 		}
 	}
@@ -1737,21 +1765,25 @@ void GameState::updateOrgFinances()
 
 int GameState::calculateFundingModifier() const
 {
+	// As in the original game (UFO2P.EXE 0x94d0c), the most extreme band passed counts: a rating
+	// of -2400 is below the -1600 band and gets its modifier, 10000 is above the 6400 band
 	int fundingModifier = 0;
+	int bestThreshold = 0;
+	bool found = false;
 	const int totalRating = weekScore.getTotal();
 	for (const auto &threshold : weekly_rating_rules)
 	{
 		// If score threshold is negative or 0, then use it if our value is smaller
-		// (i.e. -2400 rating uses -1600 threshold)
-
 		// If score threshold is positive, then score has to be higher
-		// (i.e. 10000 rating uses 6400's value)
 		int scoreThreshold = threshold.first;
 		int modifier = threshold.second;
 
-		if ((scoreThreshold <= 0 && totalRating < scoreThreshold) ||
-		    (scoreThreshold > 0 && totalRating > scoreThreshold))
+		const bool passed = (scoreThreshold <= 0 && totalRating < scoreThreshold) ||
+		                    (scoreThreshold > 0 && totalRating > scoreThreshold);
+		if (passed && (!found || std::abs(scoreThreshold) > std::abs(bestThreshold)))
 		{
+			found = true;
+			bestThreshold = scoreThreshold;
 			fundingModifier = modifier;
 		}
 	}
@@ -1892,7 +1924,9 @@ uint64_t getNextObjectID(GameState &state, const UString &objectPrefix)
 	return state.objectIdCount[objectPrefix]++;
 }
 
-int GameScore::getTotal() const
+int GameScore::getTotal() const { return getFinalScore() + alienBuildingsDestroyed; }
+
+int GameScore::getFinalScore() const
 {
 	return tacticalMissions + researchCompleted + alienIncidents + craftShotDownUFO +
 	       craftShotDownXCom + incursions + cityDamage;
@@ -1907,6 +1941,7 @@ void GameScore::reset()
 	craftShotDownXCom = 0;
 	incursions = 0;
 	cityDamage = 0;
+	alienBuildingsDestroyed = 0;
 }
 
 void GameState::loadMods()

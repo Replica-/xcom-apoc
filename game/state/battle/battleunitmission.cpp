@@ -1716,7 +1716,7 @@ void BattleUnitMission::update(GameState &state, BattleUnit &u, unsigned int tic
 					if (targetUnit->agent->owner == state.getPlayer())
 					{
 						state.current_battle->score.casualtyPenalty -=
-						    targetUnit->agent->type->score;
+						    targetUnit->agent->getScore();
 					}
 					targetUnit->changeOwner(state, state.getAliens());
 					targetUnit->agent->modified_stats.psi_defence = 100;

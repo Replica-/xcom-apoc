@@ -1588,8 +1588,13 @@ void BattleUnit::addFatalWound(BodyPart fatalWoundPart) { fatalWounds[fatalWound
 
 void BattleUnit::applyDamageDirect(GameState &state, int damage, bool generateFatalWounds,
                                    BodyPart fatalWoundPart, int stunPower,
-                                   StateRef<BattleUnit> attacker, bool violent)
+                                   StateRef<BattleUnit> attacker, bool violent, int woundDamage)
 {
+	// The damage the fatal wound roll uses, if it's not the damage dealt
+	if (woundDamage < 0)
+	{
+		woundDamage = damage;
+	}
 
 	// Just a blank value for checks (if equal to this means no event)
 	static auto NO_EVENT = GameEventType::AgentArrived;
@@ -1621,17 +1626,22 @@ void BattleUnit::applyDamageDirect(GameState &state, int damage, bool generateFa
 			agent->recordHealthLost(std::min(damage, std::max(0, agent->modified_stats.health)));
 		}
 		agent->modified_stats.health -= damage;
-		agent->modified_stats.loseMorale(damage * 50 * (15 - agent->modified_stats.bravery / 10) /
-		                                 agent->current_stats.health / 100);
+		// Morale lost to wounds, as in the original game (TACP.EXE 0xb1f83, bravery in tens)
+		if (agent->modified_stats.bravery / 10 > 0)
+		{
+			agent->modified_stats.loseMorale(damage * 50 / agent->current_stats.health *
+			                                 (15 - agent->modified_stats.bravery / 10) / 10);
+		}
 		eventType = (agent->modified_stats.health * 3 / agent->current_stats.health == 0) &&
 		                    !lessThanOneThird
 		                ? GameEventType::AgentBadlyInjured
 		                : GameEventType::AgentInjured;
 	}
 
-	// Generate fatal wounds
-	if (generateFatalWounds && damage > agent->current_stats.health / 8 &&
-	    randBoundsExclusive(state.rng, 0, 100) < 100 * damage / agent->current_stats.health)
+	// Generate fatal wounds, as in the original game (TACP.EXE 0x5f5a8): when the hit is over an
+	// eighth of the unit's health, with a chance of rand(0..100) < 100 x damage / health
+	if (generateFatalWounds && woundDamage > agent->current_stats.health / 8 &&
+	    randBoundsInclusive(state.rng, 0, 100) < 100 * woundDamage / agent->current_stats.health)
 	{
 		addFatalWound(fatalWoundPart);
 		eventType = GameEventType::AgentCriticallyWounded;
@@ -1684,6 +1694,52 @@ void BattleUnit::applyDamageDirect(GameState &state, int damage, bool generateFa
 	return;
 }
 
+void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType> damageType,
+                              BodyPart bodyPart)
+{
+	// As in the original game (TACP.EXE 0x5fea0): shields and armour only reduce the hit and don't
+	// wear down; worn armour counts at its full value; the unit's own modifier scales what's left
+	// (natural armour's units twice), and stun builds up to at most 255
+	if (isDead())
+	{
+		return;
+	}
+	if (!damageType->ignore_shield)
+	{
+		if (auto shield = agent->getFirstShield(state))
+		{
+			damage = damageType->dealDamage(damage, shield->type->damage_modifier);
+			damage = damage < shield->ammo ? 0 : damage - shield->ammo;
+		}
+	}
+	if (auto armor = agent->getArmor(bodyPart))
+	{
+		damage = damageType->dealDamage(damage, armor->type->damage_modifier);
+		damage = damage > armor->type->armor ? damage - armor->type->armor : 0;
+	}
+	else
+	{
+		const int naturalArmor =
+		    std::max(0, agent->type->armor.at(bodyPart) - naturalArmorWear[bodyPart]);
+		if (naturalArmor > 0)
+		{
+			damage = damageType->dealDamage(damage, agent->type->damage_modifier);
+			damage = damage > naturalArmor ? damage - naturalArmor : 0;
+		}
+	}
+	damage = damageType->dealDamage(damage, agent->type->damage_modifier);
+	if (damage <= 0)
+	{
+		return;
+	}
+	const bool wasConscious = isConscious();
+	stunDamage = std::min(stunDamage + damage, 255);
+	if (wasConscious && !isConscious())
+	{
+		fallUnconscious(state);
+	}
+}
+
 bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
                              BodyPart bodyPart, DamageSource source, StateRef<BattleUnit> attacker)
 {
@@ -1730,22 +1786,30 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		damage = randDamage050150(state.rng, power);
 	}
 
+	if (damageType->effectType == DamageType::EffectType::Stun)
+	{
+		applyStunHit(state, damage, damageType, bodyPart);
+		return false;
+	}
+
 	// Hit shield if present
 	if (!damageType->ignore_shield)
 	{
 		auto shield = agent->getFirstShield(state);
 		if (shield)
 		{
+			// As in the original game (TACP.EXE 0x5f2a9): the shield's modifier scales the hit. A
+			// shield with more points than that absorbs it; otherwise the shield is destroyed and
+			// the whole scaled hit goes on to the armour and the unit.
 			damage = damageType->dealDamage(damage, shield->type->damage_modifier);
-			shield->ammo -= damage;
-			// Shield destroyed
-			if (shield->ammo <= 0)
-			{
-				agent->removeEquipment(state, shield);
-			}
 			state.current_battle->placeDoodad(shield->type->shield_graphic,
 			                                  tileObject->getCenter());
-			return true;
+			if (shield->ammo > damage)
+			{
+				shield->ammo -= damage;
+				return true;
+			}
+			agent->removeEquipment(state, shield);
 		}
 	}
 
@@ -1768,7 +1832,7 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 	}
 	else
 	{
-		armorValue = agent->type->armor.at(bodyPart);
+		armorValue = std::max(0, agent->type->armor.at(bodyPart) - naturalArmorWear[bodyPart]);
 		damageModifier = agent->type->damage_modifier;
 	}
 
@@ -1802,9 +1866,40 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 			fireDebuffTicksAccumulated = 0;
 		}
 	}
+	// Armour, as in the original game (TACP.EXE 0x5f3b1): the hit is scaled by the armour's
+	// damage modifier, wears the armour down by 3 x damage / armour value (destroying it once that
+	// reaches the value), and the armour value is taken off what goes through. Worn armour then
+	// lets the unit's own modifier scale what's left. Natural armour wears down the same way.
 	// Smoke ignores armor value but does not ignore damage modifier
-	damage = damageType->dealDamage(damage, damageModifier) -
-	         (damageType->ignoresArmorValue() ? 0 : armorValue);
+	damage = damageType->dealDamage(damage, damageModifier);
+	if (!damageType->ignoresArmorValue() && armorValue > 0)
+	{
+		// Smoke, fire and stun damage does not damage armor
+		if (damageType->dealsArmorDamage())
+		{
+			const int wear = 3 * damage / armorValue;
+			if (armor)
+			{
+				if (wear >= armor->armor)
+				{
+					agent->removeEquipment(state, armor);
+				}
+				else
+				{
+					armor->armor -= wear;
+				}
+			}
+			else
+			{
+				naturalArmorWear[bodyPart] += std::min(wear, armorValue);
+			}
+		}
+		damage = armorValue >= damage ? 0 : damage - armorValue;
+	}
+	if (armor)
+	{
+		damage = damageType->dealDamage(damage, agent->type->damage_modifier);
+	}
 
 	if (this->owner == state.getPlayer())
 	{
@@ -1821,31 +1916,21 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 		return false;
 	}
 
-	// Smoke, fire and stun damage does not damage armor
-	if (damageType->dealsArmorDamage() && armor)
+	// As in the original game (TACP.EXE 0x5f5f7): a hit to the head or an arm takes at most a
+	// third of the unit's health, for units that have limbs. The fatal wound roll still uses the
+	// full damage.
+	const int woundDamage = damage;
+	if (agent->type->armorKind < 2 &&
+	    (bodyPart == BodyPart::Helmet || bodyPart == BodyPart::LeftArm ||
+	     bodyPart == BodyPart::RightArm))
 	{
-		// Armor damage
-		int armorDamage = damage / 10 + 1;
-		armor->armor -= armorDamage;
-		// Armor destroyed
-		if (armor->armor <= 0)
-		{
-			agent->removeEquipment(state, armor);
-		}
+		damage = std::min(damage, agent->current_stats.health / 3);
 	}
 
-	// Apply damage according to type
-	if (damageType->explosive && damageType->effectType == DamageType::EffectType::None)
-	{
-		// Deal 1/8 of explosive damage as stun
-		int stunDamage = damage / 8;
-		applyDamageDirect(state, stunDamage, false, bodyPart, power, attacker);
-		damage -= stunDamage;
-	}
-
+	// Explosions also stun, as a separate hit (BattleExplosion, as in TACP.EXE 0x7d656)
 	applyDamageDirect(state, damage, damageType->dealsFatalWounds(), bodyPart,
-	                  damageType->dealsStunDamage() ? power : 0, attacker,
-	                  !damageType->non_violent);
+	                  damageType->dealsStunDamage() ? power : 0, attacker, !damageType->non_violent,
+	                  woundDamage);
 
 	return false;
 }
@@ -2184,17 +2269,25 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 	auto e1 = agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
 	auto e2 = agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
 
-	if (moraleStateTicksRemaining > 0)
+	// As in the original game (TACP.EXE 0xb1460), checked once a turn (in real time, once per
+	// turn's worth of ticks). A panicking unit gains 5 morale a check and recovers once over 30,
+	// gaining 20 more (0xb1c70). A calm unit with morale of 30 or less panics if rand(0..30) >=
+	// morale; rand(0..9) - morale then picks the state: 6 or more freezes, 3 to 5 goes berserk
+	// (frozen instead without a weapon in hand), less runs.
+	if (moraleState != MoraleState::Normal)
 	{
-		if (moraleStateTicksRemaining > ticks)
+		moraleTicksAccumulated += ticks;
+		while (moraleTicksAccumulated >= LOWMORALE_CHECK_INTERVAL &&
+		       moraleState != MoraleState::Normal)
 		{
-			moraleStateTicksRemaining -= ticks;
-		}
-		else
-		{
-			// It seems in Apoc unit keeps panicking until reaches positive morale
-			if (agent->modified_stats.morale >= 50)
+			moraleTicksAccumulated -= LOWMORALE_CHECK_INTERVAL;
+			if (agent->modified_stats.morale <= 30)
 			{
+				agent->modified_stats.gainMorale(5);
+			}
+			if (agent->modified_stats.morale > 30)
+			{
+				agent->modified_stats.gainMorale(20);
 				moraleStateTicksRemaining = 0;
 				moraleState = MoraleState::Normal;
 				sendAgentEvent(state, GameEventType::AgentPanicOver, true);
@@ -2202,26 +2295,36 @@ void BattleUnit::updateMorale(GameState &state, unsigned int ticks)
 				cancelMissions(state, true);
 				aiList.reset(state, *this);
 			}
-			else
-			{
-				moraleStateTicksRemaining += TICKS_PER_LOWMORALE_STATE;
-				moraleStateTicksRemaining -= ticks;
-				agent->modified_stats.morale += 15;
-			}
 		}
 	}
 	else
 	{
 		moraleTicksAccumulated += ticks;
-		while (moraleTicksAccumulated >= LOWMORALE_CHECK_INTERVAL)
+		while (moraleTicksAccumulated >= LOWMORALE_CHECK_INTERVAL &&
+		       moraleState == MoraleState::Normal)
 		{
 			moraleTicksAccumulated -= LOWMORALE_CHECK_INTERVAL;
 
-			if (randBoundsExclusive(state.rng, 0, 100) < 100 - 2 * agent->modified_stats.morale)
+			const int morale = agent->modified_stats.morale;
+			if (morale <= 30 && randBoundsInclusive(state.rng, 0, 30) >= morale)
 			{
+				const int roll = randBoundsInclusive(state.rng, 0, 9) - morale;
+				auto isWeapon = [](const sp<AEquipment> &e)
+				{ return e && e->type->type == AEquipmentType::Type::Weapon; };
+				if (roll >= 6)
+				{
+					moraleState = MoraleState::PanicFreeze;
+				}
+				else if (roll >= 3)
+				{
+					moraleState = isWeapon(e1) || isWeapon(e2) ? MoraleState::Berserk
+					                                           : MoraleState::PanicFreeze;
+				}
+				else
+				{
+					moraleState = MoraleState::PanicRun;
+				}
 				moraleStateTicksRemaining = TICKS_PER_LOWMORALE_STATE;
-				moraleState = (MoraleState)(randBoundsInclusive(state.rng, 1, 3));
-				agent->modified_stats.morale += 15;
 				stopAttacking();
 				cancelMissions(state);
 				aiList.reset(state, *this);
@@ -4882,33 +4985,53 @@ void BattleUnit::die(GameState &state, StateRef<BattleUnit> attacker, bool viole
 	auto player = state.getPlayer();
 	// Find next highest ranking officer
 	state.current_battle->refreshLeadershipBonus(ourOrg);
-	// Penalty for teamkills or bonus for eliminating a hostile
 	if (attacker && attackerOrg == ourOrg)
 	{
-		// Teamkill penalty morale
-		attacker->agent->modified_stats.loseMorale(20);
-		attacker->combatRating -= agent->type->score;
-		// Teamkill penalty score
-		if (ourOrg == player)
-		{
-			state.current_battle->score.friendlyFire -= 10;
-		}
+		attacker->combatRating -= agent->getScore();
 	}
-	else if (attacker && attackerOrg->isRelatedTo(ourOrg) == Organisation::Relation::Hostile)
+	// Morale after a death, as in the original game (TACP.EXE 0xb1e50 with a death). Each side
+	// weighs its units by rank + 4. The victim's side loses morale in proportion to the victim's
+	// share of that weight, less for the brave and for squads with a high-ranking leader; sides
+	// hostile to it gain a little. Units with no bravery are unaffected.
 	{
-		// Bonus for killing a hostile
-		attacker->agent->modified_stats.gainMorale(
-		    20 * state.current_battle->leadershipBonus[attackerOrg]);
+		const int victimWeight = static_cast<int>(agent->rank) + 4;
+		int sideWeight = victimWeight;
 		for (auto &u : state.current_battle->units)
 		{
-			if (u.first != attacker.id || !u.second->isConscious() ||
-			    u.second->agent->owner != attackerOrg)
+			if (u.first != id && !u.second->isDead() && u.second->agent->owner == ourOrg)
+			{
+				sideWeight += static_cast<int>(u.second->agent->rank) + 4;
+			}
+		}
+		for (auto &u : state.current_battle->units)
+		{
+			auto &other = u.second;
+			const int bravery = other->agent->modified_stats.bravery / 10;
+			if (u.first == id || other->isDead() || bravery == 0)
 			{
 				continue;
 			}
-			// Agents from attacker team gain morale
-			u.second->agent->modified_stats.gainMorale(
-			    10 * state.current_battle->leadershipBonus[attackerOrg]);
+			if (other->agent->owner == ourOrg)
+			{
+				// Highest rank in the unit's squad (0xb1de0)
+				int leaderRank = 0;
+				for (auto &s : state.current_battle->units)
+				{
+					if (s.first != id && !s.second->isDead() && s.second->agent->owner == ourOrg &&
+					    s.second->squadNumber == other->squadNumber)
+					{
+						leaderRank = std::max(leaderRank, static_cast<int>(s.second->agent->rank));
+					}
+				}
+				const int loss = (12 - leaderRank) *
+				                 ((15 - bravery) * (victimWeight * 100 / sideWeight) / 10) / 10;
+				other->agent->modified_stats.loseMorale(loss);
+			}
+			else if (other->agent->owner->isRelatedTo(ourOrg) == Organisation::Relation::Hostile)
+			{
+				other->agent->modified_stats.gainMorale(
+				    std::min(victimWeight * 15 / sideWeight, victimWeight));
+			}
 		}
 	}
 	// Adjust relationships
@@ -4940,52 +5063,25 @@ void BattleUnit::die(GameState &state, StateRef<BattleUnit> attacker, bool viole
 			}
 		}
 	}
-	// Score for death/kill
+	// Score for death/kill, as in the original game (TACP.EXE 0x601d9): a kill by X-COM adds the
+	// victim's score to the combat rating if X-COM is hostile to the victim's side, and takes it
+	// off otherwise (civilians, allies, X-COM's own units, who also count as casualties)
 	if (ourOrg == player)
 	{
-		state.current_battle->score.casualtyPenalty -= agent->type->score;
+		state.current_battle->score.casualtyPenalty -= agent->getScore();
 	}
-	else if (attacker && attackerOrg == player &&
-	         player->isRelatedTo(ourOrg) == Organisation::Relation::Hostile)
+	if (attacker && attackerOrg == player)
 	{
-		attacker->combatRating += agent->type->score;
-		attacker->experience.killScore += agent->type->score;
-		state.current_battle->score.combatRating += agent->type->score;
-	}
-	// Penalty for unit in squad dying
-	int moraleLossPenalty = 0;
-	switch (agent->rank)
-	{
-		case Rank::Rookie:
-		case Rank::Squaddie:
-			moraleLossPenalty = 100;
-			break;
-		case Rank::SquadLeader:
-			moraleLossPenalty = 110;
-			break;
-		case Rank::Sergeant:
-			moraleLossPenalty = 120;
-			break;
-		case Rank::Captain:
-			moraleLossPenalty = 130;
-			break;
-		case Rank::Colonel:
-			moraleLossPenalty = 150;
-			break;
-		case Rank::Commander:
-			moraleLossPenalty = 175;
-			break;
-	}
-	// Surviving units lose morale
-	for (auto &u : state.current_battle->units)
-	{
-		if (u.second->agent->owner != ourOrg)
+		if (player->isRelatedTo(ourOrg) == Organisation::Relation::Hostile)
 		{
-			continue;
+			attacker->combatRating += agent->getScore();
+			attacker->experience.killScore += agent->getScore();
+			state.current_battle->score.combatRating += agent->getScore();
 		}
-		u.second->agent->modified_stats.loseMorale(
-		    (110 - u.second->agent->modified_stats.bravery) /
-		    (100 + state.current_battle->leadershipBonus[ourOrg]) * moraleLossPenalty / 500);
+		else
+		{
+			state.current_battle->score.friendlyFire -= agent->getScore();
+		}
 	}
 	// Events
 	if (owner == state.current_battle->currentPlayer)

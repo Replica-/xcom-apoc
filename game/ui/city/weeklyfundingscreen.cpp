@@ -31,7 +31,8 @@ WeeklyFundingScreen::~WeeklyFundingScreen() = default;
 void WeeklyFundingScreen::begin()
 {
 	// Validate that we can recieve funding
-	if (state->fundingTerminated)
+	// The report of the week funding stopped still shows, with the Senate's reason
+	if (state->fundingTerminated && state->previousWeekIncome < 0)
 	{
 		fw().stageQueueCommand({StageCmd::Command::POP});
 		return;
@@ -77,13 +78,14 @@ void WeeklyFundingScreen::begin()
 			neutralRatingThreshold = state->weekly_rating_rules.back().first;
 		}
 
-		const int availableGovFunds = government->balance / 2;
+		// Income adjustment is based on the income just paid
+		const int adjustment = (modifier == 0) ? 0 : currentIncome / modifier;
+		// Next week's income was already set at the end of the week, and the government may not
+		// have been able to afford all of it
+		const int nextIncome = player->income;
 
-		if (availableGovFunds < currentIncome)
+		if (nextIncome < currentIncome + adjustment)
 		{
-			// Reduce this week's income if government doesn't have enough funds
-			currentIncome = (availableGovFunds < 0) ? 0 : availableGovFunds;
-
 			ratingDescription = tr("Unfortunately the Senate has to limit X-COM funding due to the "
 			                       "poor state of government finances.");
 		}
@@ -104,13 +106,10 @@ void WeeklyFundingScreen::begin()
 			labelNextWeekIncome->Location.y -= 44;
 		}
 
-		// Income adjustment is still based on base player funding, not current one
-		const int adjustment = (modifier == 0) ? 0 : state->previousWeekIncome / modifier;
-
 		labelAdjustment->setText(
 		    format(tr("Funding adjustment> ${0}"), state->formatCurrency(adjustment)));
-		labelNextWeekIncome->setText(format(tr("Income for next week> ${0}"),
-		                                    state->formatCurrency(currentIncome + adjustment)));
+		labelNextWeekIncome->setText(
+		    format(tr("Income for next week> ${0}"), state->formatCurrency(nextIncome)));
 	}
 
 	labelCurrentIncome->setText(

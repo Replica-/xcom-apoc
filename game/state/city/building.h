@@ -10,12 +10,13 @@
 namespace OpenApoc
 {
 
-// In vanilla, 5 buildings were checked every 5 minutes.
-// This meant on different difficulty levels it took different time to check every building.
-// We round this to nearest 5 and make it decoupled from the amount of buildings
+// In vanilla (UFO2P.EXE 0x6f9b0), 5 buildings were checked every 5 minutes, so each building was
+// checked once every (number of buildings) minutes. The city maps CITYMAP1-5.BLD, one per
+// difficulty, have 68, 78, 84, 96 and 109 buildings. We keep those periods but decouple them from
+// the amount of buildings
 static const unsigned int TICKS_PER_DETECTION_ATTEMPT[5] = {
-    70 * TICKS_PER_MINUTE, 80 * TICKS_PER_MINUTE, 85 * TICKS_PER_MINUTE, 95 * TICKS_PER_MINUTE,
-    110 * TICKS_PER_MINUTE};
+    68 * TICKS_PER_MINUTE, 78 * TICKS_PER_MINUTE, 84 * TICKS_PER_MINUTE, 96 * TICKS_PER_MINUTE,
+    109 * TICKS_PER_MINUTE};
 static const unsigned int TICKS_DETECTION_TIMEOUT = 6 * TICKS_PER_HOUR;
 // How frequently building attack events are emitted
 static const unsigned int TICKS_ATTACK_EVENT_TIMEOUT = TICKS_PER_HOUR;

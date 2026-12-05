@@ -79,6 +79,75 @@ template <> const UString &StateObject<Agent>::getId(const GameState &state, con
 	return emptyString;
 }
 
+UString AgentGenerator::generateName(GameState &state, const AgentType &type,
+                                     AgentType::Gender gender) const
+{
+	if (nationality_first_names.empty() || nationality_second_names.empty())
+	{
+		auto firstNameList = first_names.find(gender);
+		if (firstNameList == first_names.end() || firstNameList->second.empty() ||
+		    second_names.empty())
+		{
+			return "";
+		}
+		return format("{0} {1}", pickRandom(state.rng, firstNameList->second),
+		              pickRandom(state.rng, second_names));
+	}
+
+	// As in the original game (UFO2P.EXE 0x63a10, called from 0x63990): pick a nationality for the
+	// surname; 30 times in 101 the first name comes from a random nationality instead. Types with a
+	// single gender (androids) can have any first name. A name already in use is drawn again.
+	std::vector<UString> nations;
+	for (auto &n : nationality_second_names)
+	{
+		if (!n.second.empty() && nationality_first_names.count(n.first))
+		{
+			nations.push_back(n.first);
+		}
+	}
+	if (nations.empty())
+	{
+		return "";
+	}
+	bool anyGender = type.gender_chance.size() <= 1;
+	std::set<UString> namesInUse;
+	// Only living agents count, as the original only compares with its agent slots in use
+	for (auto &a : state.agents)
+	{
+		if (!a.second->isDead())
+		{
+			namesInUse.insert(a.second->name);
+		}
+	}
+
+	UString name;
+	for (int attempt = 0; attempt < 100; attempt++)
+	{
+		auto nation = pickRandom(state.rng, nations);
+		auto firstNation =
+		    randBoundsInclusive(state.rng, 0, 100) < 30 ? pickRandom(state.rng, nations) : nation;
+		std::vector<UString> firstNames;
+		for (auto &g : nationality_first_names.at(firstNation))
+		{
+			if (anyGender || g.first == gender)
+			{
+				firstNames.insert(firstNames.end(), g.second.begin(), g.second.end());
+			}
+		}
+		if (firstNames.empty())
+		{
+			continue;
+		}
+		name = format("{0} {1}", pickRandom(state.rng, firstNames),
+		              pickRandom(state.rng, nationality_second_names.at(nation)));
+		if (!namesInUse.count(name))
+		{
+			break;
+		}
+	}
+	return name;
+}
+
 StateRef<Agent> AgentGenerator::createInitAgent(GameState &state, StateRef<Organisation> org,
                                                 AgentType::Role role) const
 {
@@ -116,17 +185,12 @@ StateRef<Agent> AgentGenerator::createAgent(GameState &state, StateRef<Organisat
 
 	if (type->playable)
 	{
-
-		auto firstNameList = this->first_names.find(agent->gender);
-		if (firstNameList == this->first_names.end())
+		agent->name = generateName(state, *type, agent->gender);
+		if (agent->name.empty())
 		{
 			LogError("No first name list for gender");
 			return nullptr;
 		}
-
-		auto firstName = pickRandom(state.rng, firstNameList->second);
-		auto secondName = pickRandom(state.rng, this->second_names);
-		agent->name = format("{0} {1}", firstName, secondName);
 	}
 	else
 	{
@@ -1589,6 +1653,8 @@ unsigned int Agent::getDaysInService(const GameState &state) const
 unsigned int Agent::getKills() const { return killCount; }
 
 unsigned int Agent::getMissions() const { return missionCount; }
+
+int Agent::getScore() const { return type->score + 2 * static_cast<int>(rank); }
 
 unsigned int Agent::getVictoryPoints(const GameState &state) const
 {

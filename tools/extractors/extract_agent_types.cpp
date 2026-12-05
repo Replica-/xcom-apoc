@@ -1048,6 +1048,7 @@ void InitialGameStateExtractor::extractAgentTypes(GameState &state) const
 		a->armor[BodyPart::LeftArm] = data.armor_left;
 		a->armor[BodyPart::Legs] = data.armor_leg;
 		a->armor[BodyPart::RightArm] = data.armor_right;
+		a->armorKind = data.unknown8;
 		a->damage_modifier = {
 		    &state, format("{0}{1}", DamageModifier::getPrefix(),
 		                   canon_string(data_t.damage_modifier_names->get(data.damage_modifier)))};

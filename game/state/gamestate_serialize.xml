@@ -98,6 +98,8 @@
     <name>AgentGenerator</name>
     <member>first_names</member>
     <member>second_names</member>
+    <member>nationality_first_names</member>
+    <member>nationality_second_names</member>
   </object>
   <object>
     <name>AgentBodyType</name>
@@ -145,6 +147,7 @@
     <member>allowsDirectControl</member>
     <member>aiType</member>
     <member>immuneToFatalWounds</member>
+    <member>armorKind</member>
     <member>infiltrationSpeed</member>
     <member>growthChance</member>
     <member>growthOptions</member>
@@ -420,6 +423,7 @@
     <value>MissionCompletedBuildingAlien</value>
     <value>GameWon</value>
     <value>GameLost</value>
+    <value>GameLostBankrupt</value>
     <value>None</value>
   </enum>
   <enum>
@@ -846,6 +850,7 @@
     <member>experience</member>
     <member>combatRating</member>
     <member>fatalWounds</member>
+    <member>naturalArmorWear</member>
     <member>healingBodyPart</member>
     <member>isHealing</member>
     <member>woundTicksAccumulated</member>
@@ -2132,5 +2137,6 @@
     <member>craftShotDownXCom</member>
     <member>incursions</member>
     <member>cityDamage</member>
+    <member>alienBuildingsDestroyed</member>
   </object>
 </openapoc_gamestate>

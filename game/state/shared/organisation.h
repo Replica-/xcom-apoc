@@ -12,14 +12,11 @@
 namespace OpenApoc
 {
 
-// Original game checked one org every 5 minutes, which resulted in 125 minutes per check
-// We are going to randomize accumulated ticks instead and check every 125 minutes,
-// this would provide the same frequency (and thus the same takeover chance) regardless
-// of how many orgs there are
-static const unsigned TICKS_PER_TAKEOVER_ATTEMPT = TICKS_PER_MINUTE * 125;
-
-// Chance that hirable agent is gone by the end of the day
-static const int CHANGE_HIREE_GONE = 33;
+// The original game (UFO2P.EXE 0x6fe10) checks one org slot every 5 minutes, cycling through
+// slots 2 to 61 of which only 2 to 26 are organisations, so each org is checked every 300 minutes
+// We randomize accumulated ticks instead and check every 300 minutes, which gives the same
+// frequency regardless of how many orgs there are
+static const unsigned TICKS_PER_TAKEOVER_ATTEMPT = TICKS_PER_MINUTE * 300;
 
 class Vehicle;
 class VehicleType;
@@ -150,6 +147,8 @@ class Organisation : public StateObject<Organisation>
 	void setRaidMissions(GameState &state, StateRef<City> city);
 	void updateMissions(GameState &state);
 	void updateHirableAgents(GameState &state);
+	// Each day some applicants for X-COM jobs give up waiting, as in the original game
+	static void updateLeavingApplicants(GameState &state);
 	void updateInfiltration(GameState &state);
 	void updateTakeOver(GameState &state, unsigned int ticks);
 	void updateVehicleAgentPark(GameState &state);

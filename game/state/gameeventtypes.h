@@ -117,6 +117,8 @@ enum class GameEventType
 	MissionCompletedBuildingAlien,
 	GameWon,
 	GameLost,
+	// X-COM is closed down for bad debts (the original's other defeat)
+	GameLostBankrupt,
 
 	None
 };

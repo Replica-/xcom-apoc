@@ -753,15 +753,20 @@ void Building::detect(GameState &state, bool forced)
 	}
 	if (!forced)
 	{
+		// As in the original game (UFO2P.EXE 0x6fa0d): one of the alien types present is picked
+		// to be spotted, each type as likely as the others (rand(0..100) < 100 / types so far),
+		// so a building with aliens is nearly always a candidate
 		bool alien_spotted = false;
 		int detectionValue = 0;
+		int typesSeen = 0;
 		for (auto &pair : current_crew)
 		{
 			if (pair.second == 0)
 			{
 				continue;
 			}
-			if (randBoundsExclusive(state.rng, 0, 100) < 100 / (pair.second + 1))
+			typesSeen++;
+			if (randBoundsInclusive(state.rng, 0, 100) < 100 / typesSeen)
 			{
 				alien_spotted = true;
 			}
@@ -773,11 +778,10 @@ void Building::detect(GameState &state, bool forced)
 		}
 		detectionValue *= function->detectionWeight - 2 * state.difficulty;
 		detectionValue /= 100;
-		if (owner->isRelatedTo(state.getAliens()) == Organisation::Relation::Allied)
-		{
-			detectionValue /= 2;
-		}
-		if (owner->isRelatedTo(state.getPlayer()) == Organisation::Relation::Hostile)
+		// Halved once if the owner is allied with the aliens or else hostile to X-COM, and again
+		// if it has been taken over
+		if (owner->isRelatedTo(state.getAliens()) == Organisation::Relation::Allied ||
+		    owner->isRelatedTo(state.getPlayer()) == Organisation::Relation::Hostile)
 		{
 			detectionValue /= 2;
 		}
@@ -785,7 +789,7 @@ void Building::detect(GameState &state, bool forced)
 		{
 			detectionValue /= 2;
 		}
-		if (randBoundsExclusive(state.rng, 0, 100) >= detectionValue - 10)
+		if (randBoundsInclusive(state.rng, 0, 100) >= detectionValue - 10)
 		{
 			return;
 		}
@@ -832,8 +836,6 @@ void Building::detect(GameState &state, bool forced)
 
 void Building::alienGrowth(GameState &state)
 {
-	// Aliens try to move
-	alienMovement(state);
 	// Calculate changes to building's crew
 	std::map<StateRef<AgentType>, int> change_crew;
 	for (auto &pair : current_crew)
@@ -879,6 +881,14 @@ void Building::alienGrowth(GameState &state)
 	{
 		current_crew[pair.first] += pair.second;
 	}
+	// As in the original game (UFO2P.EXE 0x6f5b3), each queenspawn in a building of the human city
+	// lays a multiworm egg every hour
+	StateRef<AgentType> queen = {&state, "AGENTTYPE_QUEENSPAWN"};
+	auto queens = current_crew.find(queen);
+	if (city.id != "CITYMAP_ALIEN" && queens != current_crew.end() && queens->second > 0)
+	{
+		current_crew[{&state, "AGENTTYPE_MULTIWORM_EGG"}] += queens->second;
+	}
 	// Disable detection if no aliens are there
 	detected = detected && hasAliens();
 }
@@ -889,15 +899,39 @@ void Building::alienMovement(GameState &state)
 	{
 		return;
 	}
-	// Run once when crew landed and once every hour after grow
-	// Pick 15 intact buildings within range of 15 tiles (counting from center to center)
+	// Run once when crew landed and once every hour after growth, as in the original game
+	// (UFO2P.EXE 0x6f830)
+	// For every alien type the share that moves is its move chance + random 0..30, the random
+	// part rolled once for the building
+	const int moveRoll = randBoundsInclusive(state.rng, 0, 30);
+	std::map<StateRef<AgentType>, int> moveAmounts;
+	int totalMoveAmount = 0;
+	for (auto &e : current_crew)
+	{
+		if (e.second == 0)
+		{
+			continue;
+		}
+		int moveAmount = e.second * (e.first->movementPercent + moveRoll) / 100;
+		if (moveAmount > 0)
+		{
+			moveAmounts[e.first] = moveAmount;
+			totalMoveAmount += moveAmount;
+		}
+	}
+	// Fewer than 3 aliens never move
+	if (totalMoveAmount < 3)
+	{
+		return;
+	}
+	// The destination is one of the first 15 intact buildings whose centre is less than 15 tiles
+	// away on both axes (UFO2P.EXE 0x6f600)
 	std::list<StateRef<Building>> neighbours;
 	for (auto &b : city->buildings)
 	{
 		auto distVec = bounds.p0 + bounds.p1 - b->bounds.p0 - b->bounds.p1;
 		distVec /= 2;
-		int distance = std::abs(distVec.x) + std::abs(distVec.y);
-		if (distance > 0 && distance <= 15)
+		if (&*b != this && std::abs(distVec.x) < 15 && std::abs(distVec.y) < 15 && b->isAlive())
 		{
 			neighbours.emplace_back(b);
 		}
@@ -910,44 +944,13 @@ void Building::alienMovement(GameState &state)
 	{
 		return;
 	}
-	// Pick one random of them
 	auto bld = pickRandom(state.rng, neighbours);
-	// For every alien calculate move percent as:
-	//   alien's move chance + random 0..30
-	// Calculate amount of moving aliens
-	std::map<StateRef<AgentType>, int> moveAmounts;
-	int totalMoveAmount = 0;
-	for (auto &e : current_crew)
-	{
-		if (e.second == 0)
-		{
-			continue;
-		}
-		int movePercent =
-		    std::min(100, e.first->movementPercent + randBoundsInclusive(state.rng, 0, 30));
-		int moveAmount = e.second * movePercent / 100;
-		if (moveAmount > 0)
-		{
-			moveAmounts[e.first] = moveAmount;
-			totalMoveAmount += moveAmount;
-		}
-	}
-	if (totalMoveAmount == 0)
-	{
-		return;
-	}
-	// Chance to move is:
-	//   15 + 3 * amount + 20 (if owner is friendly+ to aliens)
+	// Chance to move is 15 + 3 * amount, + 20 if this building's owner has been taken over or is
+	// allied with the aliens
 	int friendlyBonus = 0;
-	switch (bld->owner->isRelatedTo(state.getAliens()))
+	if (owner->takenOver || owner->isRelatedTo(state.getAliens()) == Organisation::Relation::Allied)
 	{
-		case Organisation::Relation::Friendly:
-		case Organisation::Relation::Allied:
-			friendlyBonus = 20;
-			break;
-		default:
-			friendlyBonus = 0;
-			break;
+		friendlyBonus = 20;
 	}
 	bool moving = randBoundsInclusive(state.rng, 0, 100) < 15 + 3 * totalMoveAmount + friendlyBonus;
 	if (!moving)
@@ -959,6 +962,7 @@ void Building::alienMovement(GameState &state)
 		current_crew[e.first] -= e.second;
 		bld->current_crew[e.first] += e.second;
 	}
+	detected = detected && hasAliens();
 	if (bld->base)
 	{
 		// Destroy base if its empty

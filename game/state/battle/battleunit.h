@@ -238,6 +238,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	int combatRating = 0;
 	// Fatal wounds for each body part
 	std::map<BodyPart, int> fatalWounds;
+	// How much of its type's natural armour each body part has lost in this battle
+	std::map<BodyPart, int> naturalArmorWear;
 	// Which body part is medikit used on
 	BodyPart healingBodyPart = BodyPart::Body;
 	// Is using a medikit
@@ -696,10 +698,14 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	bool applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
 	                 BodyPart bodyPart, DamageSource source,
 	                 StateRef<BattleUnit> attacker = nullptr);
+	// A stun hit of the given damage (already rolled), through shield and armour
+	void applyStunHit(GameState &state, int damage, StateRef<DamageType> damageType,
+	                  BodyPart bodyPart);
 	// Apply damage directly (after all calculations)
 	void applyDamageDirect(GameState &state, int damage, bool generateFatalWounds,
 	                       BodyPart fatalWoundPart, int stunPower,
-	                       StateRef<BattleUnit> attacker = nullptr, bool violent = true);
+	                       StateRef<BattleUnit> attacker = nullptr, bool violent = true,
+	                       int woundDamage = -1);
 	// Calculate chance of resisting psi-damage and apply damage to morale
 	void applyMoraleDamage(int moraleDamage, int psiAttackPower, GameState &state);
 

@@ -64,7 +64,12 @@ class BattleScore
 	int combatRating = 0;
 	int casualtyPenalty = 0;
 	int getLeadershipBonus();
+	// Score lost by killing units that aren't hostile (civilians, allies, X-COM's own). The
+	// debriefing shows it within the combat rating, but it is kept apart because the leadership
+	// bonus counts only the positive part, as in the original game (TACP.EXE 0x6029f, 0x2333a)
 	int friendlyFire = 0;
+	// The combat rating as the debriefing shows it
+	int getCombatRating() const { return combatRating + friendlyFire; }
 	int liveAlienCaptured = 0;
 	int equipmentCaptured = 0;
 	int equipmentLost = 0;

@@ -2,88 +2,89 @@
 #include "game/state/gamestate.h"
 #include "library/xorshift.h"
 #include <algorithm>
-#include <cmath>
-
-namespace
-{
-// Match Lua's `math.round(x) = math.floor(x + 0.5)`: for the non-negative values this
-// code deals with, round-half-away-from-zero (std::lround) is equivalent.
-inline int roundToInt(float v) { return static_cast<int>(std::lround(v)); }
-} // namespace
 
 namespace OpenApoc
 {
-bool EconomyInfo::update(GameState &state, const bool xcom)
+
+// The weekly market, as in the original game (UFO2P.EXE 0x96a20 for stock, 0x96b80 for prices,
+// both called from the weekly finances at 0x94cc9). Each item's record holds the week it becomes
+// available (0 for items X-COM makes), base price, minimum and maximum stock, current price and
+// current stock.
+bool EconomyInfo::update(GameState &state, const bool)
 {
 	if (currentPrice == 0)
 	{
 		currentPrice = basePrice;
 	}
-	// According to Wong's Guide, let's hope he's not wong here as he often is, lol
 	const int week = static_cast<int>(state.gameTime.getWeek());
-	if (weekAvailable > week)
+
+	// Stock (0x96ab0). Items on sale restock to a random level up to their average stock plus what
+	// is left, kept between the minimum and maximum
+	if (weekAvailable > 0 && weekAvailable <= week)
 	{
-		return false;
+		const int previousStock = currentStock;
+		const int averageStock = (minStock + maxStock) / 2;
+		currentStock = randBoundsInclusive(state.rng, 0, averageStock + currentStock);
+		currentStock = std::max(minStock, std::min(maxStock, currentStock));
+		lastStock += currentStock - previousStock;
 	}
-	// Depends if X-Com produced or not
-	if (xcom)
+	// Items with no minimum stock (what X-COM sells to the market) sell off: 1/8 every week, then
+	// 1/5 more on a roll above 40 and 1/3 more on a roll above 70
+	if (currentStock != 0 && minStock == 0)
 	{
-		// Stock update
-		const int soldThisWeek = std::max(0, currentStock - lastStock);
-		lastStock = currentStock;
-		const int rnd = randBoundsExclusive(state.rng, 0, 100);
-		if (rnd < 30)
+		currentStock -= currentStock / 8;
+		const int roll = randBoundsInclusive(state.rng, 0, 100);
+		if (roll > 40)
 		{
-			currentStock = roundToInt(lastStock * 80.0f / 100.0f);
+			currentStock -= currentStock / 5;
 		}
-		else if (rnd < 60)
+		if (roll > 70)
 		{
-			currentStock = roundToInt(lastStock * 66.0f / 100.0f);
+			currentStock -= currentStock / 3;
 		}
-		// Price update: multiplier is a percentage, computed in float to match Lua.
-		if (soldThisWeek > 2 * maxStock)
-		{
-			currentPrice =
-			    roundToInt(currentPrice * randBoundsInclusive(state.rng, 85, 95) / 100.0f);
-		}
-		else if (soldThisWeek > maxStock)
-		{
-			currentPrice =
-			    roundToInt(currentPrice * randBoundsInclusive(state.rng, 90, 95) / 100.0f);
-		}
-		else if (soldThisWeek > maxStock / 2)
-		{
-			currentPrice =
-			    roundToInt(currentPrice * randBoundsInclusive(state.rng, 95, 97) / 100.0f);
-		}
-		currentPrice = roundToInt(clamp(static_cast<float>(currentPrice), basePrice / 2.0f,
-		                                static_cast<float>(basePrice)));
 	}
-	// Produced by someone else
-	else if (weekAvailable != 0)
+
+	// Price (0x96c10)
+	int percent = 100;
+	if (weekAvailable != 0)
 	{
-		// Stock update
-		lastStock = currentStock;
-		const int averageStock = roundToInt((minStock + maxStock) / 2.0f);
-		currentStock =
-		    clamp(randBoundsInclusive(state.rng, 0, averageStock + lastStock), minStock, maxStock);
-		// Price update
-		if (week > 1)
+		// Items on sale: up to 3% dearer when stock is short of the average, cheaper when above
+		if (minStock > 0)
 		{
-			if (currentStock > averageStock)
+			const int averageStock = (minStock + maxStock) / 2;
+			if (averageStock > currentStock)
 			{
-				currentPrice =
-				    roundToInt(currentPrice * randBoundsInclusive(state.rng, 97, 100) / 100.0f);
+				percent = 100 + std::min(averageStock - currentStock, 3);
 			}
-			if (currentStock < averageStock)
+			else if (averageStock < currentStock)
 			{
-				currentPrice =
-				    roundToInt(currentPrice * randBoundsInclusive(state.rng, 100, 103) / 100.0f);
+				percent = 100 - std::min(currentStock - averageStock, 3);
 			}
-			currentPrice = roundToInt(
-			    clamp(static_cast<float>(currentPrice), basePrice * 0.5f, basePrice * 2.0f));
 		}
 	}
+	else
+	{
+		// Items X-COM makes only get cheaper, the more of them the market holds
+		int drop = 0;
+		if (maxStock / 2 <= currentStock)
+		{
+			drop = 3 + randBoundsInclusive(state.rng, 0, 2);
+		}
+		if (maxStock <= currentStock)
+		{
+			drop = 5 + randBoundsInclusive(state.rng, 0, 5);
+		}
+		if (2 * maxStock <= currentStock)
+		{
+			drop = 10 + randBoundsInclusive(state.rng, 0, 5);
+		}
+		percent = 100 - drop;
+	}
+	currentPrice = currentPrice * percent / 100;
+	// Never below half or above twice the base price
+	currentPrice = std::max(currentPrice, basePrice / 2);
+	currentPrice = std::min(currentPrice, basePrice * 2);
+
 	return week != 1 && week == weekAvailable;
 }
 } // namespace OpenApoc

@@ -159,9 +159,18 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 					// Legs are default already
 				}
 				// Apply
-				u->applyDamage(state, damage, damageType,
-				               u->determineBodyPartHit(damageType, cposition, velocity),
-				               DamageSource::Impact, ownerUnit);
+				const auto bodyPart = u->determineBodyPartHit(damageType, cposition, velocity);
+				u->applyDamage(state, damage, damageType, bodyPart, DamageSource::Impact,
+				               ownerUnit);
+				// As in the original game (TACP.EXE 0x7d656): a blast over 8 also deals a
+				// stun hit of an eighth of its power, through shield and armour, to a unit it
+				// didn't kill
+				if (damageType->explosive &&
+				    damageType->effectType == DamageType::EffectType::None && damage > 8 &&
+				    !u->isDead())
+				{
+					u->applyStunHit(state, damage / 8, {&state, "DAMAGETYPE_STUN"}, bodyPart);
+				}
 			}
 			else if (obj->getType() == TileObject::Type::Item)
 			{

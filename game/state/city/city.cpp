@@ -27,6 +27,9 @@
 namespace OpenApoc
 {
 
+// Most a vehicle can be repaired in an hour, in a repair bay or at an organisation's building
+static const int VEHICLE_REPAIR_MAX = 12;
+
 // An ordered list of the types drawn in each layer
 // Within the same layer these are ordered by a calculated z based on the 'center' position
 static std::vector<std::set<TileObject::Type>> layerMap = {
@@ -469,9 +472,15 @@ void City::generatePortals(GameState &state)
 
 void City::updateInfiltration(GameState &state)
 {
+	// As in the original game, aliens in every building grow (UFO2P.EXE 0x6f3c0), then aliens in
+	// every building may move (0x6f800)
 	for (auto &b : buildings)
 	{
 		b->alienGrowth(state);
+	}
+	for (auto &b : buildings)
+	{
+		b->alienMovement(state);
 	}
 }
 
@@ -673,10 +682,17 @@ void City::repairVehicles(GameState &state [[maybe_unused]])
 {
 	for (auto &b : buildings)
 	{
-		// Players get repaired according to facilities
+		// X-COM's vehicles are repaired in repair bays, as in the original game (UFO2P.EXE
+		// 0x6ca40): every hour, each damaged vehicle at the base gains
+		// 12 x repair bays / damaged vehicles, at least 1 and at most 12. A bay's 12 points are its
+		// capacity, so this is capacity / damaged vehicles.
 		if (b->base)
 		{
 			int repairPoints = b->base->getCapacityTotal(FacilityType::Capacity::Repair);
+			if (repairPoints == 0)
+			{
+				continue;
+			}
 			std::list<StateRef<Vehicle>> vehiclesToRepair;
 			for (auto &v : b->currentVehicles)
 			{
@@ -687,24 +703,12 @@ void City::repairVehicles(GameState &state [[maybe_unused]])
 			}
 			if (!vehiclesToRepair.empty())
 			{
-				int repairPerVehicle = std::max(1, repairPoints / (int)vehiclesToRepair.size());
-				// Twice since we can have a situation like 1 repair bay and 7 vehicles,
-				// in this case we repair them for 1 and we have 5 points remaining
-				// which we assign again
-				for (int i = 0; i < 2; i++)
+				int repairPerVehicle =
+				    std::clamp(repairPoints / (int)vehiclesToRepair.size(), 1, VEHICLE_REPAIR_MAX);
+				for (auto &v : vehiclesToRepair)
 				{
-					for (auto &v : vehiclesToRepair)
-					{
-						if (repairPoints == 0)
-						{
-							break;
-						}
-						int repair = std::min(std::min(repairPoints, repairPerVehicle),
-						                      v->getMaxHealth() - v->getHealth());
-						auto veh = v;
-						veh->health += repair;
-						repairPoints -= repair;
-					}
+					auto veh = v;
+					veh->health += std::min(repairPerVehicle, v->getMaxHealth() - v->getHealth());
 				}
 			}
 		}
@@ -715,7 +719,7 @@ void City::repairVehicles(GameState &state [[maybe_unused]])
 			{
 				if (v->homeBuilding == v->currentBuilding)
 				{
-					int repair = std::min(12, v->getMaxHealth() - v->getHealth());
+					int repair = std::min(VEHICLE_REPAIR_MAX, v->getMaxHealth() - v->getHealth());
 					auto veh = v;
 					veh->health += repair;
 				}

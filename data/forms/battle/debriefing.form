@@ -154,6 +154,18 @@
         <alignment horizontal="left" vertical="top"/>
         <font>smalfont</font>
       </label>
+      <label id="PROMOTION_6">
+        <position x="98" y="434"/>
+        <size width="280" height="24"/>
+        <alignment horizontal="left" vertical="top"/>
+        <font>smalfont</font>
+      </label>
+      <label id="PROMOTION_7">
+        <position x="98" y="458"/>
+        <size width="280" height="22"/>
+        <alignment horizontal="left" vertical="top"/>
+        <font>smalfont</font>
+      </label>
       <graphicbutton id="BUTTON_OK">
         <position x="604" y="445"/>
         <size width="50" height="48"/>

@@ -254,6 +254,10 @@ class Agent : public StateObject<Agent>,
 	unsigned int getKills() const;
 	unsigned int getMissions() const;
 	unsigned int getVictoryPoints(const GameState &state) const;
+	// What the unit is worth in a battle's score (killed, lost or left behind): its type's score,
+	// plus 2 for each promotion, as in the original game (TACP.EXE 0xb296b raises the unit's score
+	// by 2 on promotion and UFO2P.EXE keeps it with the agent)
+	int getScore() const;
 	unsigned int getMedalTier(const GameState &state) const;
 
 	void incrementMissionCount();
@@ -267,9 +271,16 @@ class AgentGenerator
 {
   public:
 	AgentGenerator() = default;
-	// FIXME: I think there should be some kind of 'nationality' stuff going on here
+	// Used only when there are no nationalities
 	std::map<AgentType::Gender, std::list<UString>> first_names;
 	std::list<UString> second_names;
+	// Names by nationality, as in the original game: a surname and usually a first name of the
+	// same nationality. Keyed by nationality.
+	std::map<UString, std::map<AgentType::Gender, std::list<UString>>> nationality_first_names;
+	std::map<UString, std::list<UString>> nationality_second_names;
+
+	// A name for a new agent of this type and gender, not already in use if possible
+	UString generateName(GameState &state, const AgentType &type, AgentType::Gender gender) const;
 
 	// Create an agent of specified role available at the beginning of the game
 	StateRef<Agent> createInitAgent(GameState &state, StateRef<Organisation> org,

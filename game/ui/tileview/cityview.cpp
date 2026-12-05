@@ -4491,16 +4491,23 @@ bool CityView::handleGameStateEvent(Event *e)
 		{
 			setUpdateSpeed(CityUpdateSpeed::Pause);
 			auto message_box = mksp<MessageBox>(
-			    tr("VICTORY"), gameEvent->message(), MessageBox::ButtonOptions::Ok, []()
+			    tr("THE ALIENS ARE DEFEATED"),
+			    format("{0}\n\n{1}{2}", gameEvent->message(), tr("Final Score> "),
+			           state->totalScore.getFinalScore()),
+			    MessageBox::ButtonOptions::Ok, []()
 			    { fw().stageQueueCommand({StageCmd::Command::REPLACEALL, mksp<MainMenu>()}); });
 			fw().stageQueueCommand({StageCmd::Command::PUSH, message_box});
 		}
 		break;
 		case GameEventType::GameLost:
+		case GameEventType::GameLostBankrupt:
 		{
 			setUpdateSpeed(CityUpdateSpeed::Pause);
 			auto message_box = mksp<MessageBox>(
-			    tr("DEFEAT"), gameEvent->message(), MessageBox::ButtonOptions::Ok, []()
+			    tr("X-COM IS DEFEATED"),
+			    format("{0}\n\n{1}{2}", gameEvent->message(), tr("Final Score> "),
+			           state->totalScore.getFinalScore()),
+			    MessageBox::ButtonOptions::Ok, []()
 			    { fw().stageQueueCommand({StageCmd::Command::REPLACEALL, mksp<MainMenu>()}); });
 			fw().stageQueueCommand({StageCmd::Command::PUSH, message_box});
 		}

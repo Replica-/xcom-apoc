@@ -64,8 +64,14 @@ class GameScore
 	int craftShotDownXCom = 0;
 	int incursions = 0;
 	int cityDamage = 0;
+	// The original's 8th category (UFO2P.EXE 0xb402b): raids won in the alien dimension
+	int alienBuildingsDestroyed = 0;
 
+	// All 8 categories, as on the score screen and for the Senate's rating
 	int getTotal() const;
+	// The final score on the end screens, which the original (0x60cd2) sums over the first 7
+	// categories only
+	int getFinalScore() const;
 	void reset();
 	//	UString getText();
 };

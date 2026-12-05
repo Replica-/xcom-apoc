@@ -73,6 +73,8 @@ void ScoreScreen::setScoreMode()
 		    ->setText(format("{0}", state->weekScore.incursions));
 		formScore->findControlTyped<Label>("DAMAGE_W")
 		    ->setText(format("{0}", state->weekScore.cityDamage));
+		formScore->findControlTyped<Label>("ALIEN_BUILDINGS_W")
+		    ->setText(format("{0}", state->weekScore.alienBuildingsDestroyed));
 		formScore->findControlTyped<Label>("TOTAL_W")->setText(
 		    format("{0}", state->weekScore.getTotal()));
 
@@ -90,6 +92,8 @@ void ScoreScreen::setScoreMode()
 		    ->setText(format("{0}", state->totalScore.incursions));
 		formScore->findControlTyped<Label>("DAMAGE_T")
 		    ->setText(format("{0}", state->totalScore.cityDamage));
+		formScore->findControlTyped<Label>("ALIEN_BUILDINGS_T")
+		    ->setText(format("{0}", state->totalScore.alienBuildingsDestroyed));
 		formScore->findControlTyped<Label>("TOTAL_T")->setText(
 		    format("{0}", state->totalScore.getTotal()));
 	}
@@ -111,7 +115,7 @@ void ScoreScreen::setFinanceMode()
 		int soldiers = 0, biochemists = 0, engineers = 0, physicists = 0;
 		for (auto &a : state->agents)
 		{
-			if (a.second->owner == state->getPlayer())
+			if (a.second->owner == state->getPlayer() && !a.second->isDead())
 			{
 				switch (a.second->type->role)
 				{
@@ -171,6 +175,11 @@ void ScoreScreen::setFinanceMode()
 		{
 			for (auto &f : b.second->facilities)
 			{
+				// Facilities still being built cost nothing, as in the weekly upkeep
+				if (f->buildTime > 0)
+				{
+					continue;
+				}
 				basesCosts += f->type->weeklyCost;
 			}
 		}
