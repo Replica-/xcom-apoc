@@ -2,6 +2,8 @@
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/city/city.h"
+#include "game/state/shared/doodad.h"
+#include <glm/geometric.hpp>
 #include "game/state/city/vehicle.h"
 #include "game/state/city/vehiclemission.h"
 #include "game/state/gamestate.h"
@@ -90,6 +92,57 @@ static bool test_attack_mission_ends_when_target_leaves_city(sp<GameState> state
 	return true;
 }
 
+// As in the original (UFO2P.EXE 0x6d9c0): a craft doesn't come out of a gate while another
+// craft is where it would appear, and it keeps waiting for the same gate
+static bool test_exit_gate_blocked(sp<GameState> state)
+{
+	LogInfo("Testing a craft waits while its exit gate is blocked...");
+
+	StateRef<City> cityHuman{state.get(), UString("CITYMAP_HUMAN")};
+	if (cityHuman->portals.size() < 2)
+	{
+		LogError("Expected the human city to have its gates");
+		return false;
+	}
+	StateRef<VehicleType> ufoType{state.get(), UString("VEHICLETYPE_ALIEN_ASSAULT_SHIP")};
+	const auto gate = cityHuman->portals[1]->getPosition();
+	auto blocker = cityHuman->placeVehicle(*state, ufoType, state->getAliens(), gate, 0.0f);
+	auto arriving =
+	    cityHuman->placeVehicle(*state, ufoType, state->getAliens(), {20, 20, 8}, 0.0f);
+	if (!blocker || !arriving)
+	{
+		LogError("Failed to place the craft");
+		return false;
+	}
+
+	arriving->dimensionGate = 1;
+	if (arriving->chooseExitGate(*state) != 1)
+	{
+		LogError("Expected the craft to keep its linked gate");
+		return false;
+	}
+	if (!arriving->exitGateBlocked(*state, 1))
+	{
+		LogError("Expected gate 1 to be blocked by the craft sitting in it");
+		return false;
+	}
+	if (arriving->exitGateBlocked(*state, 0) &&
+	    glm::length(cityHuman->portals[0]->getPosition() - gate) > 4.0f)
+	{
+		LogError("Expected gate 0 to be free");
+		return false;
+	}
+	blocker->setPosition(gate + Vec3<float>{10.0f, 10.0f, 0.0f});
+	if (arriving->exitGateBlocked(*state, 1))
+	{
+		LogError("Expected gate 1 to be free once the craft moved away");
+		return false;
+	}
+
+	LogInfo("Exit gate test passed");
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -132,6 +185,12 @@ int main(int argc, char **argv)
 	if (!test_attack_mission_ends_when_target_leaves_city(state))
 	{
 		LogError("AttackVehicle dimension-gate test failed");
+		return EXIT_FAILURE;
+	}
+
+	if (!test_exit_gate_blocked(state))
+	{
+		LogError("Exit gate test failed");
 		return EXIT_FAILURE;
 	}
 

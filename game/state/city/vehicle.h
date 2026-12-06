@@ -256,6 +256,11 @@ class Vehicle : public StateObject<Vehicle>,
 
 	/* leave the building and put vehicle into the city */
 	void leaveDimensionGate(GameState &state);
+	// Picks the gate this craft will come out of, if it hasn't one yet: the one linked to the
+	// gate it went in by, or a random one (UFO2P.EXE 0x6d694)
+	int chooseExitGate(GameState &state);
+	// Whether another craft is where this one would come out of the gate (0x6d9c0, 0x5e3c0)
+	bool exitGateBlocked(GameState &state, int gate) const;
 	/* 'enter' the vehicle into a building*/
 	void enterDimensionGate(GameState &state);
 	/* leave the building and put vehicle into the city */

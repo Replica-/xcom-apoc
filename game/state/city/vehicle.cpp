@@ -1554,6 +1554,47 @@ VehicleMover::~VehicleMover() = default;
 
 Vehicle::~Vehicle() = default;
 
+int Vehicle::chooseExitGate(GameState &state)
+{
+	if (city->portals.empty())
+	{
+		return -1;
+	}
+	if (dimensionGate < 0 || dimensionGate >= (int)city->portals.size())
+	{
+		dimensionGate = randBoundsInclusive(state.rng, 0, (int)city->portals.size() - 1);
+	}
+	return dimensionGate;
+}
+
+bool Vehicle::exitGateBlocked(GameState &state, int gate) const
+{
+	if (gate < 0 || gate >= (int)city->portals.size())
+	{
+		return false;
+	}
+	// The original looks for a craft on any tile this one's type would take up at the gate
+	const auto at = city->portals[gate]->getPosition();
+	const auto mySize = Vec3<float>(type->size.at(type->getVoxelMapFacing(0.0f)));
+	for (auto &pair : state.vehicles)
+	{
+		auto &other = pair.second;
+		if (other.get() == this || other->city != city || !other->tileObject)
+		{
+			continue;
+		}
+		const auto itsSize =
+		    Vec3<float>(other->type->size.at(other->type->getVoxelMapFacing(other->facing)));
+		const auto gap = glm::abs(other->position - at);
+		const auto reach = (mySize + itsSize) / 2.0f;
+		if (gap.x < reach.x && gap.y < reach.y && gap.z < reach.z)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void Vehicle::leaveDimensionGate(GameState &state)
 {
 	// No portals to leave from. return here
@@ -1562,11 +1603,7 @@ void Vehicle::leaveDimensionGate(GameState &state)
 		return;
 	}
 	// The gate linked to the one it went in by, otherwise any
-	int gate = dimensionGate;
-	if (gate < 0 || gate >= (int)city->portals.size())
-	{
-		gate = randBoundsInclusive(state.rng, 0, (int)city->portals.size() - 1);
-	}
+	int gate = chooseExitGate(state);
 	dimensionGate = -1;
 	auto initialPosition = city->portals[gate]->getPosition();
 	auto initialFacing = 0.0f;

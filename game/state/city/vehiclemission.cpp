@@ -2675,6 +2675,12 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 					{
 						return;
 					}
+					// While another craft is where it would come out, it waits for the same gate
+					// (UFO2P.EXE 0x6d9c0 for UFOs, 0x6eef0 for X-COM's craft)
+					if (v.exitGateBlocked(state, v.chooseExitGate(state)))
+					{
+						return;
+					}
 					v.leaveDimensionGate(state);
 					// Back home a craft returns to base; in the alien city it heads for the
 					// first open alien building, or else wanders up to 5 tiles from the gate
