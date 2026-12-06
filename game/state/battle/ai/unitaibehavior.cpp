@@ -1153,8 +1153,17 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 				}
 				else
 				{
-					// The duck and pop (0x6a730) first, then the spot and the sidestep
-					thinkCover(state, u, target, armed);
+					// The duck and pop (0x6a730) first, then the spot and the sidestep. It runs
+					// only when the unit isn't stepping out (+0x2a8), and is already up or
+					// ducked (+0x2a9) or at its spot with the hold running (0x661ba; at the
+					// spot 0x66d30 tops the hold up first whenever there's a target)
+					bool atSpot = u.aiSpotSet && pos == u.aiSpot;
+					if (peekState == PeekState::None &&
+					    (coverState != CoverState::Idle ||
+					     (atSpot && (spotPasses > 0 || target))))
+					{
+						thinkCover(state, u, target, armed);
+					}
 					movement = thinkNormal(state, u, target, armed);
 				}
 				break;

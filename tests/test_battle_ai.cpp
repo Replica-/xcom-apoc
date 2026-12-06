@@ -182,6 +182,13 @@ bool placeBehindCover(GameState &state, Battle &battle, sp<BattleUnit> agent,
 						{
 							continue;
 						}
+						// The original only ducks and pops at the unit's spot (0x661ba), so
+						// the spot search must pick this tile
+						UnitAIBehavior::findSpot(state, *agent, alien, false);
+						if (!agent->aiSpotSet || agent->aiSpot != p)
+						{
+							continue;
+						}
 						printf("    agent at %d,%d,%d facing %d,%d behind cover %d, alien %d "
 						       "tiles on; pops to %s\n",
 						       x, y, z, d.x, d.y, cover, k, stanceName(stance));
