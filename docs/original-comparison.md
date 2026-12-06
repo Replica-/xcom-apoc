@@ -46,7 +46,7 @@ OpenApoc's "More Options" (`OpenApoc.NewFeature`) turns these non-original behav
 | GravliftSounds | on | Check against the original |
 | DebugCommandsVisible | on | No debug commands |
 
-Some defaults of 5 and 10% in `OpenApoc.Mod` (MaxTileRepair, SceneryRepairCostFactor) are tuned values that are not taken from the original game. They need checking against it.
+`OpenApoc.Mod`'s MaxTileRepair and SceneryRepairCostFactor (5 and 10%) belonged to OpenApoc's nightly repair, which no longer runs: buildings are now rebuilt by the original's rules (see #1141 under Cityscape). They are only used by the debug repair key.
 
 ## 2. Gaps and behaviour differences, by area
 
@@ -998,7 +998,10 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 - **Type order:** probe, scout, transporter, fast attack ship, destroyer, assault ship, bomber, escort, battleship, mothership.
 - **Launching a UFO mission** (0x6d14b) needs enough of each type and subtracts them.
 - **OpenApoc's `ufo_growth_lists.xml` matches the table row for row** (`UFO_GROWTH_n` is row n − 1, and `UFO_GROWTH_DEFAULT` is row 15) and the caps. Not changed.
-- **Not settled:** at a new game the original zeroes the counts and sets the week counter to 1 (0x6cfe7), and the weekly routine increments it before growing. So the first growth there uses row 1. OpenApoc grows row 0 (9 probes, 9 scouts) at the start instead. Whether start-up data fills the counts in the original hasn't been checked, so this is left as it is.
+- **The first week, not a difference:** the game reset (0x14a30, which ends in 0x6cdd0) zeroes the counts and sets the week counter (0xe0e7c) to 1. The new-game routine (0xba360, from the new-game menu at 0xba2cc and 0xba32b) then sets the clock to Tuesday 7 March 2084 at 12:00, sets the week counter to 1 again and runs the growth once (0xba4a7). That growth uses row 0, so a new game starts with 9 probes and 9 scouts.
+  - **Later weeks:** the week rolls over when the day-of-week counter (0xd4d64, 1 at the start) wraps from 6 to 0, which is on Mondays. Both weekly paths add 1 to the week counter before growing (0x11c14 → 0x4ab24, 0x4acc9 → 0x4ace7). So Monday 13 March uses row 1, and week 16 onwards uses row 15.
+  - **OpenApoc does the same:** `GameState::startGame` runs `updateEndOfWeek` at midday on 7 March 2084 with `getWeek()` = 1 (`UFO_GROWTH_1`, row 0), and each Monday after that uses `UFO_GROWTH_<week>`, with `UFO_GROWTH_DEFAULT` from week 16. Its first UFO launch also comes 10 to 12 hours in, as the original's timer (0x6cf95: 36000 seconds plus `random(7200)`).
+  - 0xba4c0, the other caller of the growth, is a debug screen that runs it for weeks 1 to 16 and shows the counts.
 
 ### City combat (0x59b70 weapons, 0x59e20 firing at a craft, 0x5bda0 accuracy)
 
@@ -1163,7 +1166,7 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 
 ### Score categories (0xe0c5c, 8 pairs of week and total)
 
-- **Categories:** the original keeps 8 score categories. The 8th, "Alien Buildings Destroyed", is missing from OpenApoc.
+- **Categories:** the original keeps 8 score categories. The 8th, "Alien Buildings Destroyed", was missing from OpenApoc.
 - **Values:** winning a raid on an alien building adds a value for its function to that category (0xb402b, table at 0x1304d8):
 
   | Building | Score |
