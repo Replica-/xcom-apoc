@@ -22,6 +22,8 @@
 #include "game/state/city/city.h"
 #include "game/state/city/economyinfo.h"
 #include "game/state/city/facility.h"
+#include "game/state/city/scenery.h"
+#include "game/state/rules/city/scenerytiletype.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/aequipmenttype.h"
@@ -1400,17 +1402,40 @@ void testSquadSides()
 	check(Battle::getSpawnBlockSides({20, 20, 0}, {24, 24, 1}, mapSize) == 0,
 	      "a block in the middle is on no side");
 
-	// TACP.EXE 0xa3fd0: a free allowed side each, then shared
+	check(Battle::getSpawnBlockSides({0, 0, 0}, {4, 4, 1}, mapSize, true) == (1 | 8),
+	      "with one squad a corner block is on both its sides");
+
+	// TACP.EXE 0xa3fd0: a free allowed side each, searched north, south, east, west
 	int used = 0;
 	int first = Battle::pickSquadSide(1 | 4, used, 0);
 	int second = Battle::pickSquadSide(1 | 4, used, 0);
 	check(first == 1 && second == 4, "two squads take the two allowed sides");
 	int third = Battle::pickSquadSide(1 | 4, used, 3);
-	check(third == 1 || third == 4, "a third squad shares an allowed side");
+	check(third == 0, "a third squad gets no side");
 	int none = 0;
 	check(Battle::pickSquadSide(0, none, 2) == 0, "no side when the map allows none");
 	used = 0;
-	check(Battle::pickSquadSide(15, used, 2) == 4, "the search starts at the random side");
+	check(Battle::pickSquadSide(15, used, 1) == 4, "slot 1 is the south side");
+	used = 0;
+	check(Battle::pickSquadSide(15, used, 2) == 2, "slot 2 is the east side");
+
+	// TACP.EXE 0xa40b0: on to the next free side, allowed or not, giving the old one up
+	used = 1 | 4;
+	check(Battle::handOverSquadSide(used, 1) == 2 && used == (4 | 2),
+	      "north hands over to east past the taken south side");
+	used = 1 | 4 | 2;
+	check(Battle::handOverSquadSide(used, 0) == 8, "a squad with no side takes the free one");
+	used = 15;
+	check(Battle::handOverSquadSide(used, 8) == -1 && used == 7, "no free side: -1");
+
+	// TACP.EXE 0x4f190: 8 directions, 0 north, clockwise, split at a slope of 2
+	check(Battle::originalDirection(0, -5) == 0 && Battle::originalDirection(5, -5) == 1 &&
+	          Battle::originalDirection(5, 0) == 2 && Battle::originalDirection(5, 5) == 3 &&
+	          Battle::originalDirection(0, 5) == 4 && Battle::originalDirection(-5, 5) == 5 &&
+	          Battle::originalDirection(-5, 0) == 6 && Battle::originalDirection(-5, -5) == 7,
+	      "the 8 directions");
+	check(Battle::originalDirection(2, -5) == 0 && Battle::originalDirection(3, -5) == 1,
+	      "north turns north-east past a slope of 2");
 }
 
 void testMassAttack(GameState &state)
@@ -1841,6 +1866,75 @@ void testSectorLayout(GameState &state)
 	check(tidy, "laid-out sectors stay on the map and never overlap");
 }
 
+// Craft between dimensions (UFO2P.EXE 0x3ac90 entering, 0x6eef0 arriving)
+void testGateTravel(GameState &state)
+{
+	std::cout << "Travel through the gates:\n";
+	check(Vehicle::ticksToDimensionArrival(0) == TICKS_PER_DAY &&
+	          Vehicle::ticksToDimensionArrival(TICKS_PER_DAY - 1) == 1 &&
+	          Vehicle::ticksToDimensionArrival(3 * TICKS_PER_DAY + 100) == TICKS_PER_DAY - 100,
+	      "a craft comes out at the start of the next day");
+
+	auto alienCity = StateRef<City>{&state, "CITYMAP_ALIEN"};
+	auto human = StateRef<City>{&state, "CITYMAP_HUMAN"};
+	check(alienCity->initial_portals.front() == Vec3<int>{94, 43, 9},
+	      "alien gate 0 is the original's slot 0, linked to human gate 0");
+
+	// Which alien building an arriving craft heads for
+	std::vector<std::pair<StateRef<ResearchTopic>, unsigned>> saved;
+	auto complete = [&](const UString &id)
+	{
+		StateRef<ResearchTopic> t = {&state, id};
+		saved.emplace_back(t, t->man_hours_progress);
+		t->man_hours_progress = t->man_hours;
+	};
+	auto topicOf = [](StateRef<Building> b) { return b ? b->accessTopic.id : UString("none"); };
+	bool noneAtFirst = !Vehicle::nextAlienBuilding(state, alienCity);
+	complete("RESEARCH_ALIEN_BUILDING_0");
+	auto first = Vehicle::nextAlienBuilding(state, alienCity);
+	complete("RESEARCH_UNLOCK_ALIEN_BUILDING_1");
+	auto afterWin = Vehicle::nextAlienBuilding(state, alienCity);
+	complete("RESEARCH_ALIEN_BUILDING_1");
+	auto second = Vehicle::nextAlienBuilding(state, alienCity);
+	printf("    %s, then %s after its mission, then %s\n", topicOf(first).c_str(),
+	       topicOf(afterWin).c_str(), topicOf(second).c_str());
+	for (auto it = saved.rbegin(); it != saved.rend(); it++)
+	{
+		it->first->man_hours_progress = it->second;
+	}
+	check(noneAtFirst && topicOf(first) == "RESEARCH_ALIEN_BUILDING_0" && !afterWin &&
+	          topicOf(second) == "RESEARCH_ALIEN_BUILDING_1",
+	      "an arriving craft heads for the first researched building whose mission isn't won");
+
+	// A craft chasing one that dies stops, and goes home once no alien craft is left
+	auto hawk = human->placeVehicle(state, {&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"},
+	                                state.getPlayer(), Vec3<float>{60.5f, 60.5f, 9.5f});
+	auto ufo = human->placeVehicle(state, {&state, "VEHICLETYPE_ALIEN_PROBE"}, state.getAliens(),
+	                               Vec3<float>{60.5f, 70.5f, 9.5f});
+	if (!hawk || !ufo)
+	{
+		check(false, "placed a Hawk and a UFO");
+		return;
+	}
+	hawk->setMission(state,
+	                 VehicleMission::attackVehicle(state, *hawk, StateRef<Vehicle>{&state, ufo}));
+	bool otherAliens = false;
+	for (auto &v : state.vehicles)
+	{
+		otherAliens = otherAliens || (v.second != ufo && v.second->owner == state.getAliens() &&
+		                              v.second->city == human && v.second->tileObject);
+	}
+	ufo->die(state, true);
+	bool stopped = hawk->missions.empty() ||
+	               hawk->missions.front().type != VehicleMission::MissionType::AttackVehicle;
+	bool goesHome = !hawk->missions.empty() &&
+	                hawk->missions.front().type == VehicleMission::MissionType::GotoBuilding;
+	printf("    other alien craft in the city: %d, heading home: %d\n", (int)otherAliens,
+	       (int)goesHome);
+	check(stopped, "a craft whose target dies stops chasing it");
+	check(otherAliens || goesHome, "with no alien craft left in the city, it heads home");
+}
+
 // The human city's dimension gates (UFO2P.EXE 0x6eb10 placement, 0x70790 movement)
 void testPortals(GameState &state)
 {
@@ -1896,6 +1990,95 @@ void testPortals(GameState &state)
 	      "the alien city's gates are fixed");
 }
 
+void testBuildingRebuild(GameState &state)
+{
+	std::cout << "Building rebuild:\n";
+	auto city = state.current_city;
+	auto player = state.getPlayer();
+	// An organisation's building with more tiles than its rebuilding rate
+	sp<Building> building;
+	std::vector<sp<Scenery>> tiles;
+	for (auto &b : city->buildings)
+	{
+		if (b->owner == player || !b->owner || b->owner->rebuildingRate == 0)
+		{
+			continue;
+		}
+		tiles.clear();
+		for (auto &s : city->scenery)
+		{
+			if (s->isAlive() && !s->damaged && s->type->value > 0 &&
+			    b->bounds.within(Vec2<int>{s->initialPosition.x, s->initialPosition.y}))
+			{
+				tiles.push_back(s);
+			}
+		}
+		if ((int)tiles.size() > (int)b->owner->rebuildingRate + 3)
+		{
+			building = b.getSp();
+			break;
+		}
+	}
+	check(building != nullptr, "found an organisation's building to damage");
+	if (!building)
+	{
+		return;
+	}
+	auto owner = building->owner;
+	const int rate = owner->rebuildingRate;
+	const int damagedCount = rate + 3;
+	tiles.resize(damagedCount);
+	for (auto &s : tiles)
+	{
+		s->damaged = true;
+	}
+	const int balanceBefore = owner->balance;
+	int restored = city->rebuildBuildings(state);
+	int cost = 0, stillDamaged = 0;
+	for (auto &s : tiles)
+	{
+		if (s->damaged)
+		{
+			stillDamaged++;
+		}
+		else
+		{
+			cost += 1000 * s->type->value;
+		}
+	}
+	std::cout << "  " << owner->name << " rate " << rate << ": restored " << restored << ", "
+	          << stillDamaged << " left, paid " << (balanceBefore - owner->balance) << "\n";
+	check(restored == rate && stillDamaged == 3,
+	      "an organisation restores up to its rebuilding rate per pass");
+	check(balanceBefore - owner->balance == cost,
+	      "each restored tile costs 1000 x its type's value");
+	restored = city->rebuildBuildings(state);
+	check(restored == 3, "the next pass restores the rest");
+	owner->balance = balanceBefore;
+
+	// X-COM isn't charged
+	for (auto &b : city->buildings)
+	{
+		if (b->owner != player)
+		{
+			continue;
+		}
+		for (auto &s : city->scenery)
+		{
+			if (s->isAlive() && !s->damaged && s->type->value > 0 &&
+			    b->bounds.within(Vec2<int>{s->initialPosition.x, s->initialPosition.y}))
+			{
+				s->damaged = true;
+				const int playerBefore = player->balance;
+				restored = city->rebuildBuildings(state);
+				check(restored == 1 && !s->damaged && player->balance == playerBefore,
+				      "X-COM's buildings are rebuilt free");
+				return;
+			}
+		}
+	}
+}
+
 int main(int argc, char **argv)
 {
 	config().addPositionalArgument("common", "Common gamestate to load");
@@ -1929,6 +2112,7 @@ int main(int argc, char **argv)
 	testVehicleAccuracy(*state);
 	testVehicleTargetChoice();
 	testPortals(*state);
+	testBuildingRebuild(*state);
 	testSectorLayout(*state);
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
@@ -1964,6 +2148,7 @@ int main(int argc, char **argv)
 	testBattleMapSizes(*state);
 	// Last, as it adds vehicles to the city
 	testVehiclePurchase(*state);
+	testGateTravel(*state);
 
 	std::cout << (failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

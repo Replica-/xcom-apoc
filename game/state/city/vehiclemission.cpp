@@ -1376,26 +1376,32 @@ void VehicleMission::update(GameState &state, Vehicle &v, unsigned int ticks, bo
 						state.totalScore.incursions += incursionScore;
 					}
 
+					// The gate it goes in by: it comes out of the linked one, which has the same
+					// number in the other city (UFO2P.EXE 0x3ac90 keeps the linked slot)
+					int gate = -1;
+					float closest = std::numeric_limits<float>::max();
+					for (size_t i = 0; i < v.city->portals.size(); i++)
+					{
+						float d = glm::length(v.city->portals[i]->position - v.position);
+						if (d < closest)
+						{
+							closest = d;
+							gate = (int)i;
+						}
+					}
 					for (auto &city : state.cities)
 					{
 						if (city.second != v.city.getSp())
 						{
 							v.enterDimensionGate(state);
+							v.dimensionGate = gate;
 							v.city = {&state, city.second};
 							if (v.owner == state.getPlayer())
 							{
-								// Delay for returning / going in
-								int delay = 0;
-								if (city.first == "CITYMAP_HUMAN")
-								{
-									delay = randBoundsInclusive(state.rng, TICKS_PER_HOUR,
-									                            2 * TICKS_PER_HOUR);
-								}
-								else
-								{
-									delay = randBoundsInclusive(state.rng, TICKS_PER_SECOND,
-									                            2 * TICKS_PER_SECOND);
-								}
+								// The original runs each city's day in turn, so a craft comes out
+								// at the start of the next day, either way (0x105d0, 0x1089c)
+								int delay = (int)Vehicle::ticksToDimensionArrival(
+								    state.gameTime.getTicks());
 								v.addMission(
 								    state, VehicleMission::arriveFromDimensionGate(state, v, delay),
 								    true);
@@ -2670,9 +2676,31 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 						return;
 					}
 					v.leaveDimensionGate(state);
+					// Back home a craft returns to base; in the alien city it heads for the
+					// first open alien building, or else wanders up to 5 tiles from the gate
+					// (UFO2P.EXE 0x6eef0)
 					if (v.city.id == "CITYMAP_HUMAN" && v.owner == state.getPlayer())
 					{
 						v.addMission(state, VehicleMission::gotoBuilding(state, v));
+					}
+					else if (v.owner == state.getPlayer())
+					{
+						auto target = Vehicle::nextAlienBuilding(state, v.city);
+						if (target)
+						{
+							v.addMission(state, VehicleMission::gotoBuilding(state, v, target));
+						}
+						else
+						{
+							v.addMission(
+							    state,
+							    VehicleMission::gotoLocation(
+							        state, v,
+							        v.getPreferredPosition(
+							            (int)v.position.x + randBoundsInclusive(state.rng, -5, 5),
+							            (int)v.position.y +
+							                randBoundsInclusive(state.rng, -5, 5))));
+						}
 					}
 					else
 					{

@@ -488,6 +488,7 @@
     <member>carriedVehicle</member>
     <member>carriedByVehicle</member>
     <member>betweenDimensions</member>
+    <member>dimensionGate</member>
   </object>
   <object>
     <name>VEquipment</name>

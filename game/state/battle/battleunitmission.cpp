@@ -1586,8 +1586,13 @@ void BattleUnitMission::update(GameState &state, BattleUnit &u, unsigned int tic
 			{
 				if (targetBodyState == BodyState::Jumping)
 				{
-					// Jumping cost assumed same as walking into tile
-					if (!spendAgentTUs(state, u, STANDARD_MOVE_TU_COST, true))
+					// Jumping cost assumed same as walking into tile. A Brainsucker's leap costs a
+					// fifth of its time units, as in the original game (TACP.EXE 0xbada0)
+					const int cost =
+					    u.agent->isBrainsucker
+					        ? std::max(1, u.agent->current_stats.time_units * 80 / 400)
+					        : STANDARD_MOVE_TU_COST;
+					if (!spendAgentTUs(state, u, cost, true))
 					{
 						return;
 					}

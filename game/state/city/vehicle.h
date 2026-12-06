@@ -249,6 +249,10 @@ class Vehicle : public StateObject<Vehicle>,
 
 	// If the vehicle is currently traveling through a dimension gate
 	bool betweenDimensions = false;
+	// The gate a craft between dimensions entered by: it comes out of the gate with the same
+	// number in the other city, as the original links them (UFO2P.EXE 0x3ac90, 0x6ee50). -1 for
+	// any gate.
+	int dimensionGate = -1;
 
 	/* leave the building and put vehicle into the city */
 	void leaveDimensionGate(GameState &state);
@@ -365,6 +369,15 @@ class Vehicle : public StateObject<Vehicle>,
 	bool canTeleport() const;
 	bool hasTeleporter() const;
 	bool hasDimensionShifter() const;
+	// The alien building a craft arriving in the alien city heads for (UFO2P.EXE 0x6eef0): the
+	// first, in the city's building order, whose research is done and whose mission isn't won
+	static StateRef<Building> nextAlienBuilding(GameState &state, StateRef<City> city);
+	// Ticks until a craft between dimensions comes out: the original runs each city's day in
+	// turn, so it arrives at the start of the next day
+	static uint64_t ticksToDimensionArrival(uint64_t now);
+	// When a craft dies or leaves the city, craft chasing it stop; X-COM's go home if no alien
+	// craft is left in the human city (0x581d0)
+	void releaseChasers(GameState &state);
 	bool canDamageBuilding(StateRef<Building> target) const;
 	bool isIdle() const;
 

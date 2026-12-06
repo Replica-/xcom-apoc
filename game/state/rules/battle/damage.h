@@ -47,7 +47,9 @@ enum class DamageSource
 	Hazard,
 	Debuff,
 	// A gas dose: the amount is exact, not rolled
-	Gas
+	Gas,
+	// An explosive blast: the blast's strength where the unit stands, not rolled
+	Blast
 };
 
 class DamageType : public StateObject<DamageType>

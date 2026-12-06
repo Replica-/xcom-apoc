@@ -158,34 +158,13 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 					continue;
 				}
 				affectedUnits.insert(u);
-				// Determine direction of hit
-				Vec3<float> velocity = -position;
-				velocity -= Vec3<float>{0.5f, 0.5f, 0.5f};
-				velocity += u->position;
-				if (velocity.x == 0.0f && velocity.y == 0.0f)
-				{
-					velocity.z = 1.0f;
-				}
-				// Determine whether to hit head, legs or torso
-				auto cposition = u->position;
-				// Hit torso if coming from the side, not from above or below
-				if (sqrtf(velocity.x * velocity.x + velocity.y * velocity.y) > std::abs(velocity.z))
-				{
-					cposition.z += (float)u->getCurrentHeight() / 2.0f / 40.0f;
-				}
-				// Hit head if coming from above
-				else if (velocity.z < 0)
-				{
-					cposition.z += (float)u->getCurrentHeight() / 40.0f;
-				}
-				// Hit legs if coming from below
-				else
-				{
-					// Legs are default already
-				}
-				// Apply
-				const auto bodyPart = u->determineBodyPartHit(damageType, cposition, velocity);
-				u->applyDamage(state, damage, damageType, bodyPart, DamageSource::Impact,
+				// As in the original game (TACP.EXE 0x7d4e1-0x7d684): a blast hits a random body
+				// part, and a plain explosive blast deals its strength without a roll
+				const auto bodyPart = (BodyPart)randBoundsInclusive(state.rng, 0, 4);
+				u->applyDamage(state, damage, damageType, bodyPart,
+				               damageType->effectType == DamageType::EffectType::None
+				                   ? DamageSource::Blast
+				                   : DamageSource::Impact,
 				               ownerUnit);
 				// As in the original game (TACP.EXE 0x7d656): a blast over 8 also deals a
 				// stun hit of an eighth of its power, through shield and armour, to a unit it

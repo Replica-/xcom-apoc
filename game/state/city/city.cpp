@@ -310,10 +310,10 @@ void City::hourlyLoop(GameState &state)
 
 void City::dailyLoop(GameState &state)
 {
-	// Alien city is never repaired
+	// The original doesn't rebuild during the day: buildings are rebuilt when the city starts
+	// (rebuildBuildings)
 	if (state.cities["CITYMAP_ALIEN"] != shared_from_this())
 	{
-		repairScenery(state);
 		// check if employment situation changes in the building
 		for (auto &b : buildings)
 		{
@@ -452,6 +452,73 @@ void City::updateInfiltration(GameState &state)
 	{
 		b->alienMovement(state);
 	}
+}
+
+int City::rebuildBuildings(GameState &state)
+{
+	// Tiles that differ from the starting map
+	std::map<Vec3<int>, sp<Scenery>> changed;
+	for (auto &s : scenery)
+	{
+		auto it = initial_tiles.find(s->initialPosition);
+		if (it == initial_tiles.end())
+		{
+			continue;
+		}
+		if (!s->isAlive() || s->damaged || s->type != it->second)
+		{
+			changed[s->initialPosition] = s;
+		}
+	}
+	if (changed.empty())
+	{
+		return 0;
+	}
+
+	// Each organisation restores up to its rebuilding rate of tiles inside its buildings' bounds,
+	// level by level, then building by building in the original's order, then column by column
+	// across the building. Each tile costs 1000 x its type's value, with no check that the owner
+	// can pay. X-COM isn't charged.
+	std::map<StateRef<Organisation>, int> remaining;
+	auto player = state.getPlayer();
+	int restored = 0;
+	for (int z = 1; z <= 10; z++)
+	{
+		for (auto &b : buildings)
+		{
+			auto owner = b->owner;
+			if (!owner)
+			{
+				continue;
+			}
+			auto left = remaining.find(owner);
+			if (left == remaining.end())
+			{
+				left = remaining.emplace(owner, (int)owner->rebuildingRate).first;
+			}
+			for (int x = b->bounds.p0.x; x < b->bounds.p1.x; x++)
+			{
+				for (int y = b->bounds.p0.y; y < b->bounds.p1.y && left->second > 0; y++)
+				{
+					auto it = changed.find({x, y, z});
+					if (it == changed.end())
+					{
+						continue;
+					}
+					auto s = it->second;
+					changed.erase(it);
+					left->second--;
+					if (owner != player)
+					{
+						owner->balance -= 1000 * initial_tiles[s->initialPosition]->value;
+					}
+					s->repair(state);
+					restored++;
+				}
+			}
+		}
+	}
+	return restored;
 }
 
 void City::repairScenery(GameState &state, bool debugRepair)

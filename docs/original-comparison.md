@@ -105,6 +105,13 @@ Counts are approximate. The types are:
     - OpenApoc already kept a long-term relation, re-based by takeovers and treaties. It's now also re-based when an organisation asks for a bribe, and the bribe screen and Ufopaedia name it with "formerly" as the original does.
     - Not a difference: the diplomacy grid. The screen exists (0x932e0: a 27 × 27 grid of `icons.pck` frames 62–77 at (16, 32), 16 pixels a cell, "D" toggling long-term and current relations, and clicks that only open "diplomatic negotiations" boxes that do nothing, or cycle X-COM's relations as a cheat). But its only caller is case 2 of a jump table in the city's input routine (0x4a834) whose index is always 0, with other debug toggles. So the released game can't open it, and OpenApoc doesn't add it.
     - The other copies of current into long-term relations: the "Diplomatic Rift" screen (0x97170, at 0x97472), the "Offer Cash Settlement" bribe screen (0x977f0, at 0x97b1a, for the organisation's attitude to X-COM), and after an alliance with X-COM (0x97e80, daily), 0x98100 copies them for every organisation both new allies are hostile to.
+    - The bribe screen's copy is now ported: once the screen has shown the relation, the organisation's long-term relation to X-COM is set to its current one, so "formerly" goes away and raids lose that drive.
+    - Not ported: the alliance offer (0x97e80, daily, per organisation).
+      - **Conditions:** the organisation's attitude to X-COM rose by more than 15 since the last snapshot, or the organisation and X-COM have at least 3 common enemies (both at −50 or below, 0x98090). It must also be above 24 towards X-COM and not yet allied (75 or more, 0x922b0), and X-COM must be above 24 towards it.
+      - **The sender:** it also needs a record from the 180-slot list at 0x144918 (stride 0xce) with owner +0x21 = the organisation, kind +0x22 = 6, +0x7d not −1 and +0x20 = 0 (0x7ad00).
+      - **The message:** "An alliance with X-COM has been requested by: " (table 37 entry 143), then the record's name, ", " and the organisation's name, with Yes and No.
+      - **Accepting:** both sides' current and long-term relations go to 100. Then, for every organisation both are hostile to, both long-term relations are set to the current ones (0x98100).
+      - **Why not ported:** what the record is wasn't settled. If +0x22 is the agent type, 6 is the Cult Leader, which would leave the offer to the Cult of Sirius alone.
   - Fixed: damage done by other organisations was blamed on X-COM (#776).
     - In the original, the two places that charge city damage (UFO2P.EXE 0x41a72 and 0x56293) add the tile's value (scenery byte +0xc) to score category 6 only when the attacker is organisation 0 or 1, X-COM or the aliens. Other attackers only change relations (0x5f830, −25 or −5).
     - OpenApoc's `Scenery::applyDamage` already does the same, and also counts organisations the aliens have taken over as aliens.
@@ -114,13 +121,15 @@ Counts are approximate. The types are:
     - OpenApoc drew straight lines over 42 days, stretched to fill the graph, with values capped at 100. Its history list also grew forever.
     - Now it draws the original's 56 days at the original's scale, with the curves done as quadratic Béziers between midpoints, and keeps 55 days of history.
   - Raid limits (#999): upstream sent `ceil(available vehicles / buildings)` craft, at most 5, as the issue gives. The executable sends at most 2 (UFO2P.EXE 0x92ef5), and OpenApoc now does too (see section 4, "Organisation missions and illegal flyers").
-  - (D) Buildings are rebuilt by OpenApoc's own scheme (#1141): each night `City::repairScenery` mends damaged tiles and, with construction vehicles, rebuilds destroyed ones, paid by the owner. The original's repair code wasn't found: the daily routine (0x4aaf0: recruits, 0x6fdd0 history shift, 0x98180 score) doesn't repair, and no check on the Construction Vehicle (type 13) leads to it.
+  - Fixed: buildings are rebuilt by OpenApoc's own scheme (#1141): each night `City::repairScenery` mends damaged tiles and, with construction vehicles, rebuilds destroyed ones, paid by the owner. The original's repair code wasn't found: the daily routine (0x4aaf0: recruits, 0x6fdd0 history shift, 0x98180 score) doesn't repair, and no check on the Construction Vehicle (type 13) leads to it.
     - Traced: the original rebuilds in one place, 0x7f690. It's called only from the city's start-up (0x10717), which runs when a game is loaded, including the return from every battle. There is no daily or hourly rebuild.
     - Each pass, every organisation restores up to its rebuilding rate (organisation record +0x10, from the static table at 0xdfdc4 +16) of its own buildings' tiles that differ from the starting map. It goes level by level (0–9), then row by row. Each tile costs 1000 × its tile type's value (0x153074 + type × 0x34), taken from its funds with no check that it can pay; X-COM's funds aren't charged.
-    - OpenApoc has its own repair instead (`City::repairScenery`, with construction vehicles and the `OpenApoc.Mod.SceneryRepairCostFactor` and `MaxTileRepair` settings). It's left as it is.
+    - The pass goes building by building, in the original's building order, and covers every tile inside a building's bounds, not just the building's own parts. X-COM's buildings are rebuilt too, free of charge.
+    - **Before:** OpenApoc rebuilt each night with its own scheme (`City::repairScenery`, with construction vehicles and the `OpenApoc.Mod.SceneryRepairCostFactor` and `MaxTileRepair` settings).
+    - **Now:** `City::rebuildBuildings` does the original's pass, on loading a game and at the end of every battle, for the city the player is in. The nightly repair no longer runs. Construction vehicles do nothing, as in the original. `City::repairScenery` is kept for the debug repair key.
 - **Vehicles:**
   - (M) Ground traffic has no lanes, overtaking or collisions (#785).
-  - Partly fixed: vehicle firing and target leading differ (#152, #153). Accuracy, targeting modules, reload times, firing arcs, range, aim-ahead and target choice now follow the original; see "City combat" in section 4. #153's remaining item, the brainsucker's jump, is in battle.
+  - Fixed: vehicle firing and target leading differ (#152, #153). Accuracy, targeting modules, reload times, firing arcs, range, aim-ahead and target choice now follow the original; see "City combat" in section 4. #153's remaining item, the Brainsucker's leap, now leads its target as the original does; see "Brainsucker leap" in section 4.
   - (M) Defence array lasers and plasma don't work (#1088). Fixed for craft with more than one weapon.
     - A headless harness, `tests/test_point_defence.cpp`, puts a Hawk 12 tiles from an alien craft that fires one guided missile at it. With only a Laser or Plasma Defence Array fitted, the array fired at the missile as soon as it came in range (about 4 and 5¼ tiles, its range of 128 and 168) and shot it down, so the Hawk took no damage.
     - With a Lancer laser gun fitted after the array, the array never fired and the missile hit. `Vehicle::update` set its "has a point defence weapon" flag from each active weapon in turn, so only the last weapon in the list counted. Any active point defence weapon now counts, and the same case shoots the missile down.
@@ -130,7 +139,15 @@ Counts are approximate. The types are:
     - `test_point_defence` adds two cases: a missile from an alien craft aimed at an unarmed civilian craft beside the Hawk is left alone, and a Hawk with only an array doesn't fire at an alien craft 2 tiles away.
     - Kept: OpenApoc still skips missiles outside the array's firing arc when picking one. The original's choice has no arc check, but its firing step (0x5b2c0) does: a missile outside the arc is chosen and the weapon waits 5 updates. Skipping it lets OpenApoc's array pick another missile meanwhile.
     - Not checked: target leading against fast missiles (#153).
-  - (D) Vehicles behave differently returning home and routing through the Alien Dimension (#477, #761, #753).
+  - (D) Fixed: vehicles behaved differently returning home and routing through the Alien Dimension (#477, #761, #753).
+    - **Two cities, one day each** (main loop 0x105d0): the original only runs the city that's loaded. Each day it runs the alien city (only while an X-COM craft is there or on its way) and then the human city, for the same day. A craft going through a gate (0x3ac90) leaves the map and is "in transit"; at the end of the pass (0x1089c) it becomes ready and comes out at the start of the next day. So a craft coming back from the alien dimension misses the rest of that day in the human city, as #753 says.
+    - **Linked gates:** human gate i leads to alien gate i and back (0x6ee50). It comes out on the gate's tile (0x6eef0), or waits while another craft is in the way.
+    - **On arrival** (0x6eef0): in the human city the craft returns to base. In the alien city it heads for the landing pad of the first alien building, in the .bld order, whose research is done and whose mission hasn't been won (0x4a1e0); with none, it moves to a random spot up to 5 tiles from the gate. No "Sleeping Chamber first" or hovering rule was found (#761's description).
+    - **A target that dies or leaves** (0x581d0, from vehicle death 0x58040 and gate entry): every craft chasing it stops where it is. An X-COM craft in the human city then returns to base if no alien craft is left there (0x58390). This is #477's "frozen" craft.
+    - **UFOs going home** are taken off the map and added back to the alien fleet's counts; the alien city places them anew when it loads (0x6e4f7). OpenApoc moves the same craft to a random spot at the top of the alien city, which comes to the same thing.
+    - **Before:** OpenApoc's craft came out of a random gate, 1–2 seconds after entering the human gate or 1–2 hours after entering an alien one. In the alien city they just hovered near the gate, and craft whose target was destroyed hovered where they were.
+    - **Now:** `Vehicle::dimensionGate` keeps the gate's number, so the craft comes out of the linked gate. The extractor lists the alien gates in the original's slot order. Craft come out at the next midnight (`Vehicle::ticksToDimensionArrival`), head for `Vehicle::nextAlienBuilding` or wander near the gate, and `Vehicle::releaseChasers` stops and sends home craft whose target is gone.
+    - Not changed: OpenApoc runs both cities at once on one clock, so the alien city doesn't start each visit at a random morning time. Craft also enter a gate when sent to it, rather than only by an order to the gate's own tile.
   - Not a difference, as far as the data shows: ATVs can't go off-road (#1728). The original's vehicle table (UFO2P.EXE 0x189C8C) gives every ground vehicle, from the Autotaxi to the Griffon AFV, movement type 0; only the Overspawn has its own type (2). OpenApoc's extractor maps type 0 to road vehicles, and its off-road ("ATV") movement is used only by the Overspawn. The original's ground movement code wasn't traced to confirm that it keeps to roads.
   - (B/C) Many stuck-vehicle bugs and crashes.
 
@@ -175,11 +192,16 @@ Counts are approximate. The types are:
       - The disruptor turret fires as a disruptor gun: 42 damage, 30 accuracy, every 128 ticks, with 28 recharging rounds.
       - Both have the original's accuracy and armour. The type IDs are kept so saves still load. The laser turret is now named the plasma turret.
     - Fixed #1561 (a turret's gun turning up in base stores, then crashing the battle when an agent held it). Turrets belong to the player, so at the end of a battle a destroyed turret's built-in gun was stripped as loot like a dead agent's kit. Built-in weapons are now never looted.
-  - Partly fixed: Megapol autocannon and armour stats differ (#1216, #428).
+  - Fixed: Megapol autocannon and armour stats differ (#1216, #428).
     - In the original's starting layout (UFO2P.EXE 0xadb4d–0xadb60), each weapon has its own loaded ammo type and round count, besides the clips the agent carries.
     - OpenApoc's starting kits list the gun before its clips, so the gun started empty. At the first battle it loaded whichever clip auto-reload found.
     - Starting weapons now come loaded with a full clip of the first type their kit lists (AP for the autocannon), and the agent still carries all the kit's clips.
     - HE rounds no longer leave a cloud of smoke, and their blast size follows the original (see section 4).
+    - The autocannon's and its clips' stats, and the Multiworm's and Hyperworm's health, armour and damage modifiers, match the original's tables.
+    - HE felt weaker because of how a hit was dealt, not the numbers (TACP.EXE 0x5d890, 0x5db0f, 0x7d4e1–0x7d684):
+      - In the original, an explosive round that hits a unit deals it a direct hit (`damage / 2 + random(0..damage)`) and then sets off its blast where the unit stands. OpenApoc only set off the blast, at the point of impact, so each HE hit did about half the original's damage. Now an explosive round deals the direct hit as well, and the blast is centred on the unit. This applies to every explosive round, rockets and launchers included.
+      - A blast deals a unit the blast's strength where it stands, with no roll, to a random body part (0 to 4). OpenApoc rolled 50–150% and chose the body part by the blast's direction. Now `DamageSource::Blast` deals it unrolled, to a random part. Incendiary and stun blasts keep their own rules but also hit a random part.
+      - Not ported: limbless units (the Multiworm's kind) have a sixth armour slot in the original, hit 1 time in 6 by a blast (armour 3 on the Multiworm). OpenApoc's units have 5 body parts.
     - Fixed #428 (armour stats on the Ufopaedia screen). OpenApoc showed nothing for armour. The original (UFO2P.EXE 0x8b89f) shows the whole set's weight, then "Protection" and each piece by name with its armour value (table 0x139d34), in the item table's order. Megapol 42/45/38/38/44, Marsec 36/35/32/32/38 and X-COM 65/75/65/65/75 (legs, body, right arm, left arm, head). OpenApoc's data already had these values; the page now shows them the same way.
   - Fixed: right-click targeting doesn't fire immediately (#357).
     - The original's action chooser (TACP.EXE 0xbd3e0) makes no line-of-fire test. Before firing it checks only the TU for the shot (fire delay × base TU / 400 at 0xbd896–0xbd91b), and, for explosives, what the blast would do to its own side (0x613d0, which runs 0x7dc50 at the target).
@@ -202,7 +224,7 @@ Counts are approximate. The types are:
       - **Placing** (0xb1ae0): one random spot, else the first free one scanning x, then y, then z. There's no rule about neighbours.
       - **Before:** OpenApoc's random fill was never used. Every map placed mandatory sectors in a fixed order (only the largest when stacked), then every other sector from largest to smallest up to its `max`, each at a uniformly random free spot.
       - **Now:** at the original's size, maps are laid out this way. The original accepts a map with empty chunks; OpenApoc then falls back to its own layout, which `createBattle` already did when the original's size failed. Not ported: the 2×2 sector rule that closes entrances (0xb2170), which only runs when 0xd5060 is set and looks unused.
-  - (D) Units spawn in blocked spots or too close together. Partly fixed: X-COM squads now enter from their own sides of the map, as in the original; see "Where units start a battle" in section 4. The original also packs a squad onto neighbouring free tiles, so units starting close together is faithful.
+  - (D) Units spawn in blocked spots or too close together. Partly fixed: X-COM now enters from one side of the map, enemies start away from it, and units take the original's tiles, as in the original; see "Where units start a battle" in section 4. The original also packs a squad onto neighbouring free tiles, so units starting close together is faithful.
   - (D) UFO doors don't open and close automatically (#1351). Fixed for the Bomber and Escort; the other six UFOs' doors already worked.
     - The UFO map parts carry the same door flags as building doors. In `maps/51ufo1`, left wall parts 43 and 44 and right wall parts 38 and 39 are closed doors (`is_door` and `is_door_closed` set, 6-frame animations, door sound 4) that change to the open parts 45 and 40.
     - A headless harness, `tests/test_ufo_doors.cpp`, starts a battle at each of the 8 UFOs and walks an X-COM agent through a door. In 6 of them the door opened as the agent reached it and closed again once it had gone.
@@ -412,10 +434,52 @@ Addresses below are in UFO2P.EXE.
 
 - **Spawn blocks:** units start in the map's line-of-sight blocks (the 136-byte `.sls` records, loaded at 0x136148). Byte 0x84 is the spawn type, 0x85 the spawn priority, 0x86 "large units" and 0x87 "walkers"; 0x5c is the number of neighbouring blocks, listed from 0x14.
 - **Choosing a block** (0xa4cd0): a roll from 0 to the total priority, then the blocks are walked from last to first, each eligible one taking its priority off the roll, until it runs out. A block is eligible when it has the right type, a non-zero priority, room for a large or walking unit if needed, and (for X-COM) a floor inside the map's entrance levels. A trial placement must fit. This is OpenApoc's priority-weighted pick.
-- **The squad stays together:** after the leader, the rest of the squad (same side, same squad number) goes into the same block, then into its neighbouring blocks (0xa4857 onwards). OpenApoc does the same.
-- **Choosing a tile** (0xa3b60): a random tile in the block, then a scan to the block's far corner for the first tile the unit can stand on whose box doesn't overlap another unit. Up to 25 tiles are tried this way, and the last try scans the whole block from its corner. OpenApoc instead spreads out in rings from a random tile. Both pack a squad onto neighbouring tiles, so this wasn't changed.
-- **X-COM squads take sides** (0xa3fd0, 0xa51d0): each squad gets one map side, starting from a random one of the four and taking the first that the map allows and no other squad has. An X-COM block counts only when it lies within 6 tiles of that side's edge and clear of the corners (its other two bounds more than 6 tiles inside). OpenApoc let every squad use any edge block, so all squads could start together. Now `Battle::pickSquadSide` gives each squad a side and `Battle::getSpawnBlockSides` filters the blocks, falling back to any block when none on the side fits. Base defence is unchanged.
-- **Not ported:** when every allowed side is taken, the original hands a side over through 0xa40b0; OpenApoc shares a random allowed side instead.
+- **The squad stays together:** after the leader, the rest of the squad (same organisation, same squad number) goes into the same block, then into its neighbouring blocks (0xa4857 onwards). OpenApoc keeps the squad in the same block.
+- **Choosing a tile** (0xa3b60, 0xa3a10): a random tile in the block (`random(n)` at 0x1f080 is 0..n inclusive), then a scan of every level of the block, column by column from that tile to the block's far corner, for the first tile the unit can start on.
+  - A tile will do when it is off the map's outer ring, the unit can stand there (a flyer may also start in open air), and the unit's box doesn't overlap any other unit.
+  - Every tile that won't do counts as a failure. The count is checked only after a whole scan: at 25 the unit doesn't fit the block. A scan that starts when the count is exactly 24 starts from the block's corner. So the 25 is failed tiles, not tries.
+  - **Before:** OpenApoc spread out in rings from a random tile on the block's bottom level, and only checked the tiles units of the same block had taken.
+  - **Now:** `placeInBlock` in `Battle::initialUnitSpawn` scans as the original does, over every level of the block, against every unit already placed.
+- **Facing** (0xa4e70, 0x4f190): X-COM's units face the map's centre; everyone else faces away from it. The direction is one of 8, with the splits at a slope of 2. OpenApoc turned every unit toward the centre in 4 directions. `Battle::originalDirection` now gives the original's direction. A unit that can't face that way still gets a random allowed facing.
+- **Sides are taken per organisation** (0xa3fd0, 0xa51d0, 0xa42a0):
+  - Unit word +0x20 is the organisation and +0x26 the squad, so the side tables are keyed by organisation. In a single-player battle X-COM is the only organisation that takes a side, so **all X-COM squads share one side**.
+  - X-COM's side: from a random slot, the first side the map allows, searching north, south, east, west (table 0x2a17c0 = 1, 4, 2, 8).
+  - An X-COM block counts when it lies within 6 tiles of that edge. Away from the corners only when there is more than one such organisation (`[0x335350] > 1`), so never in single player.
+  - **Handing over** (0xa40b0, from 0xa4666–0xa46fb): when no block on the side fits, the side moves on to the next free side after it, allowed or not, until one has room.
+  - **Enemies and civilians keep away** (0xa51d0, categories 1 and 2): a block that reaches the map's entrance levels must be more than M tiles from X-COM's edge, with M = 6 + max(6, half the map's smaller side) when there is one X-COM organisation. Enemies therefore start roughly in the far 40% of the map. From the third placement pass this is dropped.
+  - **Before:** OpenApoc had first let every squad use any edge block. The previous port of this section gave each squad its own side, which was a misreading.
+  - **Now:** `Battle::initialUnitSpawn` places X-COM first, on one side for all its squads (`pickSquadSide`, `handOverSquadSide`, blocks filtered by `getSpawnBlockSides` with the corner limit off). Other forces' blocks are filtered by the edge margin, falling back to any block when none is clear. Base defence is unchanged.
+- **Neighbouring blocks** (0xa4857, 0xa50c0): a squad member that doesn't fit the leader's block tries the block's neighbours (up to 12 entries of 6 bytes from +0x14: block index, walker link, flyer link; count at +0x5c). A neighbour must be valid, have neighbours of its own, take large units or walkers if needed, and hold no unit of another organisation (0xa50c0). The first that fits becomes the block for the rest of the squad.
+- **Passes** (0xa43b0): X-COM, enemies, then civilians, each from the last unit slot to the first, up to 4 passes while any unit is unplaced.
+  - In pass 0, large enemies go first.
+  - From pass 2 the enemy edge margin is dropped. From pass 3 a block only has to hold no unit of another organisation, rather than no unit at all.
+  - When a category has no block at all, the search moves on to the next category's blocks (X-COM → enemy → civilian → X-COM).
+  - Units still unplaced after 4 passes are removed. If none of the player's units fit, the battle ends.
+- **Spawning Chamber** (0xa4e20): in the aliens' Spawning Chamber the Queenspawn goes only to priority-4 civilian blocks and eggs only to priority-1 ones, with fit and occupancy ignored. The Chrysalis faces 0 or 6 (0xa4e70).
+- **Not ported:**
+  - The neighbour list. OpenApoc's extractor drops it from the `.sls` records (`tools/extractors/common/battlemap.h`, `unknown02`), so a squad member that doesn't fit picks another block by priority.
+  - The passes, the category cycle and the removal of units that don't fit. OpenApoc instead uses its own spawn lists (`spawnInverse`, `spawnOther`, `low_priority`) and spawns leftovers anywhere on the map.
+  - The Spawning Chamber rules. OpenApoc keeps hard-coded queen and egg spots in the extractor.
+  - OpenApoc still starts loners and civilians one to a block.
+
+### Brainsucker leap (TACP.EXE 0x6b910 decision, 0x81dc0 launch, 0x83f00 and 0x84890 latch)
+
+- **Deciding** (0x6b910): the AI looks at one Brainsucker per tick, round-robin, and in turn-based play only on its side's turn. It leaps at the first unit, in unit-slot order, that:
+  - stands on one of the 8 tiles around it, at most 2 levels above (any depth below);
+  - is a seen, conscious, hostile unit of a kind it can take, not already taken over and with no Brainsucker on its head.
+  - There's no facing requirement and no walking check; the arc solver decides whether the leap is possible.
+- **Aim and lead** (0x6bb5c–0x6bc6c): it aims at the middle of the target's tile, at the top of its head. If the target is stepping between tiles, the target's step velocity (z included) is added to the launch velocity, so the lead lasts the whole flight.
+  - **Before:** OpenApoc aimed at the target's eyes plus its velocity over a fixed 0.8 seconds, ignoring z (#153).
+  - **Now:** `BattleUnit::useBrainsucker` aims at the tile's middle and the top of the head, and adds the target's velocity over the leap's real flight time.
+- **Cost** (0xbada0): in turn-based play a leap costs a fifth of the Brainsucker's time units (at least 1). Real time costs nothing. OpenApoc charged a walking step; it now charges a fifth.
+- **Latching** (0x83f00, 0x84890, 0x631e0): the leap meets the first unit whose body the Brainsucker reaches, from any direction. It latches on if it meets a standing unit's head (the top fifth of its height), or a kneeling or prone unit anywhere but the legs (below two fifths for kneeling). The unit must still have no Brainsucker on its head and be one it can take.
+  - **A miss:** the Brainsucker stops, drops past that unit and lands, unharmed.
+  - **Before:** OpenApoc needed the Brainsucker to come from above and be below the target's eyes, and stunned it when the target couldn't be taken.
+  - **Now:** `BattleUnit::updateFallingIntoUnit` uses the original's zones, and a miss drops the Brainsucker unharmed.
+- **Not ported:**
+  - The arc (0x81dc0): the lowest clear apex whose launch speed is under 50, with walls and units along the line counted. Its float code wasn't fully reduced. OpenApoc keeps its own arc, up to 5 tiles, which lands on top of the target.
+  - Target choice: OpenApoc's AI still picks the nearest enemy it can take and walks up to it, rather than the first in slot order among the 8 neighbours.
+  - Bouncing off walls in flight.
 
 ### Units the battle creates, by difficulty (TACP.EXE 0x1fb07, 0x1fef6)
 

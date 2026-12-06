@@ -1981,7 +1981,9 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 
 	// Calculate damage
 	int damage = 0;
-	if (source == DamageSource::Gas)
+	// As in the original game (TACP.EXE 0x7d4e1-0x7d684): a blast deals its strength where the
+	// unit stands, with no roll
+	if (source == DamageSource::Gas || source == DamageSource::Blast)
 	{
 		damage = power;
 	}
@@ -2006,6 +2008,7 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 				damage = randBoundsInclusive(state.rng, 5, 10);
 				break;
 			case DamageSource::Gas:
+			case DamageSource::Blast:
 				break;
 		}
 	}
@@ -2105,6 +2108,7 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 				break;
 			case DamageSource::Debuff:
 			case DamageSource::Gas:
+			case DamageSource::Blast:
 				break;
 		}
 	}
@@ -3411,30 +3415,48 @@ void BattleUnit::updateFallingIntoUnit(GameState &state, BattleUnit &unit)
 {
 	if (agent->isBrainsucker)
 	{
-		// Must fall from above (almost)
-		if (velocity.z < 0.1f)
+		// As in the original game (TACP.EXE 0x83f00, 0x84890, 0x631e0): a leaping Brainsucker
+		// meets a unit when it reaches the unit's body, from any direction. It latches on if it
+		// meets a standing unit's head (the top fifth) or a kneeling or prone unit anywhere but
+		// the legs. Otherwise it drops past that unit and lands, unharmed.
+		if (brainsuckerMissedUnit == unit.id)
 		{
-			if (position.z < unit.getMuzzleLocation().z)
-			{
-				StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
-				if (unit.brainSucker ||
-				    brainsucker->dealDamage(100, unit.agent->type->damage_modifier) == 0)
-				{
-					// Cannot suck this head, get stunned
-					applyDamageDirect(state, 9001, false, BodyPart::Body,
-					                  agent->current_stats.health + TICKS_PER_TURN);
-				}
-				else
-				{
-					// Can suck this head, attach!
-					int facingDelta = BattleUnitMission::getFacingDelta(facing, unit.facing);
-					cancelMissions(state, true);
-					spendRemainingTU(state, true);
-					setMission(state,
-					           BattleUnitMission::brainsuck(*this, {&state, unit.id}, facingDelta));
-				}
-			}
+			return;
 		}
+		const float height = (float)unit.getCurrentHeight() / 40.0f;
+		const float zRel = position.z - unit.position.z;
+		if (zRel > height)
+		{
+			// Not yet down to the unit
+			return;
+		}
+		bool onTarget;
+		switch (unit.current_body_state)
+		{
+			case BodyState::Kneeling:
+				onTarget = zRel >= height * 2.0f / 5.0f;
+				break;
+			case BodyState::Prone:
+				onTarget = true;
+				break;
+			default:
+				onTarget = zRel >= height * 4.0f / 5.0f;
+				break;
+		}
+		StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
+		if (!onTarget || unit.brainSucker ||
+		    brainsucker->dealDamage(100, unit.agent->type->damage_modifier) == 0)
+		{
+			brainsuckerMissedUnit = unit.id;
+			velocity.x = 0.0f;
+			velocity.y = 0.0f;
+			return;
+		}
+		// Can suck this head, attach!
+		int facingDelta = BattleUnitMission::getFacingDelta(facing, unit.facing);
+		cancelMissions(state, true);
+		spendRemainingTU(state, true);
+		setMission(state, BattleUnitMission::brainsuck(*this, {&state, unit.id}, facingDelta));
 	}
 	else
 	{
@@ -4508,6 +4530,7 @@ void BattleUnit::launch(GameState &state, Vec3<float> targetPosition, BodyState 
 	startFalling(state);
 	launchGoal = targetPosition;
 	launched = true;
+	brainsuckerMissedUnit.clear();
 	velocity = (glm::normalize(targetVectorXY) * velocityXY + Vec3<float>{0.0f, 0.0f, velocityZ}) *
 	           VELOCITY_SCALE_BATTLE;
 	collisionIgnoredTicks = (int)ceilf(36.0f / glm::length(velocity / VELOCITY_SCALE_BATTLE)) + 1;
@@ -5797,18 +5820,28 @@ bool BattleUnit::useBrainsucker(GameState &state)
 		if (targetTile->getUnitIfPresent(true))
 		{
 			auto target = targetTile->getUnitIfPresent(true)->getUnit();
-			if (brainsucker->dealDamage(100, target->agent->type->damage_modifier) != 0)
+			if (!target->brainSucker &&
+			    brainsucker->dealDamage(100, target->agent->type->damage_modifier) != 0)
 			{
-				// Account for target movement
-				auto targetPosAdjusted = target->getMuzzleLocation();
-				Vec3<float> targetVelocity =
-				    target->getVelocity() / (float)TICK_SCALE / VELOCITY_SCALE_BATTLE;
-				// Scale to about 0.8 seconds, that's the amount
-				// it normally takes sucker to arrive
-				targetVelocity *= 0.8f * (float)TICKS_PER_SECOND;
-				// We don't care about z differences
-				targetVelocity.z = 0.0f;
-				targetPosAdjusted += targetVelocity;
+				// As in the original game (TACP.EXE 0x6b910, 0x6bb5c-0x6bc6c): aim at the middle of
+				// the target's tile, at the top of its head, and if it is stepping between tiles
+				// add its step velocity for the whole flight
+				auto targetPosAdjusted =
+				    Vec3<float>{floorf(target->position.x) + 0.5f,
+				                floorf(target->position.y) + 0.5f,
+				                target->position.z + (float)target->getCurrentHeight() / 40.0f};
+				Vec3<float> targetVectorXY;
+				float velocityXY = 0.0f, velocityZ = 0.0f;
+				if (canLaunch(targetPosAdjusted, targetVectorXY, velocityXY, velocityZ) &&
+				    velocityXY > 0.0f)
+				{
+					// Ticks in the air, and the target's movement per tick
+					const float flightTicks =
+					    glm::length(targetVectorXY) * (float)TICK_SCALE / velocityXY;
+					Vec3<float> targetVelocity =
+					    target->getVelocity() / (float)TICK_SCALE / VELOCITY_SCALE_BATTLE;
+					targetPosAdjusted += targetVelocity * flightTicks;
+				}
 
 				// Go for the head!
 				setMission(state, BattleUnitMission::jump(*this, targetPosAdjusted,

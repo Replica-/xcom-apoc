@@ -148,6 +148,9 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 	void updateInfiltration(GameState &state);
 	void repairVehicles(GameState &state);
 	void repairScenery(GameState &state, bool debugRepair = false);
+	// The original's rebuild (UFO2P.EXE 0x7f690), run when the city starts: on loading a game
+	// and on returning from a battle. Returns the number of tiles restored.
+	int rebuildBuildings(GameState &state);
 	std::set<sp<OpenApoc::Vehicle>> findConstructionVehicles(GameState &state);
 
 	void initialSceneryLinkUp();

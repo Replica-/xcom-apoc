@@ -1561,10 +1561,14 @@ void Vehicle::leaveDimensionGate(GameState &state)
 	{
 		return;
 	}
-	auto portal = city->portals.begin();
-	std::uniform_int_distribution<int> portal_rng(0, city->portals.size() - 1);
-	std::advance(portal, portal_rng(state.rng));
-	auto initialPosition = (*portal)->getPosition();
+	// The gate linked to the one it went in by, otherwise any
+	int gate = dimensionGate;
+	if (gate < 0 || gate >= (int)city->portals.size())
+	{
+		gate = randBoundsInclusive(state.rng, 0, (int)city->portals.size() - 1);
+	}
+	dimensionGate = -1;
+	auto initialPosition = city->portals[gate]->getPosition();
 	auto initialFacing = 0.0f;
 
 	LogInfo("Leaving dimension gate {0}", this->name);
@@ -1602,6 +1606,7 @@ void Vehicle::leaveDimensionGate(GameState &state)
 void Vehicle::enterDimensionGate(GameState &state)
 {
 	LogAssert(this->betweenDimensions == false);
+	releaseChasers(state);
 	carriedByVehicle.clear();
 	crashed = false;
 	if (this->currentBuilding)
@@ -2130,6 +2135,7 @@ StateRef<Building> Vehicle::getServiceDestination(GameState &state)
 void Vehicle::die(GameState &state, bool silent, StateRef<Vehicle> attacker)
 {
 	health = 0;
+	releaseChasers(state);
 	if (!silent)
 	{
 		if (this->tileObject)
@@ -4054,6 +4060,87 @@ bool Vehicle::hasDimensionShifter() const
 		}
 	}
 	return false;
+}
+
+StateRef<Building> Vehicle::nextAlienBuilding(GameState &state, StateRef<City> city)
+{
+	// The original goes through the alien buildings in its .bld order, which the extractor keeps
+	// in the number of each building's access topic (RESEARCH_ALIEN_BUILDING_<n>). A building is
+	// open once that topic is done (0x4a1e0) and done with once its mission is won, which
+	// unlocks the next building's topic.
+	static const UString prefix = "RESEARCH_ALIEN_BUILDING_";
+	StateRef<Building> best;
+	int bestIndex = std::numeric_limits<int>::max();
+	for (auto &b : city->buildings)
+	{
+		if (!b->accessTopic || !b->accessTopic->isComplete() ||
+		    b->accessTopic.id.rfind(prefix, 0) != 0)
+		{
+			continue;
+		}
+		bool won = !b->researchUnlock.empty();
+		for (auto &u : b->researchUnlock)
+		{
+			won = won && u->isComplete();
+		}
+		if (won)
+		{
+			continue;
+		}
+		int index = std::atoi(b->accessTopic.id.substr(prefix.size()).c_str());
+		if (index < bestIndex)
+		{
+			bestIndex = index;
+			best = b;
+		}
+	}
+	(void)state;
+	return best;
+}
+
+uint64_t Vehicle::ticksToDimensionArrival(uint64_t now)
+{
+	return TICKS_PER_DAY - now % TICKS_PER_DAY;
+}
+
+void Vehicle::releaseChasers(GameState &state)
+{
+	StateRef<Vehicle> thisRef = {&state, shared_from_this()};
+	for (auto &v : state.vehicles)
+	{
+		auto &o = v.second;
+		if (o.get() == this || o->city != city || o->missions.empty())
+		{
+			continue;
+		}
+		auto &m = o->missions.front();
+		if ((m.type != VehicleMission::MissionType::AttackVehicle &&
+		     m.type != VehicleMission::MissionType::FollowVehicle) ||
+		    m.targetVehicle != thisRef)
+		{
+			continue;
+		}
+		// It stops where it is
+		o->clearMissions(state);
+		if (o->owner != state.getPlayer() || city.id != "CITYMAP_HUMAN" || o->currentBuilding)
+		{
+			continue;
+		}
+		bool aliensLeft = false;
+		for (auto &a : state.vehicles)
+		{
+			if (a.second.get() != this && a.second->owner == state.getAliens() &&
+			    a.second->city == city && a.second->tileObject && !a.second->isDead())
+			{
+				aliensLeft = true;
+				break;
+			}
+		}
+		if (!aliensLeft)
+		{
+			o->setMission(state, VehicleMission::gotoBuilding(state, *o));
+		}
+	}
 }
 
 bool Vehicle::canDamageBuilding(StateRef<Building> target) const

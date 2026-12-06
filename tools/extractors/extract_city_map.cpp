@@ -91,11 +91,12 @@ void InitialGameStateExtractor::extractCityMap(GameState &state, UString fileNam
 		}
 	}
 
-	// Alien portals
+	// Alien portals, in the original's slot order: alien gate i is linked to human gate i
+	// (UFO2P.EXE 0x6ee50 puts them at (74, 23, 9), (72, 25, 9) and (75, 26, 9))
 	if (fileName == "alienmap")
 	{
-		city->initial_portals.emplace_back(92, 45, 9);
 		city->initial_portals.emplace_back(94, 43, 9);
+		city->initial_portals.emplace_back(92, 45, 9);
 		city->initial_portals.emplace_back(95, 46, 9);
 	}
 

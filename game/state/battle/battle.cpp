@@ -577,12 +577,12 @@ enum class UnitMovement
 	Any
 };
 
-int Battle::getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize)
+int Battle::getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize, bool oneSquad)
 {
 	// The original's bounds are inclusive
 	const int x0 = start.x, y0 = start.y, x1 = end.x - 1, y1 = end.y - 1;
-	const bool clearOfWestEast = x0 > 6 && x1 < mapSize.x - 6;
-	const bool clearOfNorthSouth = y0 > 6 && y1 < mapSize.y - 6;
+	const bool clearOfWestEast = oneSquad || (x0 > 6 && x1 < mapSize.x - 6);
+	const bool clearOfNorthSouth = oneSquad || (y0 > 6 && y1 < mapSize.y - 6);
 	int sides = 0;
 	if (y0 < 6 && clearOfWestEast)
 	{
@@ -603,26 +603,66 @@ int Battle::getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize
 	return sides;
 }
 
-int Battle::pickSquadSide(int allowedSides, int &usedSides, int startSide)
+int Battle::pickSquadSide(int allowedSides, int &usedSides, int startSlot)
 {
 	for (int i = 0; i < 4; i++)
 	{
-		int side = 1 << ((startSide + i) % 4);
+		int side = SQUAD_SIDE_SLOTS[(startSlot + i) % 4];
 		if ((allowedSides & side) && !(usedSides & side))
 		{
 			usedSides |= side;
 			return side;
 		}
 	}
+	return 0;
+}
+
+int Battle::handOverSquadSide(int &usedSides, int currentSide)
+{
+	int slot = -1;
 	for (int i = 0; i < 4; i++)
 	{
-		int side = 1 << ((startSide + i) % 4);
-		if (allowedSides & side)
+		if (SQUAD_SIDE_SLOTS[i] == currentSide)
 		{
+			slot = i;
+		}
+	}
+	// The squad gives its own side up and takes the first free one after it
+	usedSides &= ~currentSide;
+	for (int i = 1; i <= 4; i++)
+	{
+		int j = (slot + i + 4) % 4;
+		if (slot != -1 && j == slot)
+		{
+			break;
+		}
+		int side = SQUAD_SIDE_SLOTS[j];
+		if (!(usedSides & side))
+		{
+			usedSides |= side;
 			return side;
 		}
 	}
-	return 0;
+	return -1;
+}
+
+int Battle::originalDirection(int dx, int dy)
+{
+	if (dy < 2 * dx && dy + 2 * dx <= 0)
+		return 0;
+	if (2 * dx + dy > 0 && 2 * dy + dx <= 0)
+		return 1;
+	if (2 * dy + dx > 0 && 2 * dy - dx <= 0)
+		return 2;
+	if (2 * dy - dx > 0 && dy - 2 * dx <= 0)
+		return 3;
+	if (dy - 2 * dx > 0 && 2 * dx + dy >= 0)
+		return 4;
+	if (2 * dx + dy < 0 && 2 * dy + dx >= 0)
+		return 5;
+	if (2 * dy + dx < 0 && 2 * dy - dx >= 0)
+		return 6;
+	return 7;
 }
 
 void Battle::initialUnitSpawn(GameState &state)
@@ -636,6 +676,7 @@ void Battle::initialUnitSpawn(GameState &state)
 		Vec3<int> end;
 		// Map edges the block is on, see getSpawnBlockSides
 		int sides = 0;
+		int sidesOneSquad = 0;
 	};
 	class SpawnKey
 	{
@@ -689,17 +730,21 @@ void Battle::initialUnitSpawn(GameState &state)
 	{
 		auto sb = mksp<SpawnBlock>();
 		auto &lb = losBlocks[i];
-		for (int x = lb->start.x; x < lb->end.x; x++)
+		// The original tries every level of the block (TACP.EXE 0xa3b60)
+		for (int z = lb->start.z; z < lb->end.z; z++)
 		{
-			for (int y = lb->start.y; y < lb->end.y; y++)
+			for (int x = lb->start.x; x < lb->end.x; x++)
 			{
-				auto tile = map->getTile(x, y, lb->start.z);
-				if (tile->getPassable(false, 32))
+				for (int y = lb->start.y; y < lb->end.y; y++)
 				{
-					sb->positions[false].emplace(x, y, lb->start.z);
-					if (tile->getCanStand())
+					auto tile = map->getTile(x, y, z);
+					if (tile->getPassable(false, 32))
 					{
-						sb->positions[true].emplace(x, y, lb->start.z);
+						sb->positions[false].emplace(x, y, z);
+						if (tile->getCanStand())
+						{
+							sb->positions[true].emplace(x, y, z);
+						}
 					}
 				}
 			}
@@ -707,6 +752,7 @@ void Battle::initialUnitSpawn(GameState &state)
 		sb->start = lb->start;
 		sb->end = lb->end;
 		sb->sides = getSpawnBlockSides(lb->start, lb->end, size);
+		sb->sidesOneSquad = getSpawnBlockSides(lb->start, lb->end, size, true);
 		spawnBlocks.push_back(sb);
 
 		if (lb->spawn_priority == 0)
@@ -794,9 +840,171 @@ void Battle::initialUnitSpawn(GameState &state)
 		u.second->position = tile->getRestingPosition(u.second->isLarge());
 	}
 
-	// Actually spawn agents
+	// Tiles units already stand on. A large unit covers the tile it stands on and the ones
+	// before it on x and y, on its level and the one above.
+	std::set<Vec3<int>> occupied;
+	auto footprint = [](const sp<BattleUnit> &u, Vec3<int> pos)
+	{
+		std::vector<Vec3<int>> tiles;
+		if (u->isLarge())
+		{
+			for (int dz = 0; dz <= 1; dz++)
+				for (int dx = -1; dx <= 0; dx++)
+					for (int dy = -1; dy <= 0; dy++)
+						tiles.push_back(pos + Vec3<int>{dx, dy, dz});
+		}
+		else
+		{
+			tiles.push_back(pos);
+		}
+		return tiles;
+	};
+	for (auto &u : units)
+	{
+		if (u.second->position != Vec3<float>{-1.0, -1.0, -1.0})
+		{
+			for (auto &t : footprint(u.second, (Vec3<int>)u.second->position))
+			{
+				occupied.insert(t);
+			}
+		}
+	}
+	// As in the original game (TACP.EXE 0xa3b60, 0xa3a10): a tile the unit can stand on (or,
+	// for a flyer, any open tile), off the map's outer ring and clear of other units
+	auto canStartAt = [&](const sp<BattleUnit> &u, Vec3<int> pos)
+	{
+		const int lo = u->isLarge() ? 2 : 1;
+		if (pos.x < lo || pos.y < lo || pos.x > size.x - 2 || pos.y > size.y - 2 || pos.z < 0 ||
+		    pos.z >= size.z)
+		{
+			return false;
+		}
+		auto tile = map->getTile(pos);
+		if (!tile->getPassable(u->isLarge(), u->agent->type->bodyType->maxHeight) ||
+		    (!u->canFly() && !tile->getCanStand(u->isLarge())))
+		{
+			return false;
+		}
+		for (auto &t : footprint(u, pos))
+		{
+			if (occupied.find(t) != occupied.end())
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	// As in the original game (TACP.EXE 0xa3b60): from a random tile of the block, scan every
+	// level, column by column to the block's far corner, for the first tile the unit can start
+	// on. Each tile that won't do counts as a failure; after 25 the unit doesn't fit the block,
+	// and a scan that starts on exactly 24 starts from the block's corner.
+	auto placeInBlock = [&](const sp<BattleUnit> &u, SpawnBlock &block)
+	{
+		int fails = 0;
+		while (fails < 25)
+		{
+			Vec3<int> from = block.start;
+			if (fails != 24)
+			{
+				from.x += randBoundsInclusive(state.rng, 0, block.end.x - 1 - block.start.x);
+				from.y += randBoundsInclusive(state.rng, 0, block.end.y - 1 - block.start.y);
+			}
+			for (int z = block.start.z; z < block.end.z; z++)
+			{
+				for (int x = from.x; x < block.end.x; x++)
+				{
+					for (int y = from.y; y < block.end.y; y++)
+					{
+						Vec3<int> pos = {x, y, z};
+						if (!canStartAt(u, pos))
+						{
+							fails++;
+							continue;
+						}
+						u->position = map->getTile(pos)->getRestingPosition(u->isLarge());
+						for (auto &t : footprint(u, pos))
+						{
+							occupied.insert(t);
+							block.positions[false].erase(t);
+							block.positions[true].erase(t);
+						}
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	};
+
+	// As in the original game (TACP.EXE 0xa3fd0, 0xa51d0): the map sides are taken per
+	// organisation, not per squad. X-COM is the only organisation that takes one, so all its squads
+	// share a side, picked from a random slot, and with a single organisation the corner limit
+	// doesn't apply. X-COM is placed first.
+	const bool xcomTakesSide = mission_type != Battle::MissionType::BaseDefense && battle_map;
+	int allowedSides = 0;
+	int usedSides = 0;
+	int xcomSide = 0;
+	if (xcomTakesSide)
+	{
+		static const std::pair<MapDirection, int> SIDES[] = {{MapDirection::North, 1},
+		                                                     {MapDirection::East, 2},
+		                                                     {MapDirection::South, 4},
+		                                                     {MapDirection::West, 8}};
+		for (auto &s : SIDES)
+		{
+			auto it = battle_map->allow_entrance.find(s.first);
+			if (it != battle_map->allow_entrance.end() && it->second)
+			{
+				allowedSides |= s.second;
+			}
+		}
+		xcomSide = pickSquadSide(allowedSides, usedSides, randBoundsInclusive(state.rng, 0, 3));
+	}
+	// As in the original game (0xa51d0): a block for the other sides that reaches the entrance
+	// levels must be more than 6 + max(6, half the map's smaller side) tiles from X-COM's edge
+	auto clearOfXcomSide = [&](const SpawnBlock &b)
+	{
+		if (xcomSide <= 0 || !battle_map)
+		{
+			return true;
+		}
+		const int z0 = b.start.z, z1 = b.end.z - 1;
+		if (z1 < battle_map->entrance_level_min || z0 > battle_map->entrance_level_max)
+		{
+			return true;
+		}
+		const int margin = 6 + std::max(6, std::min(size.x / 2, size.y / 2));
+		const int x0 = b.start.x, y0 = b.start.y, x1 = b.end.x - 1, y1 = b.end.y - 1;
+		switch (xcomSide)
+		{
+			case 1:
+				return y0 > margin;
+			case 2:
+				return x1 < size.x - margin;
+			case 4:
+				return y1 < size.y - margin;
+			case 8:
+				return x0 > margin;
+		}
+		return true;
+	};
+	std::vector<std::pair<const StateRef<Organisation>, BattleForces> *> forceOrder;
 	for (auto &f : state.current_battle->forces)
 	{
+		if (f.first == state.getPlayer())
+		{
+			forceOrder.insert(forceOrder.begin(), &f);
+		}
+		else
+		{
+			forceOrder.push_back(&f);
+		}
+	}
+
+	// Actually spawn agents
+	for (auto fp : forceOrder)
+	{
+		auto &f = *fp;
 		// Note if we need to spawn non-combatants at civilian spots
 		bool baseDefendingSide =
 		    state.current_battle->mission_type == Battle::MissionType::BaseDefense &&
@@ -826,38 +1034,13 @@ void Battle::initialUnitSpawn(GameState &state)
 				}
 			}
 		}
-		// As in the original game (TACP.EXE 0xa3fd0, 0xa51d0): each X-COM squad enters from its
-		// own side of the map while there is one free, and spawns within 6 tiles of that edge
-		int allowedSides = 0;
-		int usedSides = 0;
-		const bool squadsTakeSides = f.first == state.getPlayer() && !baseDefendingSide &&
-		                             mission_type != Battle::MissionType::BaseDefense && battle_map;
-		if (squadsTakeSides)
-		{
-			static const std::pair<MapDirection, int> SIDES[] = {{MapDirection::North, 1},
-			                                                     {MapDirection::East, 2},
-			                                                     {MapDirection::South, 4},
-			                                                     {MapDirection::West, 8}};
-			for (auto &s : SIDES)
-			{
-				auto it = battle_map->allow_entrance.find(s.first);
-				if (it != battle_map->allow_entrance.end() && it->second)
-				{
-					allowedSides |= s.second;
-				}
-			}
-		}
+		const bool squadsTakeSides = f.first == state.getPlayer() && !baseDefendingSide && xcomTakesSide;
 
 		// Go through groups and spawn
 		for (auto &list : unitGroupsToSpawn)
 		{
 			auto &unitsToSpawn = list;
-			int squadSide = 0;
-			if (squadsTakeSides && !unitsToSpawn.empty())
-			{
-				squadSide =
-				    pickSquadSide(allowedSides, usedSides, randBoundsInclusive(state.rng, 0, 3));
-			}
+			int &squadSide = xcomSide;
 
 			while (unitsToSpawn.size() > 0)
 			{
@@ -977,14 +1160,14 @@ void Battle::initialUnitSpawn(GameState &state)
 				priorityList.push_back(&spawnOther);
 
 				// Select a block randomly, on the squad's own side if it has one
-				if (squadSide != 0)
+				auto blockOnSide = [&](int side) -> sp<SpawnBlock>
 				{
 					for (auto &l : priorityList)
 					{
 						std::vector<sp<SpawnBlock>> onSide;
 						for (auto &candidate : *l)
 						{
-							if ((candidate->sides & squadSide) &&
+							if ((candidate->sidesOneSquad & side) &&
 							    !candidate->positions[needWalker].empty())
 							{
 								onSide.push_back(candidate);
@@ -992,7 +1175,46 @@ void Battle::initialUnitSpawn(GameState &state)
 						}
 						if (!onSide.empty())
 						{
-							block = pickRandom(state.rng, onSide);
+							return pickRandom(state.rng, onSide);
+						}
+					}
+					return nullptr;
+				};
+				if (squadsTakeSides && squadSide > 0)
+				{
+					block = blockOnSide(squadSide);
+				}
+				// As in the original game (TACP.EXE 0xa4666-0xa46fb, 0xa40b0): when X-COM's side has
+				// no block a squad fits, or X-COM has no side, X-COM moves on to the next side after
+				// it, allowed or not, until one has room
+				if (!block && squadsTakeSides && squadSide != -1)
+				{
+					const int firstSide = squadSide;
+					for (int tries = 0; tries < 4 && !block; tries++)
+					{
+						squadSide = handOverSquadSide(usedSides, squadSide);
+						if (squadSide == -1 || squadSide == firstSide)
+						{
+							break;
+						}
+						block = blockOnSide(squadSide);
+					}
+				}
+				if (!block && !squadsTakeSides)
+				{
+					for (auto &l : priorityList)
+					{
+						std::vector<sp<SpawnBlock>> clear;
+						for (auto &candidate : *l)
+						{
+							if (clearOfXcomSide(*candidate))
+							{
+								clear.push_back(candidate);
+							}
+						}
+						if (!clear.empty())
+						{
+							block = pickRandom(state.rng, clear);
 							break;
 						}
 					}
@@ -1050,99 +1272,25 @@ void Battle::initialUnitSpawn(GameState &state)
 
 				// Spawn units within a block
 				int numSpawned = 0;
-				if (!block->positions[needWalker].empty())
+				while (!unitsToSpawn.empty())
 				{
-					auto spawnPos = pickRandom(state.rng, block->positions[needWalker]);
-					int z = spawnPos.z;
-					int offset = 0;
-					bool stopSpawning = false;
-					// While we're not completely out of bounds for this block
-					// Keep enlarging the offset and spawning units
-					while (spawnPos.x - offset >= block->start.x ||
-					       spawnPos.y - offset >= block->start.y ||
-					       spawnPos.x + offset < block->end.x || spawnPos.y + offset < block->end.y)
+					auto u = unitsToSpawn.back();
+					if (!placeInBlock(u, *block))
 					{
-						for (int x = spawnPos.x - offset; x <= spawnPos.x + offset; x++)
-						{
-							for (int y = spawnPos.y - offset; y <= spawnPos.y + offset; y++)
-							{
-								auto pos = Vec3<int>{x, y, z};
-								if (block->positions[needWalker].find(pos) ==
-								    block->positions[needWalker].end())
-									continue;
-
-								auto tile = map->getTile(pos);
-								auto u = unitsToSpawn.back();
-								if (!tile->getPassable(u->isLarge(),
-								                       u->agent->type->bodyType->maxHeight) ||
-								    (!u->canFly() && !tile->getCanStand(u->isLarge())))
-								{
-									continue;
-								}
-								u->position = tile->getRestingPosition(u->isLarge());
-								// Clear positions from list
-								if (u->isLarge())
-								{
-									for (int dx = -1; dx <= 0; dx++)
-									{
-										for (int dy = -1; dy <= 0; dy++)
-										{
-											auto nPos = pos + Vec3<int>{dx, dy, 0};
-											if (block->positions[false].find(nPos) !=
-											    block->positions[false].end())
-											{
-												block->positions[false].erase(nPos);
-											}
-											if (block->positions[true].find(nPos) !=
-											    block->positions[true].end())
-											{
-												block->positions[true].erase(nPos);
-											}
-										}
-									}
-								}
-								else
-								{
-									if (block->positions[false].find(pos) !=
-									    block->positions[false].end())
-									{
-										block->positions[false].erase(pos);
-									}
-									if (block->positions[true].find(pos) !=
-									    block->positions[true].end())
-									{
-										block->positions[true].erase(pos);
-									}
-								}
-								// FIXME: Consider prone units
-								/*
-								((!u->agent->isBodyStateAllowed(BodyState::Standing) &&
-								!u->agent->isBodyStateAllowed(BodyState::Flying) &&
-								!u->agent->isBodyStateAllowed(BodyState::Kneeling)) &&
-								!u->canProne(...)
-								*/
-								unitsToSpawn.pop_back();
-								numSpawned++;
-								if (unitsToSpawn.empty()
-								    // This makes us spawn every civilian and loner individually
-								    // Except X-Com scientists
-								    || (numSpawned > 0 && !requestCivilian &&
-								        (u->getAIType() == AIType::None ||
-								         u->getAIType() == AIType::Loner ||
-								         u->getAIType() == AIType::Civilian)))
-								{
-									stopSpawning = true;
-									break;
-								}
-							}
-							if (stopSpawning)
-								break;
-						}
-						if (stopSpawning)
-							break;
-						offset++;
-					} // end of spawning within a block cycle
-				} // end of if we have a position in a set
+						break;
+					}
+					unitsToSpawn.pop_back();
+					numSpawned++;
+					// FIXME: Consider prone units
+					// This makes us spawn every civilian and loner individually
+					// Except X-Com scientists
+					if (!requestCivilian &&
+					    (u->getAIType() == AIType::None || u->getAIType() == AIType::Loner ||
+					     u->getAIType() == AIType::Civilian))
+					{
+						break;
+					}
+				}
 
 				// If failed to spawn anything, then this block is no longer appropriate
 				if (numSpawned == 0)
@@ -1181,36 +1329,19 @@ void Battle::initialUnitSpawn(GameState &state)
 		}
 	}
 
-	// Turn units towards map centre
+	// As in the original game (TACP.EXE 0xa4e70): X-COM's units face the map's centre, everyone
+	// else faces away from it, in 8 directions
 	// Also make sure they're facing in a valid direction
 	// And stand in a valid pose
+	static const Vec2<int> DIRECTIONS[8] = {{0, -1}, {1, -1}, {1, 0},  {1, 1},
+	                                        {0, 1},  {-1, 1}, {-1, 0}, {-1, -1}};
 	for (auto &p : units)
 	{
 		auto u = p.second;
-		int x_diff = (int)(u->position.x - size.x / 2);
-		int y_diff = (int)(u->position.y - size.y / 2);
-		if (std::abs(x_diff) > std::abs(y_diff))
-		{
-			if (x_diff > 0)
-			{
-				u->facing.x = -1;
-			}
-			else
-			{
-				u->facing.x = 1;
-			}
-		}
-		else
-		{
-			if (y_diff > 0)
-			{
-				u->facing.y = -1;
-			}
-			else
-			{
-				u->facing.y = 1;
-			}
-		}
+		const int dx = size.x / 2 - (int)u->position.x;
+		const int dy = size.y / 2 - (int)u->position.y;
+		u->facing = u->owner == state.getPlayer() ? DIRECTIONS[originalDirection(dx, dy)]
+		                                          : DIRECTIONS[originalDirection(-dx, -dy)];
 		// Facing
 		if (!u->agent->isFacingAllowed(u->facing))
 		{
@@ -1532,6 +1663,15 @@ void Battle::updateProjectiles(GameState &state, unsigned int ticks)
 			if (c.projectile->damageType->explosive)
 			{
 				displayDoodad = false;
+				// As in the original game (TACP.EXE 0x5d890, 0x5db0f): an explosive round that
+				// hits a unit deals it a direct hit as well, and the blast goes off where the unit
+				// stands
+				if (c.obj->getType() == TileObject::Type::Unit)
+				{
+					auto unit = std::static_pointer_cast<TileObjectBattleUnit>(c.obj)->getUnit();
+					unit->handleCollision(state, c);
+					c.projectile->position = unit->position;
+				}
 			}
 			else
 			{
@@ -3580,6 +3720,13 @@ void Battle::exitBattle(GameState &state)
 		{
 			v->setMission(state, VehicleMission::gotoPortal(state, *v));
 		}
+	}
+
+	// The original restarts the city after every battle, and the city's start-up rebuilds
+	// organisations' buildings (UFO2P.EXE 0x7f690)
+	if (state.current_city)
+	{
+		state.current_city->rebuildBuildings(state);
 	}
 
 	// Event and result

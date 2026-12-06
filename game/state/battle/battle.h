@@ -228,12 +228,21 @@ class Battle : public std::enable_shared_from_this<Battle>
 	void initialUnitSpawn(GameState &state);
 	// As in the original game (TACP.EXE 0xa51d0): the map edges a spawn block is on, as bits
 	// (1 north, 2 east, 4 south, 8 west). A block counts when it is within 6 tiles of the edge
-	// and clear of the corners. end is exclusive.
-	static int getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize);
+	// and clear of the corners, though with a single X-COM squad the corners are allowed.
+	// end is exclusive.
+	static int getSpawnBlockSides(Vec3<int> start, Vec3<int> end, Vec3<int> mapSize,
+	                              bool oneSquad = false);
+	// The original's side slots, in the order it searches them: north, south, east, west
+	static constexpr int SQUAD_SIDE_SLOTS[4] = {1, 4, 2, 8};
 	// As in the original game (TACP.EXE 0xa3fd0): each X-COM squad enters from its own side of
-	// the map while one is free. Starting from a random side, the first allowed side that no
-	// squad has yet; a random allowed side once all are taken; 0 if none is allowed.
-	static int pickSquadSide(int allowedSides, int &usedSides, int startSide);
+	// the map. Starting from a random slot (0-3), the first allowed side no squad has yet, or 0.
+	static int pickSquadSide(int allowedSides, int &usedSides, int startSlot);
+	// As in the original game (TACP.EXE 0xa40b0): a squad with no room on its side moves to the
+	// next free side after it, allowed or not, giving its old side up. -1 if none is free.
+	static int handOverSquadSide(int &usedSides, int currentSide);
+	// As in the original game (TACP.EXE 0x4f190): the 8-way direction of (dx, dy), 0 being
+	// north (y-) and going clockwise
+	static int originalDirection(int dx, int dy);
 
 	void setMode(Mode mode);
 

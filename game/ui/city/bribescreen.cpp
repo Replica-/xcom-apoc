@@ -83,6 +83,10 @@ void BribeScreen::updateInfo()
 	labelFunds->setText(state->getPlayerBalance());
 	labelRelation->setText(relationship);
 	labelOffer->setText(offer);
+	// Once the screen has shown it, the original re-bases the organisation's long-term relation
+	// to X-COM on the current one (UFO2P.EXE 0x97b1a)
+	organisation->long_term_relations[state->getPlayer()] =
+	    organisation->getRelationTo(state->getPlayer());
 }
 
 /**

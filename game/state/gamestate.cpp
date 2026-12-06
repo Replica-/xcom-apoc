@@ -309,6 +309,13 @@ void GameState::initState()
 		                             {6400, 5},   {3200, 8},  {1600, 12},  {800, 16}, {400, 20}};
 	}
 
+	// Loading a game starts the city, and the city's start-up rebuilds organisations' buildings
+	// (UFO2P.EXE 0x7f690). A game saved in a battle does it when the battle ends.
+	if (!newGame && !current_battle && current_city)
+	{
+		current_city->rebuildBuildings(*this);
+	}
+
 	if (newGame)
 	{
 		// Initialize organization funding by running throught two-week funding

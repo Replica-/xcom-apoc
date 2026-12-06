@@ -388,6 +388,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	bool falling = false;
 	// Launched (will check launch goal if falling, will travel by parabola if moving)
 	bool launched = false;
+	// A leaping Brainsucker that met this unit and didn't latch on drops past it (TACP.EXE 0x84c30)
+	UString brainsuckerMissedUnit;
 	// Goal we launched for, after reaching this will set xy velocity to 0
 	Vec3<float> launchGoal;
 	// Bounced after falling

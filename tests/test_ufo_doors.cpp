@@ -99,6 +99,47 @@ void runUfo(const UString &typeId)
 	auto battle = state->current_battle;
 	Battle::enterBattle(*state);
 
+	// Start positions (TACP.EXE 0xa3b60, 0xa4e70): every unit placed, no two on one tile, X-COM
+	// facing the map's centre and the others facing away
+	{
+		std::map<Vec3<int>, int> onTile;
+		int placed = 0, unplaced = 0, facingOk = 0;
+		for (auto &u : battle->units)
+		{
+			auto unit = u.second;
+			if (unit->position.x < 0)
+			{
+				unplaced++;
+				continue;
+			}
+			placed++;
+			onTile[(Vec3<int>)unit->position]++;
+			const int dx = battle->size.x / 2 - (int)unit->position.x;
+			const int dy = battle->size.y / 2 - (int)unit->position.y;
+			const int dir = unit->owner == state->getPlayer()
+			                    ? Battle::originalDirection(dx, dy)
+			                    : Battle::originalDirection(-dx, -dy);
+			static const Vec2<int> DIRS[8] = {{0, -1}, {1, -1}, {1, 0},  {1, 1},
+			                                  {0, 1},  {-1, 1}, {-1, 0}, {-1, -1}};
+			if (unit->facing == DIRS[dir] || !unit->agent->isFacingAllowed(DIRS[dir]))
+			{
+				facingOk++;
+			}
+		}
+		int shared = 0;
+		for (auto &t : onTile)
+		{
+			if (t.second > 1)
+			{
+				shared++;
+			}
+		}
+		printf("    %d units placed, %d not, %d tiles shared, %d facing as the original\n", placed,
+		       unplaced, shared, facingOk);
+		check(unplaced == 0 && shared == 0, "every unit starts on a tile of its own");
+		check(facingOk == placed, "units face toward or away from the centre");
+	}
+
 	// Count door parts on the map, and how many are linked to a door
 	int doorParts = 0, linkedParts = 0, openable = 0;
 	for (auto &mp : battle->map_parts)
