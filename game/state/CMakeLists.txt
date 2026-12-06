@@ -20,6 +20,7 @@ set (GAMESTATE_SOURCE_FILES
 	battle/ai/unitaihardcore.cpp
 	battle/ai/unitaihelper.cpp
 	battle/ai/unitailowmorale.cpp
+	battle/ai/unitaipsi.cpp
 	battle/ai/unitaivanilla.cpp
 
 	battle/battle.cpp
@@ -109,6 +110,7 @@ set (GAMESTATE_HEADER_FILES
 	battle/ai/unitaihardcore.h
 	battle/ai/unitaihelper.h
 	battle/ai/unitailowmorale.h
+	battle/ai/unitaipsi.h
 	battle/ai/unitaivanilla.h
 
 	battle/battle.h

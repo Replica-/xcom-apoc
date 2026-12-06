@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game/state/battle/ai/tacticalai.h"
+#include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/battleforces.h"
 #include "game/state/city/base.h"
 #include "game/state/gametime.h"
@@ -166,6 +167,8 @@ class Battle : public std::enable_shared_from_this<Battle>
 	std::map<StateRef<Organisation>, int> leadershipBonus;
 
 	AIBlockTactical aiBlock;
+	// The computer's psi attacks, one unit a tick (TACP.EXE 0x91c90)
+	UnitAIPsi psiAI;
 
 	// Current player in control of the interface (will only change if we're going multiplayer)
 	StateRef<Organisation> currentPlayer;

@@ -9,6 +9,7 @@
 #include "framework/logger.h"
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/unitaibehavior.h"
+#include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battleunit.h"
@@ -1235,6 +1236,8 @@ bool runHeldItems(const UString &typeId, HeldItemCounts &counts, bool checkRule)
 	return true;
 }
 
+bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien);
+
 bool runUfo(const UString &typeId, int scenario)
 {
 	auto state = loadState();
@@ -1320,6 +1323,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 1)
 	{
 		return runEvasive(state, battle, agent, alien);
+	}
+	if (scenario == 8)
+	{
+		return runPsi(state, battle, agent, alien);
 	}
 	if (scenario == 6)
 	{
@@ -1417,6 +1424,147 @@ bool runUfo(const UString &typeId, int scenario)
 	check(!agent->aiStanceSet, "a new stance mode drops the AI's stance");
 	return true;
 }
+// The computer's psi attacks (TACP.EXE 0x91c90, 0x91ed0): an alien given a Mind Bender picks
+// the best of control, stun and panic on an agent its side sees, and keeps it up
+bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien)
+{
+	// The type multipliers, from the original's tables of 50s
+	check(UnitAIPsi::typeScore(1000, PsiStatus::Control, 1, 5, 5) == 2222 &&
+	          UnitAIPsi::typeScore(1000, PsiStatus::Stun, 1, 5, 5) == 1111 &&
+	          UnitAIPsi::typeScore(1000, PsiStatus::Panic, 1, 5, 5) == 222,
+	      "one weapon in hand: control x 4T/(T+400), stun x 2S/(S+200), panic x 100/(S+200)");
+	check(UnitAIPsi::typeScore(1000, PsiStatus::Control, 0, 5, 5) == 0 &&
+	          UnitAIPsi::typeScore(1000, PsiStatus::Stun, 0, 5, 5) == 0 &&
+	          UnitAIPsi::typeScore(1000, PsiStatus::Panic, 0, 5, 5) == 500,
+	      "an unarmed target is only worth panicking");
+	check(UnitAIPsi::typeScore(1000, PsiStatus::Stun, 2, 6, 5) == 1500,
+	      "six armour slots (armour kind 2) for a large alien");
+
+	StateRef<AEquipmentType> benderType;
+	for (auto &t : state->agent_equipment)
+	{
+		if (t.second->type == AEquipmentType::Type::MindBender)
+		{
+			benderType = {state.get(), t.first};
+			break;
+		}
+	}
+	if (!benderType)
+	{
+		check(false, "the game has a Mind Bender");
+		return true;
+	}
+
+	// Face to face four tiles apart in the open
+	auto &map = *battle->map;
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	bool placed = false;
+	for (int z = 0; z < map.size.z && !placed; z++)
+	{
+		for (int y = 0; y < map.size.y && !placed; y++)
+		{
+			for (int x = 0; x < map.size.x && !placed; x++)
+			{
+				Vec3<int> p{x, y, z};
+				for (auto d : dirs)
+				{
+					Vec3<int> q = p + Vec3<int>{d.x * 4, d.y * 4, 0};
+					if (!freeTile(*battle, p) || !freeTile(*battle, q))
+					{
+						continue;
+					}
+					place(*state, *battle, agent, p, d);
+					place(*state, *battle, alien, q, {-d.x, -d.y});
+					if (sees(*state, *alien, agent) && sees(*state, *agent, alien))
+					{
+						placed = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if (!placed)
+	{
+		printf("    no open line here\n");
+		return false;
+	}
+
+	check(!UnitAIPsi::runsFor(*state, *agent), "it never runs for the player's units");
+	check(!UnitAIPsi::heldBender(*alien), "the alien holds no Mind Bender yet");
+	if (auto held = alien->agent->getFirstItemInSlot(EquipmentSlotType::RightHand))
+	{
+		alien->agent->removeEquipment(*state, held);
+	}
+	auto bender =
+	    alien->agent->addEquipmentByType(*state, benderType, EquipmentSlotType::RightHand, true);
+	if (!bender)
+	{
+		check(false, "the alien takes a Mind Bender in its right hand");
+		return true;
+	}
+	alien->agent->modified_stats.psi_attack = 100;
+	alien->agent->modified_stats.psi_energy = 100;
+	alien->agent->current_stats.psi_energy = 100;
+	agent->agent->modified_stats.psi_defence = 10;
+	agent->aiList.aiList.clear();
+
+	// Let the sides see each other; the routine runs as time passes
+	int weapons = UnitAIPsi::heldWeapons(*agent);
+	printf("    the agent holds %d weapon(s); control %d, stun %d, panic %d\n", weapons,
+	       UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Control, benderType),
+	       UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Stun, benderType),
+	       UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Panic, benderType));
+	battle->mode = Battle::Mode::TurnBased;
+	battle->currentActiveOrganisation = state->getPlayer();
+	battle->updateVision(*state);
+	for (int i = 0; i < 20; i++)
+	{
+		state->update(TICKS_MULTIPLIER);
+	}
+	check(battle->visibleUnits[alien->owner].count({state.get(), agent->id}) > 0,
+	      "the aliens see the agent");
+	check(alien->agent->modified_stats.psi_energy == 100 &&
+	          alien->psiStatus == PsiStatus::NotEngaged,
+	      "on the player's turn the alien makes no psi attack");
+
+	StateRef<BattleUnit> target;
+	PsiStatus status;
+	bool chose = UnitAIPsi::choose(*state, *alien, target, status);
+	PsiStatus expected = weapons > 0 ? PsiStatus::Control : PsiStatus::Panic;
+	check(chose && target == StateRef<BattleUnit>(state.get(), agent->id) && status == expected,
+	      weapons > 0 ? "it chooses to control an armed agent"
+	                  : "it chooses to panic an "
+	                    "unarmed agent");
+
+	battle->mode = Battle::Mode::RealTime;
+	state->update(TICKS_MULTIPLIER);
+	int spent = 100 - alien->agent->modified_stats.psi_energy;
+	printf("    the alien spent %d psi energy; status %d\n", spent, (int)alien->psiStatus);
+	check(spent == (expected == PsiStatus::Control ? 32 : 10),
+	      "in real time it makes that attack at once, paying its initiation cost");
+	if (alien->psiStatus == expected)
+	{
+		int energy = alien->agent->modified_stats.psi_energy;
+		for (int i = 0; i < 18; i++)
+		{
+			state->update(TICKS_MULTIPLIER);
+		}
+		check(alien->psiStatus == expected && alien->psiTarget == target &&
+		          alien->agent->modified_stats.psi_energy >= energy - 5,
+		      "it keeps up the attack it is making rather than starting another");
+		if (expected == PsiStatus::Control)
+		{
+			check(agent->owner == alien->owner, "the agent is under the aliens' control");
+		}
+	}
+	else
+	{
+		printf("    the attack failed its roll\n");
+	}
+	return true;
+}
+
 // A whole UFO battle left to the AI, every unit on the map, watched for oddities: units turning
 // or changing stance back and forth, stepping back and forth between two tiles, and computer
 // turns that never end. Run by hand: SOAK=rt or SOAK=tb, SOAK_SECONDS (game seconds, or turns
@@ -1803,8 +1951,12 @@ int main(int argc, char **argv)
 	                       "aggressive: go after the target", "normal: step out for a shot",
 	                       "sight: range and cone", "line of fire: a part of the body in reach",
 	                       "turn-based: the computer's units on their turn",
-	                       "facing: an idle unit turns to the threat"};
-	for (int scenario = getenv("SKIP_UFO") ? 8 : 0; scenario < 8; scenario++)
+	                       "facing: an idle unit turns to the threat",
+	                       "psi: the computer's units attack with a Mind Bender"};
+	const int scenarios = 9;
+	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
+	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
+	     scenario++)
 	{
 		printf("== %s\n", names[scenario]);
 		bool tested = false;

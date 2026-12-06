@@ -1841,6 +1841,7 @@ void Battle::update(GameState &state, unsigned int ticks)
 			BattleUnit::executeGroupAIDecision(state, entry.second, entry.first);
 		}
 	}
+	psiAI.update(state);
 
 	// Now after we called update() for everything, we update what needs to be updated last
 

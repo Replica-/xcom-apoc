@@ -145,8 +145,9 @@ UnitAIVanilla::getWeaponDecision(GameState &state, BattleUnit &u, sp<AEquipment>
 	// weak gun against heavy armour) still scores: with 0, firing at an enemy in reach scored no
 	// better than nothing, and the unit ran off to get in range of a softer one instead or never
 	// fired at all. The original's units fire what they hold at their target
-	damage = std::max(
-	    1.0f, (float)(payload->damage_type->dealDamage(damage * 1.5f, damageModifier) - armorValue));
+	damage =
+	    std::max(1.0f, (float)(payload->damage_type->dealDamage(damage * 1.5f, damageModifier) -
+	                           armorValue));
 
 	if (u.canAttackUnit(state, target, e) == WeaponStatus::NotFiring)
 	{
@@ -494,8 +495,8 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getAttackDecision(GameSta
 	// If out of range - advance
 	// If cannot attack at all - take cover!
 
-	// With mindbender just find first encountered mindbender
-	sp<AEquipment> mindBender;
+	// Psi attacks aren't picked here: the battle runs the original's psi routine for the
+	// computer's units, one a tick (UnitAIPsi)
 
 	// With grenades skip trying every single one and try only the best
 	// Best being lightest with explosive damage type, and if weight is same, more powerful
@@ -559,13 +560,6 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getAttackDecision(GameSta
 					break;
 				}
 				break;
-			case AEquipmentType::Type::MindBender:
-				if (!mindBender && u.psiStatus == PsiStatus::NotEngaged)
-				{
-					mindBender = e;
-					break;
-				}
-				break;
 			case AEquipmentType::Type::Brainsucker:
 				brainsucker = true;
 				break;
@@ -597,27 +591,6 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getAttackDecision(GameSta
 		for (auto &target : u.visibleEnemies)
 		{
 			auto newDecision = getGrenadeDecision(state, u, grenade, target);
-			if (std::get<1>(newDecision) > std::get<1>(decision))
-			{
-				decision = newDecision;
-			}
-		}
-	}
-	if (mindBender)
-	{
-		for (auto &target : visibleEnemies)
-		{
-			auto newDecision = getPsiDecision(state, u, mindBender, target, PsiStatus::Control);
-			if (std::get<1>(newDecision) > std::get<1>(decision))
-			{
-				decision = newDecision;
-			}
-			newDecision = getPsiDecision(state, u, mindBender, target, PsiStatus::Panic);
-			if (std::get<1>(newDecision) > std::get<1>(decision))
-			{
-				decision = newDecision;
-			}
-			newDecision = getPsiDecision(state, u, mindBender, target, PsiStatus::Stun);
 			if (std::get<1>(newDecision) > std::get<1>(decision))
 			{
 				decision = newDecision;

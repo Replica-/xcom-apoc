@@ -127,7 +127,7 @@ Counts are approximate. The types are:
 
 ### Battlescape (~38)
 - **AI (largest gap):**
-  - (D) No cover use, no evasive/normal/aggressive stances, no wound penalties, no self-heal, no flanking, no smoke use (#264, #265). Partly fixed: the stances now decide whether a unit returns fire in a turn-based reaction, as in the original; see "Behaviour setting in reactions" in section 4. In real time a "normal" unit behind cover now pops up to fire and ducks back down, evasive units fall back to the original's best spot nearby, and aggressive units go after the enemy they were ordered to attack, as in the original; see "Ducking behind cover" and "Evasive and aggressive in real time" in section 4. Normal units also go to and hold their spot, step out for a line of fire and later step back into that tile; see "Normal units: spot and sidestep". Units pick their target by the original's scores; see "Picking a target". Every branch of the original's real-time routine is now ported, with the simplifications listed in those sections. In turn-based play it runs for the computer's units on their own turn, as in the original: that is the original's whole turn-based AI for them, apart from psi attacks (0x91c90).
+  - (D) No cover use, no evasive/normal/aggressive stances, no wound penalties, no self-heal, no flanking, no smoke use (#264, #265). Partly fixed: the stances now decide whether a unit returns fire in a turn-based reaction, as in the original; see "Behaviour setting in reactions" in section 4. In real time a "normal" unit behind cover now pops up to fire and ducks back down, evasive units fall back to the original's best spot nearby, and aggressive units go after the enemy they were ordered to attack, as in the original; see "Ducking behind cover" and "Evasive and aggressive in real time" in section 4. Normal units also go to and hold their spot, step out for a line of fire and later step back into that tile; see "Normal units: spot and sidestep". Units pick their target by the original's scores; see "Picking a target". Every branch of the original's real-time routine is now ported, with the simplifications listed in those sections. In turn-based play it runs for the computer's units on their own turn, as in the original: that is the original's whole turn-based AI for them. Their psi attacks (0x91c90) are ported too; see "Psi attacks by the computer" in section 4.
   - The rest of the list comes from the wish list in OpenApoc's #265, not from the original. Checked against TACP.EXE:
     - **Wound penalties:** already in. Fatal wounds and lost health spoil aim (see "Firing accuracy", 0x63c90), and leg wounds cost 10 TU a turn (see "Time units each turn", 0xb9920).
     - **Self-heal:** the original's AI never uses a medikit. Healing is command 39 (0x27) in the battle command queue (0x11f118, run by 0x3dd80). Its handler at 0x3ffd5 is the only code that starts a heal: it sets the wound being treated at unit +0x480/+0x484, and 0xa3880 then heals it over time. The only code that queues command 39 is 0xa3750, the medikit screen's click handler, which turns the mouse position (0x1b25a4/a6) on the body picture into a body part.
@@ -429,6 +429,30 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - `chance = 100 × attack × (100 − defence) / (100 × defence + attack × (100 − defence))`.
   - A probe has at least 20%.
 - **OpenApoc** (`getPsiAttackChance`, from Wong's Guide) is the same.
+
+### Psi attacks by the computer (TACP.EXE 0x91c90, 0x91ed0)
+
+- **When it runs:** the frame routine (0x116b0) calls 0x91c90 once a frame while the game isn't paused (0xe6c24, the ticks a frame), in real time, and in turn-based play only while the acting controller is the computer's (0x1185f; see "Who 0xe6d64 is"). Each call takes the next unit after the one it took last (0x293aa4), going round the 60 unit slots once, that is alive, up (stun below health), has +0x7c clear (taken here to mean it's still in the battle) and is of the computer's controller.
+- **The Mind Bender:** a Mind Bender (general type 2, subtype 6; 0x88830) in the right hand, else the left. A unit holding none does nothing. If that hand's item isn't readied (+0x2b0, +0x2b4), the routine queues the command that readies it (17), as the player's click on the hand does.
+- **The choice** (0x91ed0), for a unit with psi energy (+0x75) above 0:
+  - The actions tried are control, stun and panic (the list at 0x891e4), shuffled each time. Never a probe.
+  - The targets are every unit that is alive, up and has +0x7c clear, of an organisation the unit's is hostile to (0x21b30) and that its organisation sees (+0x25e). Units of its own organisation score 0.
+  - **Score**, with E the psi energy: 1000 × max(0, E − initiation cost) / E × chance / 100, where the chance (0x87c60) needs the energy and a sight line between the units at 4/5 of their heights; or 1000 for the attack the unit is already making on that target. Then × max(0, E − upkeep cost) / E. The costs are in "Psi attacks" above.
+  - Then a factor for the action. It reads two tables (0x1cae18, 0x1cf120) of 44 ammo types × 26 armour kinds × 15 values of the unit's +0x22, for the ammo in the target's hands as its side last saw them (+0x3be, +0x3da per organisation, set by the sight routine 0x72873) and each armour slot (5, or 6 for agent type byte 0x45 = 2; 0x9be20). Both tables are set to 50 everywhere when the battle program starts (0x14cc7) and nothing writes to them, so with k the weapons seen in the target's hands:
+    - control: × 4T / (T + 400), T = 50k × (the target's slots + the attacker's slots);
+    - stun: × 2S / (S + 200), S = 50k × the attacker's slots;
+    - panic: × 100 / (S + 200).
+    - So an unarmed target can only be panicked, and the more it's armed the more it's worth controlling or stunning.
+  - The best score above 0 wins; the first of equal scores is kept. If it is the attack the unit is already making, nothing happens.
+- **The attack:** 0x88410 ends every attack the unit is making, then 0x87ff0 queues the psi attack command (21) with the action, target and hand, the same command the player's psi screen queues.
+- **OpenApoc** had its own choice in `UnitAIVanilla`: for every enemy its side saw, control, panic and stun, by chance times a weight (64, 8 and 16), weighed against its weapon and grenade attacks. It only started an attack while it wasn't making one.
+- **Now:** `UnitAIPsi` (game/state/battle/ai/unitaipsi.cpp) does the above, run by `Battle::update` for the next of the computer's units once every one of the original's ticks, and `UnitAIVanilla` no longer picks psi attacks. The simplifications:
+  - It runs once a tick, the original's frame at the normal speed. The place in the round isn't saved with the game.
+  - OpenApoc has no readied state for a Mind Bender, so there's no command 17.
+  - The weapons counted are those in the target's hands now, not as its side last saw them. A weapon counts with a loaded clip or its own payload, as in 0x9bca0.
+  - In the original a controlled unit keeps its organisation, so the unit an alien controls is still an enemy to it. OpenApoc gives it to the controller, so the unit the attacker is attacking is always a target.
+  - Psimorphs and Micronoid Aggregates have a built-in Mind Bender, so they're the aliens this drives.
+- `test_battle_ai`'s "psi" scenario checks the factors, that an alien given a Mind Bender makes no attack on the player's turn, picks control on an armed agent its side sees, makes it at once in real time and keeps it up rather than starting another.
 
 ### Recovery each second (TACP.EXE 0x65a10)
 
