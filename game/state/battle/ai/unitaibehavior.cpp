@@ -350,7 +350,12 @@ int UnitAIBehavior::spotSearchSize(GameState &state, BattleUnit &u, const sp<Bat
 			}
 		}
 	}
-	// A normal unit in real time only looks at the tiles round it
+	// In turn-based play every unit searches the widest square (0x6719a); a normal unit in real
+	// time only looks at the tiles round it
+	if (state.current_battle->mode == Battle::Mode::TurnBased)
+	{
+		return 9;
+	}
 	if (u.originalBehaviour() == 1)
 	{
 		return 3;
@@ -989,9 +994,11 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 				}
 			}
 		}
-		// No line from the spot: step out to a tile next to it that has one (0x69c30)
+		// No line from the spot: step out to a tile next to it that has one (0x69c30, in real
+		// time only: 0x66251 skips it in turn-based play)
 		Vec3<int> peek;
-		if (coverState == CoverState::Idle && target && armed && nextToCover(u, pos) &&
+		if (state.current_battle->mode == Battle::Mode::RealTime &&
+		    coverState == CoverState::Idle && target && armed && nextToCover(u, pos) &&
 		    !lineHere() && findPeekTile(state, u, *target, peek))
 		{
 			peekState = PeekState::Peeking;
@@ -1035,8 +1042,14 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit &u, bool interrupt)
 {
 	std::ignore = interrupt;
-	// The routine runs in real time for units that are up
-	active = state.current_battle->mode == Battle::Mode::RealTime && u.isConscious();
+	// The routine runs for units that are up: in real time for every unit, and in turn-based
+	// play only for the units of the side whose turn it is, when that's the side the player
+	// controls (0x64f9e: unit +0x24 against the active side 0x27a0eb and the player's side
+	// 0xe6d64), so the computer's units never run it there
+	auto &battle = *state.current_battle;
+	active = u.isConscious() &&
+	         (battle.mode == Battle::Mode::RealTime ||
+	          (u.owner == battle.currentActiveOrganisation && u.owner == battle.currentPlayer));
 	if (!active)
 	{
 		coverState = CoverState::Idle;

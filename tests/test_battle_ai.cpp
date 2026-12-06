@@ -363,6 +363,33 @@ bool runEvasive(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	return true;
 }
 
+// Turn-based play: the routine runs for the player's units on their own turn (0x64f9e), with the
+// widest spot search for everyone (0x6719a), and not at all on the other side's turn
+bool runTurnBased(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                  sp<BattleUnit> alien)
+{
+	battle->mode = Battle::Mode::TurnBased;
+	battle->currentActiveOrganisation = state->getPlayer();
+	check(battle->currentPlayer == state->getPlayer(), "the player controls X-COM");
+	agent->agent->modified_stats.restoreTU();
+	check(UnitAIBehavior::spotSearchSize(*state, *agent, nullptr) == 9,
+	      "in turn-based play a normal unit searches the widest square for a spot");
+	if (!runEvasive(state, battle, agent, alien))
+	{
+		return false;
+	}
+	auto ai = behaviorAI(*agent);
+	check(ai && ai->active, "on the player's turn the routine runs for the player's units");
+	battle->currentActiveOrganisation = state->getAliens();
+	state->update(TICKS_PER_SECOND);
+	if (ai)
+	{
+		ai->think(*state, *agent, false);
+	}
+	check(ai && !ai->active, "on the other side's turn it doesn't");
+	return true;
+}
+
 // Aggressive: ordered to attack an enemy it can't shoot, the agent goes after it, running when
 // it has nothing to shoot with (0x66e10, 0x401c0, 0x65d70); one that can shoot stays put
 bool runAggressive(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
@@ -1018,6 +1045,10 @@ bool runUfo(const UString &typeId, int scenario)
 	{
 		return runEvasive(state, battle, agent, alien);
 	}
+	if (scenario == 6)
+	{
+		return runTurnBased(state, battle, agent, alien);
+	}
 	if (scenario == 5)
 	{
 		return runLineOfFire(state, battle, agent, alien);
@@ -1137,8 +1168,9 @@ int main(int argc, char **argv)
 	}
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
 	                       "aggressive: go after the target", "normal: step out for a shot",
-	                       "sight: range and cone", "line of fire: a part of the body in reach"};
-	for (int scenario = getenv("SKIP_UFO") ? 6 : 0; scenario < 6; scenario++)
+	                       "sight: range and cone", "line of fire: a part of the body in reach",
+	                       "turn-based: the player's units on their turn"};
+	for (int scenario = getenv("SKIP_UFO") ? 7 : 0; scenario < 7; scenario++)
 	{
 		printf("== %s\n", names[scenario]);
 		bool tested = false;
