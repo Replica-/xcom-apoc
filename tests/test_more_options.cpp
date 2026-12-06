@@ -117,7 +117,7 @@ int main(int argc, char **argv)
 
 	std::cout << "Lists\n";
 	const std::list<std::pair<UString, size_t>> lists = {{"BATTLE_NOTIFICATIONS_LIST", 10},
-	                                                     {"CITY_NOTIFICATIONS_LIST", 18},
+	                                                     {"CITY_NOTIFICATIONS_LIST", 19},
 	                                                     {"INTERFACE_NOTIFICATIONS_LIST", 13},
 	                                                     {"TWEAKS_NOTIFICATIONS_LIST", 5}};
 	for (const auto &list : lists)

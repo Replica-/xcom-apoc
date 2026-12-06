@@ -16,6 +16,7 @@
 #include "game/state/shared/projectile.h"
 #include <cstdio>
 #include <glm/geometric.hpp>
+#include <glm/gtx/vector_angle.hpp>
 #include <iostream>
 
 using namespace OpenApoc;
@@ -314,6 +315,74 @@ void runBuildingCase()
 }
 } // namespace
 
+// How far ahead of a crossing missile the array's first shot aims, as the angle in degrees
+// between the shot and the line to the missile. The missile is aimed at a second X-COM craft
+// beside the Hawk.
+float crossingLeadAngle()
+{
+	auto state = loadState();
+	if (!state)
+	{
+		return -1.0f;
+	}
+	auto &city = state->current_city;
+	auto hawk = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"},
+	                               state->getPlayer(), Vec3<float>{60.5f, 60.5f, 9.5f});
+	auto other = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"},
+	                                state->getPlayer(), Vec3<float>{64.5f, 60.5f, 9.5f});
+	auto ufo = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_ALIEN_FAST_ATTACK_SHIP"},
+	                              state->getAliens(), Vec3<float>{56.5f, 64.5f, 9.5f});
+	auto pd = armWith(*state, hawk, "VEQUIPMENTTYPE_PLASMA_DEFENSE_ARRAY");
+	armWith(*state, other, "VEQUIPMENTTYPE_LANCER_7000_LASER_GUN")->ammo = 0;
+	auto launcher = armWith(*state, ufo, "VEQUIPMENTTYPE_JUSTICE_MISSILE_LAUNCHER");
+	if (!pd || !launcher)
+	{
+		return -1.0f;
+	}
+	StateRef<Vehicle> hawkRef{state.get(), hawk};
+	StateRef<Vehicle> otherRef{state.get(), other};
+	launcher->fire(*state, other->position, otherRef);
+	launcher->ammo = 0;
+	sp<Projectile> missile;
+	for (auto &p : city->projectiles)
+	{
+		missile = p;
+	}
+	if (!missile)
+	{
+		return -1.0f;
+	}
+	for (int i = 0; i < 4 * 60; i++)
+	{
+		const auto missileAt = missile->position;
+		state->update(TICKS_PER_SECOND / 60);
+		for (auto &p : city->projectiles)
+		{
+			if (p->firerVehicle == hawkRef)
+			{
+				auto toMissile = glm::normalize((missileAt - p->position) * VELOCITY_SCALE_CITY);
+				auto shot = glm::normalize(p->velocity);
+				return glm::degrees(glm::angle(toMissile, shot));
+			}
+		}
+	}
+	return -1.0f;
+}
+
+void runCrossingCase()
+{
+	std::cout << "Case: a missile crossing in front of the array\n";
+	config().set("OpenApoc.NewFeature.PointDefenceFullLead", true);
+	const float full = crossingLeadAngle();
+	config().set("OpenApoc.NewFeature.PointDefenceFullLead", false);
+	const float half = crossingLeadAngle();
+	config().set("OpenApoc.NewFeature.PointDefenceFullLead", true);
+	printf("    the shot leads by %.1f degrees with the full lead, %.1f with the original's\n",
+	       full, half);
+	check(full > 0.0f && half > 0.0f, "the array fires at the crossing missile both ways");
+	check(half < full * 0.75f, "the original's lead aims nearer the missile");
+}
+
 int main(int argc, char **argv)
 {
 	config().addPositionalArgument("common", "Common gamestate to load");
@@ -328,6 +397,12 @@ int main(int argc, char **argv)
 	runCase("VEQUIPMENTTYPE_LASER_DEFENSE_ARRAY");
 	runCase("VEQUIPMENTTYPE_PLASMA_DEFENSE_ARRAY");
 	runCase("VEQUIPMENTTYPE_LASER_DEFENSE_ARRAY", "VEQUIPMENTTYPE_LANCER_7000_LASER_GUN");
+	// The original's half lead (UFO2P.EXE 0x5b543)
+	config().set("OpenApoc.NewFeature.PointDefenceFullLead", false);
+	runCase("VEQUIPMENTTYPE_LASER_DEFENSE_ARRAY");
+	runCase("VEQUIPMENTTYPE_PLASMA_DEFENSE_ARRAY");
+	config().set("OpenApoc.NewFeature.PointDefenceFullLead", true);
+	runCrossingCase();
 	runNotOursCase();
 	runNoCraftCase();
 	runBuildingCase();

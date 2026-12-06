@@ -56,6 +56,7 @@ static const std::list<std::pair<UString, UString>> cityscapeList = {
     {"OpenApoc.NewFeature", "CrashingOutOfFuel"},
     {"OpenApoc.NewFeature", "ATVUFOMission"},
     {"OpenApoc.NewFeature", "TargetingModulesNarrowSpread"},
+    {"OpenApoc.NewFeature", "PointDefenceFullLead"},
 };
 
 static const std::list<std::pair<UString, UString>> interfaceList = {
@@ -133,6 +134,7 @@ static const std::list<std::pair<UString, bool>> vanillaList = {
     {"OpenApoc.NewFeature.CrashingOutOfFuel", false},
     {"OpenApoc.NewFeature.ATVUFOMission", false},
     {"OpenApoc.NewFeature.TargetingModulesNarrowSpread", false},
+    {"OpenApoc.NewFeature.PointDefenceFullLead", false},
     {"OpenApoc.NewFeature.ShowCurrentDimensionVehicles", false},
     {"OpenApoc.NewFeature.ShowNonXCOMVehiclesPrefix", false},
     // General

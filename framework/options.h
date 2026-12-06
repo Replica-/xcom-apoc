@@ -121,6 +121,7 @@ extern ConfigOptionFloat optionSceneryRepairCostFactor;
 extern ConfigOptionBool optionLoadSameAmmo;
 extern ConfigOptionBool optionAIUsesWholeInventory;
 extern ConfigOptionBool optionTargetingModulesNarrowSpread;
+extern ConfigOptionBool optionPointDefenceFullLead;
 extern ConfigOptionBool optionShowCurrentDimensionVehicles;
 extern ConfigOptionBool optionShowNonXCOMVehiclesPrefix;
 extern ConfigOptionBool isoOnlyFollow;

@@ -3549,6 +3549,12 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 		if (leads)
 		{
 			aim = leadTarget(target, targetVelocity, distanceVoxels, eq->type->speed);
+			// At a missile the original adds only half of that (UFO2P.EXE 0x5b543): a missile
+			// moves its speed in steps each update, but the aim moves on by half of it
+			if (pd && !config().getBool("OpenApoc.NewFeature.PointDefenceFullLead"))
+			{
+				aim = target + (aim - target) / 2.0f;
+			}
 		}
 		// Check firing arc
 		if (type->type != VehicleType::Type::UFO &&

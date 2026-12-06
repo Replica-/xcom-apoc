@@ -142,6 +142,7 @@ void dumpOptionsToLog()
 	dumpOption(optionLoadSameAmmo);
 	dumpOption(optionAIUsesWholeInventory);
 	dumpOption(optionTargetingModulesNarrowSpread);
+	dumpOption(optionPointDefenceFullLead);
 	dumpOption(optionShowCurrentDimensionVehicles);
 	dumpOption(optionShowNonXCOMVehiclesPrefix);
 	dumpOption(isoOnlyFollow);
@@ -460,6 +461,10 @@ ConfigOptionBool optionAIUsesWholeInventory(
 ConfigOptionBool optionTargetingModulesNarrowSpread(
     "OpenApoc.NewFeature", "TargetingModulesNarrowSpread",
     tr("Craft targeting modules narrow the spread of shots (the original widens it)"), true);
+// The original's defence arrays lead a missile by half its travel (UFO2P.EXE 0x5b543)
+ConfigOptionBool optionPointDefenceFullLead(
+    "OpenApoc.NewFeature", "PointDefenceFullLead",
+    tr("Defence arrays aim where a missile will be (the original aims half as far ahead)"), true);
 ConfigOptionBool optionShowCurrentDimensionVehicles(
     "OpenApoc.NewFeature", "ShowCurrentDimensionVehicles",
     tr("Show vehicles in current dimension (or entering / leaving)"), true);
