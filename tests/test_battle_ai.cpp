@@ -8,6 +8,7 @@
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/battle/ai/unitaibehavior.h"
+#include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battlemappart.h"
@@ -966,6 +967,134 @@ bool runBuilding(const UString &buildingId)
 	return true;
 }
 
+// What the computer's units attack with (TACP.EXE 0x60e69, 0x614c0): with AIUsesWholeInventory
+// off, only what they hold. Counts the aliens in a UFO battle that carry something to attack
+// with but hold none of it, and checks the rule on a grenade put in an alien's pack
+struct HeldItemCounts
+{
+	int aliens = 0, armed = 0, armedInHand = 0, packOnly = 0;
+};
+bool usableAttackItem(GameState &state, AEquipment &e)
+{
+	if (!e.canBeUsed(state))
+	{
+		return false;
+	}
+	switch (e.type->type)
+	{
+		case AEquipmentType::Type::Weapon:
+			return e.canFire(state);
+		case AEquipmentType::Type::Grenade:
+		case AEquipmentType::Type::MindBender:
+			return true;
+		default:
+			return false;
+	}
+}
+bool runHeldItems(const UString &typeId, HeldItemCounts &counts, bool checkRule)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return false;
+	}
+	StateRef<VehicleType> type{state.get(), typeId};
+	auto ufo = state->current_city->placeVehicle(*state, type, state->getAliens(),
+	                                             Vec3<float>{50.5f, 50.5f, 2.5f});
+	StateRef<Vehicle> ufoRef{state.get(), ufo};
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, playerCraft,
+	                    ufoRef);
+	if (!state->current_battle)
+	{
+		return false;
+	}
+	Battle::enterBattle(*state);
+	config().set("OpenApoc.NewFeature.AIUsesWholeInventory", false);
+	sp<BattleUnit> someAlien;
+	for (auto &u : state->current_battle->units)
+	{
+		auto &unit = u.second;
+		if (unit->owner != state->getAliens())
+		{
+			continue;
+		}
+		counts.aliens++;
+		bool armed = false, held = false;
+		for (auto &e : unit->agent->equipment)
+		{
+			if (!usableAttackItem(*state, *e))
+			{
+				continue;
+			}
+			armed = true;
+			held = held || UnitAIVanilla::canPickItem(*e);
+			if (!UnitAIVanilla::canPickItem(*e))
+			{
+				counts.packOnly++;
+			}
+		}
+		counts.armed += armed ? 1 : 0;
+		counts.armedInHand += armed && held ? 1 : 0;
+		if (armed && !held)
+		{
+			printf("    %s carries something to attack with but holds none of it\n",
+			       unit->agent->type.id.c_str());
+		}
+		if (!someAlien)
+		{
+			someAlien = unit;
+		}
+	}
+	if (checkRule && someAlien)
+	{
+		StateRef<AEquipmentType> grenadeType;
+		for (auto &t : state->agent_equipment)
+		{
+			if (t.second->type == AEquipmentType::Type::Grenade)
+			{
+				grenadeType = {state.get(), t.first};
+				break;
+			}
+		}
+		auto grenade = someAlien->agent->addEquipmentByType(*state, grenadeType,
+		                                                    EquipmentSlotType::General, true);
+		if (grenade)
+		{
+			printf("    gave %s a %s in its pack\n", someAlien->agent->type.id.c_str(),
+			       grenadeType.id.c_str());
+			check(!UnitAIVanilla::canPickItem(*grenade),
+			      "with AIUsesWholeInventory off the AI can't pick a grenade from its pack");
+			config().set("OpenApoc.NewFeature.AIUsesWholeInventory", true);
+			check(UnitAIVanilla::canPickItem(*grenade), "with it on it can");
+		}
+		else
+		{
+			check(false, "an alien has room for a grenade in its pack");
+		}
+	}
+	config().set("OpenApoc.NewFeature.AIUsesWholeInventory", true);
+	return true;
+}
+
 bool runUfo(const UString &typeId, int scenario)
 {
 	auto state = loadState();
@@ -1195,6 +1324,27 @@ int main(int argc, char **argv)
 			}
 		}
 		check(tested, "found a battle to test it in");
+	}
+
+	printf("== held items: the AI attacks only with what it holds\n");
+	if (!getenv("SKIP_UFO"))
+	{
+		HeldItemCounts counts;
+		bool first = true;
+		for (auto &t : ufoTypes)
+		{
+			printf("UFO %s\n", t.c_str());
+			if (runHeldItems(t, counts, first))
+			{
+				first = false;
+			}
+		}
+		printf("    %d aliens, %d carry something to attack with, %d of them hold it; %d items "
+		       "only in a pack\n",
+		       counts.aliens, counts.armed, counts.armedInHand, counts.packOnly);
+		check(counts.armed > 0, "the UFOs' aliens carry weapons");
+		check(counts.armedInHand == counts.armed,
+		      "with AIUsesWholeInventory off no alien is left without a weapon in hand");
 	}
 
 	printf("== line of fire: a target under stairs\n");

@@ -1,6 +1,11 @@
 #pragma once
 #include "game/state/battle/ai/unitai.h"
 
+namespace OpenApoc
+{
+class AEquipment;
+}
+
 // #define VANILLA_AI_DEBUG_OUTPUT
 
 namespace OpenApoc
@@ -49,6 +54,10 @@ class UnitAIVanilla : public UnitAI
 	void notifyUnderFire(Vec3<int> position) override;
 	void notifyHit(Vec3<int> position) override;
 	void notifyEnemySpotted(Vec3<int> position) override;
+
+	// Whether the AI may pick this item to attack with: anything it carries, or with the
+	// AIUsesWholeInventory option off only what it holds, as in the original
+	static bool canPickItem(const AEquipment &e);
 
   private:
 	AIDecision thinkInternal(GameState &state, BattleUnit &u);

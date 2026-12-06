@@ -116,7 +116,7 @@ int main(int argc, char **argv)
 	check(outside == 0, "every control fits inside its parent");
 
 	std::cout << "Lists\n";
-	const std::list<std::pair<UString, size_t>> lists = {{"BATTLE_NOTIFICATIONS_LIST", 9},
+	const std::list<std::pair<UString, size_t>> lists = {{"BATTLE_NOTIFICATIONS_LIST", 10},
 	                                                     {"CITY_NOTIFICATIONS_LIST", 17},
 	                                                     {"INTERFACE_NOTIFICATIONS_LIST", 13},
 	                                                     {"TWEAKS_NOTIFICATIONS_LIST", 5}};

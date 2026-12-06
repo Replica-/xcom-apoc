@@ -140,6 +140,7 @@ void dumpOptionsToLog()
 	dumpOption(optionMaxTileRepair);
 	dumpOption(optionSceneryRepairCostFactor);
 	dumpOption(optionLoadSameAmmo);
+	dumpOption(optionAIUsesWholeInventory);
 	dumpOption(optionShowCurrentDimensionVehicles);
 	dumpOption(optionShowNonXCOMVehiclesPrefix);
 	dumpOption(isoOnlyFollow);
@@ -450,6 +451,10 @@ ConfigOptionFloat
                                   10.0f);
 ConfigOptionBool optionLoadSameAmmo("OpenApoc.NewFeature", "LoadSameAmmo",
                                     tr("Weapons autoreload only same ammo type"), true);
+// The original's AI only uses what a unit holds (TACP.EXE 0x60e69, the hand slots)
+ConfigOptionBool optionAIUsesWholeInventory(
+    "OpenApoc.NewFeature", "AIUsesWholeInventory",
+    tr("Enemy AI uses weapons and grenades from its whole inventory"), true);
 ConfigOptionBool optionShowCurrentDimensionVehicles(
     "OpenApoc.NewFeature", "ShowCurrentDimensionVehicles",
     tr("Show vehicles in current dimension (or entering / leaving)"), true);

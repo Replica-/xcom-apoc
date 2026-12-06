@@ -34,6 +34,7 @@ static const std::list<std::pair<UString, UString>> battlescapeList = {
     {"OpenApoc.NewFeature", "RunAndKneel"},
     {"OpenApoc.NewFeature", "AutoReload"},
     {"OpenApoc.NewFeature", "LoadSameAmmo"},
+    {"OpenApoc.NewFeature", "AIUsesWholeInventory"},
 };
 
 static const std::list<std::pair<UString, UString>> cityscapeList = {
@@ -110,6 +111,7 @@ static const std::list<std::pair<UString, bool>> vanillaList = {
     {"OpenApoc.NewFeature.RunAndKneel", false},
     {"OpenApoc.NewFeature.AutoReload", false},
     {"OpenApoc.NewFeature.LoadSameAmmo", false},
+    {"OpenApoc.NewFeature.AIUsesWholeInventory", false},
     {"OpenApoc.NewFeature.BattlescapeVertScroll", false},
     // Cityscape
     {"OpenApoc.NewFeature.FerryChecksRelationshipWhenBuying", false},

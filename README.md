@@ -102,6 +102,7 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 * **AI grenades:** before throwing an explosive, the AI checks what the blast would do at the target and holds back if it would hit its own side, as the original does by stance (#340).
 * **Reaction fire:** in turn-based play a reacting unit fires once and hands the turn back, as in the original, instead of firing until a TU limit runs out. This also stops Hyperworms biting endlessly (#1324).
 * **Evasive units in reactions:** in turn-based play a unit set to evasive doesn't return fire when it reacts on the other side's turn; it turns to face the enemy instead, as in the original. Normal and aggressive units still fire.
+* **What enemies attack with:** in the original, the computer's units only use the weapons and grenades in their hands, never anything from their packs, and they never use medikits. OpenApoc's AI picks from the whole pack. That's now an option, "Enemy AI uses weapons and grenades from its whole inventory", on the Battlescape tab of More Options: on by default, off in vanilla mode.
 * **Matching rules:** who gets to react, recovery each second and psi attack chances were checked against the original and already matched.
 * **Fixes:** several battle crashes, units getting stuck, and a destroyed turret's gun turning up in base stores.
 

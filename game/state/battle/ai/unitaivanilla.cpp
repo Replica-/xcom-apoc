@@ -1,4 +1,5 @@
 #include "game/state/battle/ai/unitaivanilla.h"
+#include "framework/configfile.h"
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaihelper.h"
@@ -10,6 +11,7 @@
 #include "game/state/rules/battle/battleunitanimationpack.h"
 #include "game/state/rules/battle/damage.h"
 #include "game/state/shared/aequipment.h"
+#include "game/state/shared/equipment.h"
 #include "game/state/shared/organisation.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include <cfloat>
@@ -28,7 +30,19 @@ static const std::tuple<AIDecision, bool> NULLTUPLE2 = std::make_tuple(AIDecisio
 static const std::tuple<AIDecision, float, unsigned> NULLTUPLE3 =
     std::make_tuple(AIDecision(), -FLT_MAX, 0);
 static const Vec3<int> NONE = {-1, -1, -1};
+
 } // namespace
+
+// The original's AI never picks an item from a unit's pack: it fires or throws what the unit
+// holds (TACP.EXE 0x60e69 and 0x614c0 look only at the hand slots, unit +0x32 and +0x34, and no
+// AI routine puts an item into a hand). OpenApoc's AI uses the whole inventory unless the
+// AIUsesWholeInventory option is off
+bool UnitAIVanilla::canPickItem(const AEquipment &e)
+{
+	return config().getBool("OpenApoc.NewFeature.AIUsesWholeInventory") ||
+	       e.equippedSlotType == EquipmentSlotType::RightHand ||
+	       e.equippedSlotType == EquipmentSlotType::LeftHand;
+}
 
 /* AI LOGIC: attack()
 
@@ -495,6 +509,12 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getAttackDecision(GameSta
 		{
 			continue;
 		}
+		// Brainsuckers and Poppers attack with their own bodies wherever the item sits
+		if (!canPickItem(*e) && e->type->type != AEquipmentType::Type::Brainsucker &&
+		    e->type->type != AEquipmentType::Type::Popper)
+		{
+			continue;
+		}
 		switch (e->type->type)
 		{
 			case AEquipmentType::Type::Weapon:
@@ -917,8 +937,9 @@ void UnitAIVanilla::routine(GameState &state, BattleUnit &u)
 	}
 
 	// Equip a cloaking field if we don't already have one in left hand
+	// (not in the original, whose AI never moves items into its hands)
 	auto cloaking = u.agent->getFirstItemByType(AEquipmentType::Type::CloakingField);
-	if (cloaking)
+	if (cloaking && config().getBool("OpenApoc.NewFeature.AIUsesWholeInventory"))
 	{
 		UnitAIHelper::ensureItemInSlot(state, cloaking, EquipmentSlotType::LeftHand);
 	}
