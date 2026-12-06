@@ -60,9 +60,10 @@ void DiplomaticTreatyScreen::eventOccurred(Event *e)
 	{
 		if (e->forms().RaisedBy->Name == "BUTTON_BRIBE")
 		{
-			if (bribeAmount > 0 && state->getPlayer()->balance > bribeAmount)
+			// The original accepts a payment of all X-COM has (UFO2P.EXE 0x97691)
+			if (bribeAmount > 0 && state->getPlayer()->balance >= bribeAmount)
 			{
-				organisation->signTreatyWith(*state, state->getPlayer(), bribeAmount, false);
+				organisation->signTreatyWith(*state, state->getPlayer(), bribeAmount);
 				fw().stageQueueCommand({StageCmd::Command::POP});
 			}
 			return;

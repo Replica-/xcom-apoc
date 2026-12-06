@@ -1139,6 +1139,17 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 
 - **Condition:** an organisation that isn't the aliens, hasn't been taken over, has fallen more than 15 towards X-COM since the last snapshot and is now below 25 asks for a bribe if `rand(0..100) > 10 × (difficulty + 1)`.
 - **OpenApoc checks the same condition** for every organisation once a day. The original checks one organisation an hour. Left as it is.
+- **The price** (0x97218): `max(−relation / 2, 1) × (difficulty + 1) × clamp(|balance|, 1000, 400000) / 10 / 100 + rand(0..2000 × difficulty + 4000) + 1000 × difficulty + 1000`, using the organisation's relation to X-COM and its own balance. A debt counts like a balance.
+- **Paying** (0x97689) is allowed when X-COM has at least the price. The organisation's relation to X-COM goes to 0 if it was negative, and otherwise rises by 25 (no cap is needed, since it was below 25). Nothing else changes: not X-COM's relation to it, and not the long-term relation, which was re-based when the screen opened. Then the organisation's pending missions against X-COM are cancelled (0x970f0: codes 1–7 whose target building X-COM owns, and codes 8–10 aimed at X-COM).
+- **OpenApoc before:** a negative relation went to 0, but any other went to `max(relation + 25, 100)`, so at least 100: any payment from a slightly positive relation made a full ally. It also set the long-term relation, raised X-COM's relation to match, required more money than the price, and cancelled no missions. Its price used `balance / 1000` clamped to 1–400, so an organisation in debt asked the minimum. All of this now matches the original.
+
+### Cash settlement (0x977f0, the "Offer Cash Settlement" screen)
+
+- **The improvement** (0x97859): starting from the organisation's relation to X-COM, the smallest multiple of 5 that reaches the next band (0x940e0). Nothing when allied. For example, 20 needs 5, 0 needs 25, −50 needs 5 and −100 needs 55.
+- **The price** (0x9789b): `improvement × (difficulty + 1) × clamp(|balance|, 1000, 400000) / 10 / 100 + 3000 × difficulty + 5000`.
+- **No bribe** (0x97917) if the organisation has been taken over, or its relation to the aliens is 75 or more (0x922b0). The improvement is then 0 and the price is one more than X-COM has.
+- **Paying** (0x97d83): the organisation's relation rises by the improvement, at most to 100. X-COM's relation to it is raised to the same if it was lower. The money moves, and its missions against X-COM are cancelled as above. The long-term relation was already re-based when the screen showed it (0x97b1a).
+- **OpenApoc before:** it moved the relation exactly to the next band's edge (so 20 went to 25, but −100 went only to −50, staying hostile), priced the bribe on that distance with at least 1 and `balance / 1000`, and cancelled no missions. All of this now matches the original. The screen already refused taken-over organisations and the aliens' allies with the original's texts; the bribe rule itself now refuses them too.
 
 ### Score categories (0xe0c5c, 8 pairs of week and total)
 

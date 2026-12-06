@@ -1140,31 +1140,52 @@ bool Organisation::isNegativeTo(const StateRef<Organisation> &other) const
  */
 int Organisation::costOfBribeBy(GameState &state, const StateRef<Organisation> &other) const
 {
-	float improvement;
-	float x = this->getRelationTo(other);
-	if (x < -50) // Hostile
+	// As in the original game (UFO2P.EXE 0x9789b). An organisation that can't be bribed asks
+	// for one more than the briber has (0x9793c).
+	if (!canBeBribed(state))
 	{
-		improvement = -50.0f - x;
+		return other->balance + 1;
 	}
-	else if (x < -25) // Unfriendly
-	{
-		improvement = -25.0f - x;
-	}
-	else if (x < 25) // Neutral
-	{
-		improvement = 25.0f - x;
-	}
-	else if (x < 75) // Friendly
-	{
-		improvement = 75.0f - x;
-	}
-	else // Allied (relationship cannot be improved)
+	const int improvement = bribeImprovementFor(other);
+	if (improvement == 0)
 	{
 		return 0;
 	}
+	const int wealth = clamp(std::abs(balance), 1000, 400000) / 10;
+	return improvement * (state.difficulty + 1) * wealth / 100 + state.difficulty * 3000 + 5000;
+}
 
-	return (state.difficulty + 1) * std::max((int)improvement, 1) * clamp(balance / 1000, 1, 400) +
-	       state.difficulty * 3000 + 5000;
+int Organisation::bribeImprovementFor(const StateRef<Organisation> &other) const
+{
+	const float x = getRelationTo(other);
+	const Relation band = getRelationBand(x);
+	if (band == Relation::Allied)
+	{
+		return 0;
+	}
+	int improvement = 5;
+	while (getRelationBand(x + improvement) == band)
+	{
+		improvement += 5;
+	}
+	return improvement;
+}
+
+bool Organisation::canBeBribed(GameState &state) const
+{
+	// Not once taken over, nor while allied with the aliens (0x922b0 against 75)
+	return !takenOver && getRelationTo(state.getAliens()) < 75.0f;
+}
+
+void Organisation::cancelMissionsAgainst(const StateRef<Organisation> &other)
+{
+	// The original's missions name a building (codes 1-7) or an organisation (8-10); a mission
+	// here always names a building, owned by the target
+	for (auto &city : raid_missions)
+	{
+		city.second.remove_if([&other](const RaidMission &mission)
+		                      { return mission.target && mission.target->owner == other; });
+	}
 }
 
 /**
@@ -1186,7 +1207,9 @@ int Organisation::diplomaticRiftOffer(GameState &state, const StateRef<Organisat
 	const int difficultyMod = state.difficulty + 1;
 	const int randomValue = randBoundsInclusive(state.rng, 0, (difficultyMod + 1) * 2000);
 
-	return std::max((int)-relationship / 2, 1) * difficultyMod * clamp(balance / 1000, 1, 400) +
+	// As in the original game (UFO2P.EXE 0x97218)
+	const int wealth = clamp(std::abs(balance), 1000, 400000) / 10;
+	return std::max(-static_cast<int>(relationship) / 2, 1) * difficultyMod * wealth / 100 +
 	       difficultyMod * 1000 + randomValue;
 }
 
@@ -1199,66 +1222,54 @@ int Organisation::diplomaticRiftOffer(GameState &state, const StateRef<Organisat
  */
 bool Organisation::bribedBy(GameState &state, StateRef<Organisation> other, int bribe)
 {
-	if (bribe <= 0 || other->balance < bribe || bribe < costOfBribeBy(state, other))
+	if (bribe <= 0 || other->balance < bribe || !canBeBribed(state) ||
+	    bribe < costOfBribeBy(state, other))
+	{
+		return false;
+	}
+	const int improvement = bribeImprovementFor(other);
+	if (improvement == 0)
 	{
 		return false;
 	}
 
-	float improvement;
-	float x = this->getRelationTo(other);
-	if (x < -50) // Hostile
+	// As in the original game (UFO2P.EXE 0x97d83): the organisation's relation rises, at most to
+	// 100, and the briber's relation to it is raised to match if it was lower
+	StateRef<Organisation> currentOrg{&state, id};
+	const float newValue = std::min(getRelationTo(other) + improvement, 100.0f);
+	current_relations[other] = newValue;
+	if (other->getRelationTo(currentOrg) < newValue)
 	{
-		improvement = -50.0f - x;
-	}
-	else if (x < -25) // Unfriendly
-	{
-		improvement = -25.0f - x;
-	}
-	else if (x < 25) // Neutral
-	{
-		improvement = 25.0f - x;
-	}
-	else if (x < 75) // Friendly
-	{
-		improvement = 75.0f - x;
-	}
-	else // Allied (relationship cannot be improved)
-	{
-		return false;
+		other->current_relations[currentOrg] = newValue;
 	}
 
 	balance += bribe;
 	other->balance -= bribe;
-	adjustRelationTo(state, other, improvement);
+	cancelMissionsAgainst(other);
 	return true;
 }
 
 /**
- * The organisation signs a diplomatic rift treaty (either to neutral or alliance state)
+ * The organisation accepts the payment it asked for in a diplomatic rift
  * @param other - other organisation
- * @param bribe - sum of the bribe by other org
- * @param forceAlliance - whenether relationships go straight to maximum
+ * @param bribe - sum paid by other org
  */
-void Organisation::signTreatyWith(GameState &state, StateRef<Organisation> other, int bribe,
-                                  bool forceAlliance)
+void Organisation::signTreatyWith(GameState &state, StateRef<Organisation> other, int bribe)
 {
-	// it's either an alliance offer or we have some sort of bribe
-	if (bribe <= 0 && !forceAlliance)
+	if (bribe <= 0)
 	{
 		return;
 	}
 
-	StateRef<Organisation> currentOrg{&state, id};
-	const float myRelation = this->getRelationTo(other);
-	const float newValue = (forceAlliance)    ? 100.0f
-	                       : (myRelation > 0) ? std::max(myRelation + 25, 100.0f)
-	                                          : 0;
-
-	establishRelation(other, newValue);
-	other->establishRelation(currentOrg, std::max(newValue, other->getRelationTo(currentOrg)));
+	// As in the original game (UFO2P.EXE 0x976b0): a negative relation goes to 0, otherwise it
+	// rises by 25. The rift is only offered below 25, so this stays under 50. Only this
+	// organisation's relation changes; the long-term one was re-based when it asked.
+	const float myRelation = getRelationTo(other);
+	current_relations[other] = myRelation < 0 ? 0.0f : myRelation + 25.0f;
 
 	balance += bribe;
 	other->balance -= bribe;
+	cancelMissionsAgainst(other);
 }
 
 template <>

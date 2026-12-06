@@ -195,13 +195,20 @@ class Organisation : public StateObject<Organisation>
 	UString getRelationText(const StateRef<Organisation> &other) const;
 	bool isPositiveTo(const StateRef<Organisation> &other) const;
 	bool isNegativeTo(const StateRef<Organisation> &other) const;
+	// How much a cash settlement raises the relation to 'other': the smallest multiple of 5 that
+	// reaches the next band, or 0 if allied (UFO2P.EXE 0x97859)
+	int bribeImprovementFor(const StateRef<Organisation> &other) const;
+	// Whether the organisation can be bribed at all (UFO2P.EXE 0x97917)
+	bool canBeBribed(GameState &state) const;
 	// Calculate the cost of a bribe.
 	int costOfBribeBy(GameState &state, const StateRef<Organisation> &other) const;
 	int diplomaticRiftOffer(GameState &state, const StateRef<Organisation> &other) const;
 	// The organisation is bribed by other org.
 	bool bribedBy(GameState &state, StateRef<Organisation> other, int bribe);
-	void signTreatyWith(GameState &state, StateRef<Organisation> other, int bribe,
-	                    bool forceAlliance = false);
+	// The organisation accepts the payment it asked for in a diplomatic rift
+	void signTreatyWith(GameState &state, StateRef<Organisation> other, int bribe);
+	// Drops this organisation's pending missions against 'other' (UFO2P.EXE 0x970f0)
+	void cancelMissionsAgainst(const StateRef<Organisation> &other);
 	float getRelationTo(const StateRef<Organisation> &other) const;
 	void adjustRelationTo(GameState &state, StateRef<Organisation> other, float value,
 	                      bool applyReputationRipple = false);

@@ -296,13 +296,13 @@ static bool test_long_term_event_gated(sp<GameState> state)
 		return false;
 	}
 
-	// A qualifying narrative event (forced alliance treaty) should re-baseline it
-	org->signTreatyWith(*state, player, 0, true);
+	// A qualifying narrative event (such as a takeover) should re-baseline it
+	org->establishRelation(player, 100.0f);
 
 	if (!nearlyEqual(org->long_term_relations[player], 100.0f) ||
 	    !nearlyEqual(org->current_relations[player], 100.0f))
 	{
-		LogError("Expected forced treaty to snap both current and long_term to 100, got "
+		LogError("Expected the event to snap both current and long_term to 100, got "
 		         "current={0} long_term={1}",
 		         org->current_relations[player], org->long_term_relations[player]);
 		return false;
@@ -445,6 +445,157 @@ static bool test_vehicle_downed_relation_adjustment(sp<GameState> state)
 	return true;
 }
 
+// The "Offer Cash Settlement" screen, as in the original (UFO2P.EXE 0x977f0)
+static bool test_cash_settlement(sp<GameState> state)
+{
+	LogInfo("Testing the cash settlement...");
+
+	auto org = state->getOrganisation("ORG_MEGAPOL");
+	auto player = state->getPlayer();
+	auto aliens = state->getAliens();
+	state->difficulty = 2;
+	org->takenOver = false;
+	org->current_relations[aliens] = 0.0f;
+	org->balance = 100000;
+
+	struct Case
+	{
+		float from;
+		int improvement;
+	};
+	// The smallest multiple of 5 that reaches the next band; nothing once allied
+	for (const Case &c : {Case{20.0f, 5}, Case{0.0f, 25}, Case{-50.0f, 5}, Case{-51.0f, 5},
+	                      Case{-100.0f, 55}, Case{74.0f, 5}, Case{75.0f, 0}})
+	{
+		org->current_relations[player] = c.from;
+		if (org->bribeImprovementFor(player) != c.improvement)
+		{
+			LogError("From {0} expected an improvement of {1}, got {2}", c.from, c.improvement,
+			         org->bribeImprovementFor(player));
+			return false;
+		}
+	}
+
+	// improvement × (difficulty + 1) × clamp(|balance|, 1000, 400000) / 10 / 100
+	// + 3000 × difficulty + 5000
+	org->current_relations[player] = 20.0f;
+	if (org->costOfBribeBy(*state, player) != 5 * 3 * 10000 / 100 + 6000 + 5000)
+	{
+		LogError("Expected a price of 12500, got {0}", org->costOfBribeBy(*state, player));
+		return false;
+	}
+	org->balance = -100000;
+	if (org->costOfBribeBy(*state, player) != 12500)
+	{
+		LogError("Expected a debt to count like a balance, got {0}",
+		         org->costOfBribeBy(*state, player));
+		return false;
+	}
+
+	// Paying raises the organisation's relation, and the player's to match if lower
+	player->balance = 12500;
+	player->current_relations[org] = 0.0f;
+	const int orgBalance = org->balance;
+	if (!org->bribedBy(*state, player, 12500) ||
+	    !nearlyEqual(org->current_relations[player], 25.0f) ||
+	    !nearlyEqual(player->current_relations[org], 25.0f) || player->balance != 0 ||
+	    org->balance != orgBalance + 12500)
+	{
+		LogError("Expected the bribe to reach 25 both ways, got {0} and {1}",
+		         org->current_relations[player], player->current_relations[org]);
+		return false;
+	}
+
+	// Capped at 100
+	org->current_relations[player] = 74.0f;
+	player->balance = 1000000;
+	org->bribedBy(*state, player, org->costOfBribeBy(*state, player));
+	if (!nearlyEqual(org->current_relations[player], 79.0f))
+	{
+		LogError("Expected 74 to become 79, got {0}", org->current_relations[player]);
+		return false;
+	}
+
+	// Not while taken over or allied with the aliens
+	org->current_relations[player] = 20.0f;
+	org->takenOver = true;
+	if (org->costOfBribeBy(*state, player) != player->balance + 1 ||
+	    org->bribedBy(*state, player, player->balance))
+	{
+		LogError("Expected a taken-over organisation to refuse the bribe");
+		return false;
+	}
+	org->takenOver = false;
+	org->current_relations[aliens] = 75.0f;
+	if (org->bribedBy(*state, player, player->balance))
+	{
+		LogError("Expected an organisation allied with the aliens to refuse the bribe");
+		return false;
+	}
+	org->current_relations[aliens] = 0.0f;
+
+	LogInfo("Cash settlement test passed");
+	return true;
+}
+
+// Paying for a diplomatic rift, as in the original (UFO2P.EXE 0x976b0, 0x970f0)
+static bool test_rift_treaty(sp<GameState> state)
+{
+	LogInfo("Testing the diplomatic rift treaty...");
+
+	auto org = state->getOrganisation("ORG_MEGAPOL");
+	auto player = state->getPlayer();
+	org->balance = 0;
+
+	for (auto [from, to] : {std::pair{-40.0f, 0.0f}, std::pair{0.0f, 25.0f},
+	                        std::pair{10.0f, 35.0f}, std::pair{24.0f, 49.0f}})
+	{
+		org->current_relations[player] = from;
+		org->long_term_relations[player] = from;
+		player->current_relations[org] = -60.0f;
+		player->balance = 5000;
+		org->signTreatyWith(*state, player, 5000);
+		if (!nearlyEqual(org->current_relations[player], to) ||
+		    !nearlyEqual(org->long_term_relations[player], from) ||
+		    !nearlyEqual(player->current_relations[org], -60.0f) || player->balance != 0)
+		{
+			LogError("From {0} expected {1} with nothing else changed, got {2} (long-term {3}, "
+			         "X-COM's {4})",
+			         from, to, org->current_relations[player], org->long_term_relations[player],
+			         player->current_relations[org]);
+			return false;
+		}
+	}
+
+	// Pending missions against X-COM are dropped, others kept
+	StateRef<Building> playerBuilding = state->player_bases.begin()->second->building;
+	StateRef<Building> otherBuilding;
+	for (auto &b : playerBuilding->city->buildings)
+	{
+		if (b->owner != player)
+		{
+			otherBuilding = b;
+			break;
+		}
+	}
+	auto &missions = org->raid_missions[playerBuilding->city];
+	missions.clear();
+	missions.emplace_back(100, OrganisationRaid::Type::Raid, playerBuilding);
+	missions.emplace_back(100, OrganisationRaid::Type::Raid, otherBuilding);
+	player->balance = 5000;
+	org->signTreatyWith(*state, player, 5000);
+	if (missions.size() != 1 || missions.front().target != otherBuilding)
+	{
+		LogError("Expected only the mission against X-COM to be dropped, {0} left",
+		         missions.size());
+		return false;
+	}
+	missions.clear();
+
+	LogInfo("Diplomatic rift treaty test passed");
+	return true;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -491,6 +642,8 @@ int main(int argc, char **argv)
 	ok &= test_long_term_event_gated(state);
 	ok &= test_daily_delta_unaffected(state);
 	ok &= test_vehicle_downed_relation_adjustment(state);
+	ok &= test_cash_settlement(state);
+	ok &= test_rift_treaty(state);
 
 	if (!ok)
 	{
