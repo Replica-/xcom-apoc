@@ -749,6 +749,7 @@
     <member>low_priority</member>
     <member>spawn_large_units</member>
     <member>spawn_walking_units</member>
+    <member>neighbours</member>
   </object>
   <object external="true">
     <name>BattleUnitImagePack</name>

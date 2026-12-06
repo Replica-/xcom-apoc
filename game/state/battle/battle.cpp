@@ -677,6 +677,8 @@ void Battle::initialUnitSpawn(GameState &state)
 		// Map edges the block is on, see getSpawnBlockSides
 		int sides = 0;
 		int sidesOneSquad = 0;
+		// The line-of-sight block it is, with its neighbours, large and walker flags
+		sp<BattleMapSector::LineOfSightBlock> los;
 	};
 	class SpawnKey
 	{
@@ -753,6 +755,7 @@ void Battle::initialUnitSpawn(GameState &state)
 		sb->end = lb->end;
 		sb->sides = getSpawnBlockSides(lb->start, lb->end, size);
 		sb->sidesOneSquad = getSpawnBlockSides(lb->start, lb->end, size, true);
+		sb->los = lb;
 		spawnBlocks.push_back(sb);
 
 		if (lb->spawn_priority == 0)
@@ -871,7 +874,8 @@ void Battle::initialUnitSpawn(GameState &state)
 	}
 	// As in the original game (TACP.EXE 0xa3b60, 0xa3a10): a tile the unit can stand on (or,
 	// for a flyer, any open tile), off the map's outer ring and clear of other units
-	auto canStartAt = [&](const sp<BattleUnit> &u, Vec3<int> pos)
+	// With anyTile only the map's ring and other units are checked (the Queenspawn, 0xa4e20)
+	auto canStartAt = [&](const sp<BattleUnit> &u, Vec3<int> pos, bool anyTile)
 	{
 		const int lo = u->isLarge() ? 2 : 1;
 		if (pos.x < lo || pos.y < lo || pos.x > size.x - 2 || pos.y > size.y - 2 || pos.z < 0 ||
@@ -880,8 +884,9 @@ void Battle::initialUnitSpawn(GameState &state)
 			return false;
 		}
 		auto tile = map->getTile(pos);
-		if (!tile->getPassable(u->isLarge(), u->agent->type->bodyType->maxHeight) ||
-		    (!u->canFly() && !tile->getCanStand(u->isLarge())))
+		if (!anyTile &&
+		    (!tile->getPassable(u->isLarge(), u->agent->type->bodyType->maxHeight) ||
+		     (!u->canFly() && !tile->getCanStand(u->isLarge()))))
 		{
 			return false;
 		}
@@ -898,7 +903,7 @@ void Battle::initialUnitSpawn(GameState &state)
 	// level, column by column to the block's far corner, for the first tile the unit can start
 	// on. Each tile that won't do counts as a failure; after 25 the unit doesn't fit the block,
 	// and a scan that starts on exactly 24 starts from the block's corner.
-	auto placeInBlock = [&](const sp<BattleUnit> &u, SpawnBlock &block)
+	auto placeInBlock = [&](const sp<BattleUnit> &u, SpawnBlock &block, bool anyTile = false)
 	{
 		int fails = 0;
 		while (fails < 25)
@@ -916,7 +921,7 @@ void Battle::initialUnitSpawn(GameState &state)
 					for (int y = from.y; y < block.end.y; y++)
 					{
 						Vec3<int> pos = {x, y, z};
-						if (!canStartAt(u, pos))
+						if (!canStartAt(u, pos, anyTile))
 						{
 							fails++;
 							continue;
@@ -960,11 +965,62 @@ void Battle::initialUnitSpawn(GameState &state)
 		}
 		xcomSide = pickSquadSide(allowedSides, usedSides, randBoundsInclusive(state.rng, 0, 3));
 	}
+	// As in the original game (TACP.EXE 0xa4e20): in an alien Spawning Chamber the Queenspawn
+	// starts only in the civilian blocks of priority 4, on any tile, and the Multiworm eggs only in
+	// the civilian blocks of priority 1, whatever the blocks take and whoever is in them
+	if (mission_location_building && mission_location_building->function &&
+	    mission_location_building->function.id == "BUILDINGFUNCTION_SPAWNING_CHAMBER")
+	{
+		for (auto &p : units)
+		{
+			auto u = p.second;
+			if (u->retreated || u->owner != state.getAliens() ||
+			    u->position != Vec3<float>{-1.0, -1.0, -1.0})
+			{
+				continue;
+			}
+			const bool queen = u->agent->type.id == "AGENTTYPE_QUEENSPAWN";
+			const bool egg = u->agent->type.id == "AGENTTYPE_MULTIWORM_EGG";
+			if (!queen && !egg)
+			{
+				continue;
+			}
+			std::vector<sp<SpawnBlock>> chamberBlocks;
+			for (auto &sb : spawnBlocks)
+			{
+				if (sb->los && sb->los->spawn_type == SpawnType::Civilian &&
+				    sb->los->spawn_priority == (queen ? 4 : 1))
+				{
+					chamberBlocks.push_back(sb);
+				}
+			}
+			while (!chamberBlocks.empty())
+			{
+				auto b = pickRandom(state.rng, chamberBlocks);
+				if (placeInBlock(u, *b, queen))
+				{
+					break;
+				}
+				chamberBlocks.erase(std::find(chamberBlocks.begin(), chamberBlocks.end(), b));
+			}
+			if (u->position == Vec3<float>{-1.0, -1.0, -1.0})
+			{
+				// No room left for it: it doesn't go anywhere else
+				u->retreated = true;
+				u->removeFromSquad(*this);
+				LogWarning("{} did not fit the Spawning Chamber", u->agent->type.id);
+			}
+		}
+	}
+
+	// The original places units in up to 4 passes (TACP.EXE 0xa43b0)
+	int spawnPass = 0;
 	// As in the original game (0xa51d0): a block for the other sides that reaches the entrance
-	// levels must be more than 6 + max(6, half the map's smaller side) tiles from X-COM's edge
+	// levels must be more than 6 + max(6, half the map's smaller side) tiles from X-COM's edge.
+	// From pass 2 the margin is dropped.
 	auto clearOfXcomSide = [&](const SpawnBlock &b)
 	{
-		if (xcomSide <= 0 || !battle_map)
+		if (xcomSide <= 0 || !battle_map || spawnPass >= 2)
 		{
 			return true;
 		}
@@ -988,6 +1044,34 @@ void Battle::initialUnitSpawn(GameState &state)
 		}
 		return true;
 	};
+	// Whether a placed unit stands in the block; with an organisation, only one of another
+	// organisation counts
+	auto unitInBlock = [&](const SpawnBlock &b, const StateRef<Organisation> *org)
+	{
+		for (auto &other : units)
+		{
+			auto &o = other.second;
+			if (o->retreated || o->position.x < 0 || (org && o->owner == *org))
+			{
+				continue;
+			}
+			const Vec3<int> pos = (Vec3<int>)o->position;
+			if (pos.x >= b.start.x && pos.x < b.end.x && pos.y >= b.start.y && pos.y < b.end.y &&
+			    pos.z >= b.start.z && pos.z < b.end.z)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	// As in the original game (TACP.EXE 0xa50c0): no unit of another organisation stands in the
+	// block
+	auto noOtherOrganisationIn = [&](const SpawnBlock &b, StateRef<Organisation> org)
+	{ return !unitInBlock(b, &org); };
+	// As in the original game (0xa43b0, 0xa50c0): a squad's block holds no unit at all, and from
+	// pass 3 no unit of another organisation
+	auto blockOpen = [&](const SpawnBlock &b, StateRef<Organisation> org)
+	{ return spawnPass >= 3 ? noOtherOrganisationIn(b, org) : !unitInBlock(b, nullptr); };
 	std::vector<std::pair<const StateRef<Organisation>, BattleForces> *> forceOrder;
 	for (auto &f : state.current_battle->forces)
 	{
@@ -1001,10 +1085,48 @@ void Battle::initialUnitSpawn(GameState &state)
 		}
 	}
 
-	// Actually spawn agents
+	// As in the original game (TACP.EXE 0xa43b0): up to 4 passes while a unit is unplaced. Each
+	// pass starts from the full block lists; in pass 0 the enemies' large units go first.
+	const auto spawnMapsStart = spawnMaps;
+	const auto spawnInverseStart = spawnInverse;
+	const auto spawnOtherStart = spawnOther;
+	auto anyUnplaced = [&]()
+	{
+		for (auto &u : units)
+		{
+			if (!u.second->retreated && u.second->position == Vec3<float>{-1.0, -1.0, -1.0})
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	for (spawnPass = 0; spawnPass < 4 && anyUnplaced(); spawnPass++)
+	{
+	spawnMaps = spawnMapsStart;
+	spawnInverse = spawnInverseStart;
+	spawnOther = spawnOtherStart;
+	std::vector<std::pair<std::pair<const StateRef<Organisation>, BattleForces> *, bool>> stages;
+	if (spawnPass == 0)
+	{
+		for (auto fp : forceOrder)
+		{
+			auto st = spawnTypeMap.find(fp->first);
+			if (st != spawnTypeMap.end() && st->second == SpawnType::Enemy)
+			{
+				stages.emplace_back(fp, true);
+			}
+		}
+	}
 	for (auto fp : forceOrder)
 	{
-		auto &f = *fp;
+		stages.emplace_back(fp, false);
+	}
+	// Actually spawn agents
+	for (auto &stage : stages)
+	{
+		auto &f = *stage.first;
+		const bool largeOnly = stage.second;
 		// Note if we need to spawn non-combatants at civilian spots
 		bool baseDefendingSide =
 		    state.current_battle->mission_type == Battle::MissionType::BaseDefense &&
@@ -1017,6 +1139,7 @@ void Battle::initialUnitSpawn(GameState &state)
 		for (auto &u : units)
 		{
 			if (u.second->owner == f.first && u.second->squadNumber == -1 &&
+			    !u.second->retreated && (!largeOnly || u.second->isLarge()) &&
 			    u.second->position == Vec3<float>{-1.0, -1.0, -1.0})
 			{
 				unitGroupsToSpawn.front().push_back(u.second);
@@ -1028,7 +1151,8 @@ void Battle::initialUnitSpawn(GameState &state)
 			unitGroupsToSpawn.emplace_front();
 			for (auto &u : s.units)
 			{
-				if (u->position == Vec3<float>{-1.0, -1.0, -1.0})
+				if (!u->retreated && (!largeOnly || u->isLarge()) &&
+				    u->position == Vec3<float>{-1.0, -1.0, -1.0})
 				{
 					unitGroupsToSpawn.front().push_back(u);
 				}
@@ -1168,7 +1292,8 @@ void Battle::initialUnitSpawn(GameState &state)
 						for (auto &candidate : *l)
 						{
 							if ((candidate->sidesOneSquad & side) &&
-							    !candidate->positions[needWalker].empty())
+							    !candidate->positions[needWalker].empty() &&
+							    blockOpen(*candidate, f.first))
 							{
 								onSide.push_back(candidate);
 							}
@@ -1207,7 +1332,7 @@ void Battle::initialUnitSpawn(GameState &state)
 						std::vector<sp<SpawnBlock>> clear;
 						for (auto &candidate : *l)
 						{
-							if (clearOfXcomSide(*candidate))
+							if (clearOfXcomSide(*candidate) && blockOpen(*candidate, f.first))
 							{
 								clear.push_back(candidate);
 							}
@@ -1223,59 +1348,63 @@ void Battle::initialUnitSpawn(GameState &state)
 				{
 					for (auto &l : priorityList)
 					{
-						if (l->size() == 0)
-							continue;
-						block = pickRandom(state.rng, *l);
-						if (block)
+						std::vector<sp<SpawnBlock>> open;
+						for (auto &candidate : *l)
+						{
+							if (blockOpen(*candidate, f.first))
+							{
+								open.push_back(candidate);
+							}
+						}
+						if (!open.empty())
+						{
+							block = pickRandom(state.rng, open);
 							break;
+						}
 					}
 				}
 
-				// If there is no block then just spawn anywhere
+				// As in the original game (TACP.EXE 0xa43b0): with no block left, the units wait for
+				// the next pass, and after the last pass they are left out
 				if (!block)
 				{
-					LogWarning("Map has not enough blocks with spawn points!?!?!?");
-
-					for (int x = 0; x < size.x; x++)
-					{
-						for (int y = 0; y < size.y; y++)
-						{
-							for (int z = 0; z < size.z; z++)
-							{
-								auto tile = map->getTile(x, y, z);
-								auto u = unitsToSpawn.back();
-								if (!tile->getPassable(u->isLarge(),
-								                       u->agent->type->bodyType->maxHeight) ||
-								    (!u->canFly() && !tile->getCanStand(u->isLarge())))
-								{
-									continue;
-								}
-								u->position = tile->getRestingPosition(u->isLarge());
-								unitsToSpawn.pop_back();
-								if (unitsToSpawn.empty())
-									break;
-							}
-							if (unitsToSpawn.empty())
-								break;
-						}
-						if (unitsToSpawn.empty())
-							break;
-					}
-
-					if (unitsToSpawn.size() > 0)
-					{
-						LogError("Map has not big enough to spawn all units!?!?!?");
-						return;
-					}
-					continue;
-				} // end of spawning units anywhere in case we can't find a block
+					break;
+				}
 
 				// Spawn units within a block
 				int numSpawned = 0;
 				while (!unitsToSpawn.empty())
 				{
 					auto u = unitsToSpawn.back();
-					if (!placeInBlock(u, *block))
+					bool placed = placeInBlock(u, *block);
+					// As in the original game (TACP.EXE 0xa4857): a squad member that doesn't fit
+					// its leader's block tries the block's neighbours, and the first that takes it
+					// becomes the squad's block
+					if (!placed && numSpawned > 0 && block->los)
+					{
+						for (int n : block->los->neighbours)
+						{
+							if (n < 0 || n >= (int)spawnBlocks.size())
+							{
+								continue;
+							}
+							auto nb = spawnBlocks[n];
+							if (!nb->los || nb->los->neighbours.empty() ||
+							    (needLarge && !nb->los->spawn_large_units) ||
+							    (needWalker && !nb->los->spawn_walking_units) ||
+							    !noOtherOrganisationIn(*nb, f.first))
+							{
+								continue;
+							}
+							if (placeInBlock(u, *nb))
+							{
+								block = nb;
+								placed = true;
+								break;
+							}
+						}
+					}
+					if (!placed)
 					{
 						break;
 					}
@@ -1328,6 +1457,34 @@ void Battle::initialUnitSpawn(GameState &state)
 			}
 		}
 	}
+	} // passes
+
+	// As in the original game (TACP.EXE 0xa43b0): units still unplaced are left out of the battle,
+	// and if none of the player's units fit, the battle ends
+	int leftOut = 0;
+	bool playerPlaced = false;
+	for (auto &p : units)
+	{
+		auto u = p.second;
+		if (u->retreated)
+		{
+			continue;
+		}
+		if (u->position == Vec3<float>{-1.0, -1.0, -1.0})
+		{
+			u->retreated = true;
+			u->removeFromSquad(*this);
+			leftOut++;
+		}
+		else if (u->owner == state.getPlayer())
+		{
+			playerPlaced = true;
+		}
+	}
+	if (leftOut > 0)
+	{
+		LogWarning("{} units did not fit the map and were left out of the battle", leftOut);
+	}
 
 	// As in the original game (TACP.EXE 0xa4e70): X-COM's units face the map's centre, everyone
 	// else faces away from it, in 8 directions
@@ -1338,6 +1495,10 @@ void Battle::initialUnitSpawn(GameState &state)
 	for (auto &p : units)
 	{
 		auto u = p.second;
+		if (u->retreated)
+		{
+			continue;
+		}
 		const int dx = size.x / 2 - (int)u->position.x;
 		const int dy = size.y / 2 - (int)u->position.y;
 		u->facing = u->owner == state.getPlayer() ? DIRECTIONS[originalDirection(dx, dy)]
@@ -1369,6 +1530,11 @@ void Battle::initialUnitSpawn(GameState &state)
 		// Miscellaneous
 		u->beginTurn(state);
 		u->resetGoal();
+	}
+	if (!playerPlaced)
+	{
+		LogWarning("None of the player's units fit the map: the battle ends");
+		checkMissionEnd(state, true, true);
 	}
 }
 

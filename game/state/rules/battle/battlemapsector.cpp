@@ -33,6 +33,7 @@ sp<BattleMapSector::LineOfSightBlock> BattleMapSector::LineOfSightBlock::clone(V
 	b->spawn_priority = spawn_priority;
 	b->spawn_large_units = spawn_large_units;
 	b->spawn_walking_units = spawn_walking_units;
+	b->neighbours = neighbours;
 
 	return b;
 }

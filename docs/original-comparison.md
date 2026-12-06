@@ -450,16 +450,23 @@ Addresses below are in UFO2P.EXE.
   - **Before:** OpenApoc had first let every squad use any edge block. The previous port of this section gave each squad its own side, which was a misreading.
   - **Now:** `Battle::initialUnitSpawn` places X-COM first, on one side for all its squads (`pickSquadSide`, `handOverSquadSide`, blocks filtered by `getSpawnBlockSides` with the corner limit off). Other forces' blocks are filtered by the edge margin, falling back to any block when none is clear. Base defence is unchanged.
 - **Neighbouring blocks** (0xa4857, 0xa50c0): a squad member that doesn't fit the leader's block tries the block's neighbours (up to 12 entries of 6 bytes from +0x14: block index, walker link, flyer link; count at +0x5c). A neighbour must be valid, have neighbours of its own, take large units or walkers if needed, and hold no unit of another organisation (0xa50c0). The first that fits becomes the block for the rest of the squad.
+  - **Before:** OpenApoc's extractor dropped the neighbour list from the `.sls` records, so a squad member that didn't fit picked another block by priority.
+  - **Now:** the extractor keeps the list (`LineOfSightBlock::neighbours`). Indices are rebased on the blocks already loaded when the map is built, as UFO2P.EXE 0xb1ef6 does. A squad member that doesn't fit tries the neighbours as the original does.
+  - **Also from the data:** a block with no neighbours is never a spawn block (0xa4ba0, 0xa4cd0), and a block none of whose neighbours a walker can reach takes no walkers (0xa4310). All 55,948 records in the original's 478 sector files are valid, and every neighbour index is in range.
 - **Passes** (0xa43b0): X-COM, enemies, then civilians, each from the last unit slot to the first, up to 4 passes while any unit is unplaced.
   - In pass 0, large enemies go first.
   - From pass 2 the enemy edge margin is dropped. From pass 3 a block only has to hold no unit of another organisation, rather than no unit at all.
   - When a category has no block at all, the search moves on to the next category's blocks (X-COM → enemy → civilian → X-COM).
   - Units still unplaced after 4 passes are removed. If none of the player's units fit, the battle ends.
-- **Spawning Chamber** (0xa4e20): in the aliens' Spawning Chamber the Queenspawn goes only to priority-4 civilian blocks and eggs only to priority-1 ones, with fit and occupancy ignored. The Chrysalis faces 0 or 6 (0xa4e70).
+  - **Before:** OpenApoc placed everyone in one go, didn't check who already stood in a block, and when its block lists ran out it put the remaining units on the first open tiles of the map, scanning from its corner.
+  - **Now:** `Battle::initialUnitSpawn` runs up to 4 passes, each from the full block lists. In pass 0 the enemies' large units go first. A squad's block must hold no unit, and from pass 3 no unit of another organisation. From pass 2 the enemy edge margin is dropped. Units with no block left wait for the next pass. After the last one they are taken out of the battle (marked as retreated and out of their squads). If none of X-COM's units fit, the battle ends at once as a loss.
+- **Spawning Chamber** (0xa4e20): in the aliens' Spawning Chamber the Queenspawn goes only to priority-4 civilian blocks and eggs only to priority-1 ones, with fit and occupancy ignored. The Queenspawn may start on any tile of the block; only other units are checked. The Chrysalis faces 0 or 6 (0xa4e70).
+  - In the original's data (`40SPAWN/40SEC01.SLS`) block 217 is the priority-4 civilian block and blocks 219 and 220 are the priority-1 ones, on the chamber's middle level.
+  - **Before:** OpenApoc's extractor gave the Queenspawn and eggs fixed spots in that sector, and set those blocks' priority to 0 so civilians wouldn't start there.
+  - **Now:** the extractor keeps the blocks as the original has them. In a battle at a building whose function is the Spawning Chamber, the aliens' Queenspawn and eggs go into those blocks before the passes. One that doesn't fit is left out.
 - **Not ported:**
-  - The neighbour list. OpenApoc's extractor drops it from the `.sls` records (`tools/extractors/common/battlemap.h`, `unknown02`), so a squad member that doesn't fit picks another block by priority.
-  - The passes, the category cycle and the removal of units that don't fit. OpenApoc instead uses its own spawn lists (`spawnInverse`, `spawnOther`, `low_priority`) and spawns leftovers anywhere on the map.
-  - The Spawning Chamber rules. OpenApoc keeps hard-coded queen and egg spots in the extractor.
+  - The category cycle. OpenApoc moves on to other categories' blocks through its own lists (`spawnInverse`, `spawnOther`, `low_priority`).
+  - The Chrysalis facing. A unit that can't face the original's way gets a random allowed facing, as before.
   - OpenApoc still starts loners and civilians one to a block.
 
 ### Brainsucker leap (TACP.EXE 0x6b910 decision, 0x81dc0 launch, 0x83f00 and 0x84890 latch)

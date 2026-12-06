@@ -53,7 +53,17 @@ struct LineOfSightData
 	uint16_t end_x;
 	uint16_t end_y;
 	uint16_t end_z;
-	uint8_t unknown02[116];
+	uint8_t unknown02[6];
+	// Neighbouring blocks (TACP.EXE 0xa4857): the block's index in its sector, then link values
+	// for walkers and flyers
+	struct
+	{
+		int16_t index;
+		int16_t walk;
+		int16_t fly;
+	} neighbours[12];
+	uint8_t neighbour_count;
+	uint8_t unknown03[37];
 	uint8_t ai_patrol_priority;
 	uint8_t ai_target_priority;
 	uint8_t spawn_type;

@@ -11,7 +11,9 @@
 #include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battleunitmission.h"
+#include "game/state/city/building.h"
 #include "game/state/city/city.h"
+#include "game/state/rules/battle/battlemapsector.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/agenttype.h"
@@ -259,6 +261,120 @@ void runUfo(const UString &typeId)
 		break;
 	}
 }
+// The Spawning Chamber (TACP.EXE 0xa4e20): the Queenspawn starts in a priority-4 civilian block
+// and the eggs in priority-1 civilian blocks
+void runSpawningChamber()
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return;
+	}
+	StateRef<Building> chamber;
+	for (auto &c : state->cities)
+	{
+		for (auto &b : c.second->buildings)
+		{
+			if (b->function && b->function.id == "BUILDINGFUNCTION_SPAWNING_CHAMBER")
+			{
+				chamber = b;
+				break;
+			}
+		}
+		if (chamber)
+		{
+			break;
+		}
+	}
+	std::cout << "Spawning Chamber " << (chamber ? chamber.id : UString("(none)")) << "\n";
+	if (!chamber)
+	{
+		check(false, "a Spawning Chamber in the game");
+		return;
+	}
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	std::map<StateRef<AgentType>, int> aliens = {
+	    {{state.get(), "AGENTTYPE_QUEENSPAWN"}, 1},
+	    {{state.get(), "AGENTTYPE_MULTIWORM_EGG"}, 8},
+	    {{state.get(), "AGENTTYPE_MULTIWORM"}, 4}};
+	const int guards = 0, civilians = 0;
+	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, &aliens, &guards,
+	                    &civilians, playerCraft, chamber);
+	if (!state->current_battle)
+	{
+		check(false, "the Spawning Chamber battle starts");
+		return;
+	}
+	auto battle = state->current_battle;
+	Battle::enterBattle(*state);
+	auto inBlock = [&](const sp<BattleUnit> &u, int priority)
+	{
+		const Vec3<int> pos = (Vec3<int>)u->position;
+		for (auto &lb : battle->losBlocks)
+		{
+			if (lb->spawn_type == SpawnType::Civilian && lb->spawn_priority == priority &&
+			    pos.x >= lb->start.x && pos.x < lb->end.x && pos.y >= lb->start.y &&
+			    pos.y < lb->end.y && pos.z >= lb->start.z && pos.z < lb->end.z)
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	int queens = 0, queensOk = 0, eggs = 0, eggsOk = 0, leftOut = 0;
+	std::map<Vec3<int>, int> onTile;
+	for (auto &p : battle->units)
+	{
+		auto u = p.second;
+		if (u->retreated)
+		{
+			leftOut++;
+			continue;
+		}
+		onTile[(Vec3<int>)u->position]++;
+		if (u->agent->type.id == "AGENTTYPE_QUEENSPAWN")
+		{
+			queens++;
+			queensOk += inBlock(u, 4) ? 1 : 0;
+			printf("    Queenspawn at %.1f,%.1f,%.1f\n", u->position.x, u->position.y,
+			       u->position.z);
+		}
+		else if (u->agent->type.id == "AGENTTYPE_MULTIWORM_EGG")
+		{
+			eggs++;
+			eggsOk += inBlock(u, 1) ? 1 : 0;
+		}
+	}
+	int shared = 0;
+	for (auto &t : onTile)
+	{
+		shared += t.second > 1 ? 1 : 0;
+	}
+	printf("    %d Queenspawn (%d in a priority-4 block), %d eggs (%d in priority-1 blocks), %d "
+	       "left out, %d tiles shared\n",
+	       queens, queensOk, eggs, eggsOk, leftOut, shared);
+	check(queens == 1 && queensOk == 1, "the Queenspawn starts in a priority-4 civilian block");
+	check(eggs > 0 && eggsOk == eggs, "the eggs start in priority-1 civilian blocks");
+	check(shared == 0, "no two units start on one tile");
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -297,6 +413,10 @@ int main(int argc, char **argv)
 			continue;
 		}
 		runUfo(t);
+	}
+	if (!getenv("UFO_TYPE"))
+	{
+		runSpawningChamber();
 	}
 
 	printf(failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");

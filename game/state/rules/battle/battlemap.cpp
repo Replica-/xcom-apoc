@@ -1411,9 +1411,16 @@ BattleMap::fillMap(std::vector<std::list<std::pair<Vec3<int>, sp<BattleMapPart>>
 
 					auto bi = b->placeItem(state, i, pair.first + shift);
 				}
+				// As UFO2P.EXE 0xb1ef6 does, neighbour indices are rebased on the blocks
+				// already loaded
+				const int firstBlock = (int)b->losBlocks.size();
 				for (auto &tlb : tiles.losBlocks)
 				{
 					auto lb = tlb->clone(shift);
+					for (auto &n : lb->neighbours)
+					{
+						n += firstBlock;
+					}
 					b->losBlocks.push_back(lb);
 					if (mission_type == Battle::MissionType::BaseDefense)
 					{

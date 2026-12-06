@@ -7,6 +7,7 @@
 #include "library/vec.h"
 #include <list>
 #include <map>
+#include <vector>
 
 namespace OpenApoc
 {
@@ -44,6 +45,9 @@ class BattleMapSector : public StateObject<BattleMapSector>
 		bool also_allow_civilians = false;
 		bool spawn_large_units = false;
 		bool spawn_walking_units = false;
+		// Neighbouring blocks, by index: within the sector in the map data, within the battle's
+		// losBlocks once the map is built (TACP.EXE 0xa4857, UFO2P.EXE 0xb1ef6)
+		std::vector<int> neighbours;
 
 		bool contains(Vec3<int> tile);
 		bool contains(Vec3<float> position);

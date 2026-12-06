@@ -259,24 +259,8 @@ void InitialGameStateExtractor::extractBattlescapeMapFromPath(GameState &state,
 			s->occurrence_min = sdata.occurrence_min;
 			s->occurrence_max = sdata.occurrence_max;
 			s->sectorTilesName = tilesName;
-			if (tilesName == "40spawn_01")
-			{
-				s->spawnLocations[{&state, "AGENTTYPE_QUEENSPAWN"}].push_back({22, 15, 2});
-				for (int x = 23; x < 28; x++)
-				{
-					for (int y = 13; y < 18; y++)
-					{
-						s->spawnLocations[{&state, "AGENTTYPE_MULTIWORM_EGG"}].push_back({x, y, 2});
-					}
-				}
-				for (int x = 16; x < 21; x++)
-				{
-					for (int y = 12; y < 18; y++)
-					{
-						s->spawnLocations[{&state, "AGENTTYPE_MULTIWORM_EGG"}].push_back({x, y, 2});
-					}
-				}
-			}
+			// The Spawning Chamber's Queenspawn and eggs are placed in its civilian blocks by the
+			// battle (TACP.EXE 0xa4e20), not at fixed spots
 			m->sectors[secID] = s;
 		} while (baseMap && ++groundCounter < 16);
 	}
@@ -413,6 +397,12 @@ InitialGameStateExtractor::extractMapSectors(GameState &state, const UString &ma
 					los_block->end = {x_max + 1, y_max + 1, z_max + 1};
 					los_block->ai_patrol_priority = ldata.ai_patrol_priority;
 					los_block->ai_target_priority = ldata.ai_target_priority;
+					bool walkerLink = false;
+					for (int n = 0; n < std::min<int>(ldata.neighbour_count, 12); n++)
+					{
+						los_block->neighbours.push_back(ldata.neighbours[n].index);
+						walkerLink = walkerLink || ldata.neighbours[n].walk > 0;
+					}
 
 					// If this is alien map, then up the spawn priority for player spawns
 					if (ldata.spawn_priority == 0 && ldata.spawn_type == SPAWN_TYPE_PLAYER)
@@ -432,8 +422,10 @@ InitialGameStateExtractor::extractMapSectors(GameState &state, const UString &ma
 					// values
 					if (los_block->spawn_priority > 0)
 					{
-						los_block->spawn_large_units = ldata.spawn_large == 1 && z_min != z_max;
-						los_block->spawn_walking_units = ldata.spawn_walkers == 1;
+						los_block->spawn_large_units = ldata.spawn_large != 0 && z_min != z_max;
+						// TACP.EXE 0xa4310: a block none of whose neighbours a walker can reach
+						// takes no walkers
+						los_block->spawn_walking_units = ldata.spawn_walkers != 0 && walkerLink;
 
 						// Bases are special
 						// Enemy and player spawn spots are different.
@@ -487,13 +479,6 @@ InitialGameStateExtractor::extractMapSectors(GameState &state, const UString &ma
 									break;
 								case SPAWN_TYPE_CIVILIAN:
 									los_block->spawn_type = SpawnType::Civilian;
-									// Prevent civ spawn on spawn map, this was used to spawn queen
-									if (mapRootName == "40spawn" &&
-									    (los_block->spawn_priority == 4 ||
-									     los_block->spawn_priority == 1))
-									{
-										los_block->spawn_priority = 0;
-									}
 									break;
 								// TacEdit (map editor from vanilla creators) allows values up to 8,
 								// but
@@ -504,6 +489,12 @@ InitialGameStateExtractor::extractMapSectors(GameState &state, const UString &ma
 									break;
 							}
 						}
+					}
+
+					// TACP.EXE 0xa4ba0, 0xa4cd0: a block with no neighbours is never a spawn block
+					if (los_block->neighbours.empty())
+					{
+						los_block->spawn_priority = 0;
 					}
 
 					tiles->losBlocks.push_back(los_block);
