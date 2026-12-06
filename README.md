@@ -8,6 +8,8 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 
 **Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
 
+**Game speed:** the city and battle speeds run as fast as the original's, whatever the frame rate. The second speed is real time. Before, the game ran slower than the original and changed speed with the TargetFPS option (#997).
+
 **City and campaign:**
 * **Agent training and healing:** training uses the original's points system, spent once a day. Healing happens at midnight.
 * **Recruits and names:** daily recruits arrive at the original's rates. Agent names come from the original's 240 names by nationality.

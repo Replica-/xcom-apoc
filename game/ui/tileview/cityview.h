@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/state/gametime.h"
 #include "game/state/stateobject.h"
 #include "game/ui/tileview/citytileview.h"
 #include "library/sp.h"
@@ -56,6 +57,7 @@ class CityView : public CityTileView
 	std::vector<sp<GraphicButton>> miniViews;
 	CityUpdateSpeed updateSpeed;
 	CityUpdateSpeed lastSpeed;
+	FramePacer framePacer;
 
 	sp<GameState> state;
 

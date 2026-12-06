@@ -2,6 +2,7 @@
 
 #include "game/state/battle/battlemusic.h"
 #include "game/state/battle/battleunit.h"
+#include "game/state/gametime.h"
 #include "game/ui/general/notificationscreen.h"
 #include "game/ui/tileview/battletileview.h"
 #include "library/colour.h"
@@ -116,6 +117,7 @@ class BattleView : public BattleTileView
 	std::vector<sp<Form>> uiTabsTB;
 	BattleUpdateSpeed updateSpeed;
 	BattleUpdateSpeed lastSpeed;
+	FramePacer framePacer;
 
 	// Units selected before control was taken away
 	std::list<StateRef<BattleUnit>> lastSelectedUnits;

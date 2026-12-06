@@ -1091,7 +1091,8 @@ void testSightRules()
 void testTargetScore()
 {
 	using AI = UnitAIBehavior;
-	check(AI::targetScore(0, false, false, false) == 4000, "an enemy right by the unit scores 4000");
+	check(AI::targetScore(0, false, false, false) == 4000,
+	      "an enemy right by the unit scores 4000");
 	// 20 tiles straight ahead is 480 of the original's units
 	check(AI::targetScore(480, false, false, false) == 2310, "one 20 tiles off scores 2310");
 	check(AI::targetScore(480, true, false, false) == 2772 &&
@@ -1618,6 +1619,51 @@ void testMarket(GameState &state)
 
 } // namespace
 
+// The original moves its clock on by the speed setting in 36ths of a second a frame, at one frame
+// a BIOS clock tick (1193182 / 65536 a second). Our frame rate must not change the game's speed.
+void testFramePacer()
+{
+	std::cout << "Frame pacing:\n";
+	auto ticksIn = [](unsigned speed, unsigned fps, unsigned seconds)
+	{
+		FramePacer pacer;
+		uint64_t ticks = 0;
+		for (unsigned frame = 0; frame < fps * seconds; frame++)
+		{
+			ticks += pacer.ticksForFrame(speed, fps);
+		}
+		return ticks;
+	};
+	const unsigned seconds = 3600;
+	// Exact game ticks in an hour of real time at a speed, whatever the frame rate
+	auto perHour = [&](unsigned speed)
+	{ return uint64_t(speed) * TICKS_MULTIPLIER * 1193182 * seconds / 65536; };
+	for (unsigned fps : {30u, 60u, 144u, 240u})
+	{
+		for (unsigned speed : {1u, 2u, 4u, 6u})
+		{
+			check(ticksIn(speed, fps, seconds) == perHour(speed),
+			      format("speed {} at {} fps gives {} ticks an hour", speed, fps, perHour(speed)));
+		}
+		check(ticksIn(0, fps, seconds) == 0, format("paused at {} fps gives no ticks", fps));
+	}
+	// Speed 2 is about real time: 3600 game seconds and 41 more an hour
+	const uint64_t speed2Hour = ticksIn(2, 60, seconds);
+	check(speed2Hour / TICKS_PER_SECOND == 3641,
+	      format("an hour at speed 2 is {} game seconds", speed2Hour / TICKS_PER_SECOND));
+	// At 60 fps, speed 1 gives 1 or 2 ticks a frame, never a long gap
+	FramePacer pacer;
+	unsigned least = UINT_MAX, most = 0;
+	for (int frame = 0; frame < 600; frame++)
+	{
+		unsigned t = pacer.ticksForFrame(1, 60);
+		least = std::min(least, t);
+		most = std::max(most, t);
+	}
+	check(least == 1 && most == 2,
+	      format("speed 1 at 60 fps: {} to {} ticks a frame", least, most));
+}
+
 int main(int argc, char **argv)
 {
 	config().addPositionalArgument("common", "Common gamestate to load");
@@ -1647,6 +1693,7 @@ int main(int argc, char **argv)
 	state->initState();
 	state->fillPlayerStartingProperty();
 
+	testFramePacer();
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
 	testHealing(*state);

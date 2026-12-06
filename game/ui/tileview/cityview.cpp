@@ -18,6 +18,7 @@
 #include "framework/jukebox.h"
 #include "framework/keycodes.h"
 #include "framework/logger.h"
+#include "framework/options.h"
 #include "framework/renderer.h"
 #include "framework/sound.h"
 #include "game/state/battle/battle.h"
@@ -2131,38 +2132,33 @@ void CityView::render()
 
 void CityView::update()
 {
-	unsigned int ticks = 0;
 	int day = state->gameTime.getDay();
 	bool turbo = false;
+	// The original's speed settings, in 36ths of a second a frame (UFO2P.EXE 0xd4d58). Its
+	// update routines run speed / 2 times a frame, so at speed 1 every other frame.
+	unsigned int originalSpeed = 0;
 	switch (this->updateSpeed)
 	{
 		case CityUpdateSpeed::Pause:
-			ticks = 0;
+			originalSpeed = 0;
 			break;
-		/* POSSIBLE FIXME: 'vanilla' apoc appears to implement Speed1 as 1/2 speed - that is
-		 * only
-		 * every other call calls the update loop, meaning that the later update tick counts are
-		 * halved as well.
-		 * This effectively means that all openapoc tick counts count for 1/2 the value of
-		 * vanilla
-		 * apoc ticks */
 		case CityUpdateSpeed::Speed1:
-			ticks = 1;
+			originalSpeed = 1;
 			break;
 		case CityUpdateSpeed::Speed2:
-			ticks = 2;
+			originalSpeed = 2;
 			break;
 		case CityUpdateSpeed::Speed3:
-			ticks = 4;
+			originalSpeed = 4;
 			break;
 		case CityUpdateSpeed::Speed4:
-			ticks = 6;
+			originalSpeed = 6;
 			break;
 		case CityUpdateSpeed::Speed5:
 			if (!this->state->canTurbo())
 			{
 				setUpdateSpeed(CityUpdateSpeed::Speed1);
-				ticks = 1;
+				originalSpeed = 1;
 			}
 			else
 			{
@@ -2170,6 +2166,8 @@ void CityView::update()
 			}
 			break;
 	}
+	unsigned int ticks =
+	    turbo ? 0 : framePacer.ticksForFrame(originalSpeed, std::max(1, Options::targetFPS.get()));
 	baseForm->findControl("BUTTON_SPEED5")->Enabled = this->state->canTurbo();
 
 	if (turbo)

@@ -17,6 +17,7 @@
 #include "framework/framework.h"
 #include "framework/jukebox.h"
 #include "framework/keycodes.h"
+#include "framework/options.h"
 #include "framework/renderer.h"
 #include "framework/sound.h"
 #include "game/state/battle/battle.h"
@@ -1539,22 +1540,25 @@ void BattleView::update()
 	{
 		updateHiddenForm();
 	}
-	unsigned int ticks = 0;
+	// The original's speed settings, in 36ths of a second a frame (TACP.EXE 0xe6c24)
+	unsigned int originalSpeed = 0;
 	switch (updateSpeed)
 	{
 		case BattleUpdateSpeed::Pause:
-			ticks = 0;
+			originalSpeed = 0;
 			break;
 		case BattleUpdateSpeed::Speed1:
-			ticks = 1;
+			originalSpeed = 1;
 			break;
 		case BattleUpdateSpeed::Speed2:
-			ticks = 2;
+			originalSpeed = 2;
 			break;
 		case BattleUpdateSpeed::Speed3:
-			ticks = 4;
+			originalSpeed = 4;
 			break;
 	}
+	unsigned int ticks =
+	    framePacer.ticksForFrame(originalSpeed, std::max(1, Options::targetFPS.get()));
 	if (hideDisplay)
 	{
 		ticks = 16;

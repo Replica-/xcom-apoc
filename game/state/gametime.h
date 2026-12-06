@@ -14,6 +14,26 @@ static constexpr unsigned TICKS_PER_HOUR = TICKS_PER_MINUTE * 60;
 static constexpr unsigned TICKS_PER_DAY = TICKS_PER_HOUR * 24;
 static constexpr unsigned TURBO_TICKS = 5 * 60 * TICKS_PER_SECOND;
 
+// The original draws a frame each time the PC's BIOS clock ticks, 1193182 / 65536 (about 18.2)
+// times a second (TACP.EXE 0x11909, UFO2P.EXE 0x11127). Each frame moves the game clock on by
+// the speed setting in 36ths of a second: 1, 2 or 4 in battle (0xe6c24), 1, 2, 4 or 6 in the
+// city (0xd4d58). Speed 2 is about real time.
+static constexpr uint64_t ORIGINAL_FRAME_RATE_NUMERATOR = 1193182;
+static constexpr uint64_t ORIGINAL_FRAME_RATE_DENOMINATOR = 65536;
+
+// Turns a speed setting into the game ticks for each of our frames, so the game runs at the
+// original's speed whatever our frame rate. The part of a tick left over carries to the next frame.
+class FramePacer
+{
+  private:
+	uint64_t remainder = 0;
+
+  public:
+	// originalSpeed is the original's setting: its 36ths of a second a frame
+	unsigned ticksForFrame(unsigned originalSpeed, unsigned framesPerSecond);
+	void reset() { remainder = 0; }
+};
+
 class GameTime
 {
   private:

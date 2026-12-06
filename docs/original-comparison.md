@@ -262,7 +262,7 @@ Counts are approximate. The types are:
 ## 3. Suggested order of work
 
 1. **Vanilla preset:** a single toggle, or new defaults, that turns off every deviation in section 1. This is low risk and makes all later side-by-side checks meaningful.
-2. **Timing fix (#997):** unify ticks and frames per second. Many stat-based calculations (training, TU, regeneration) depend on this, so fix it before tuning anything else.
+2. **Timing fix (#997):** done. Game rules already count 144 ticks a second (the original's 36, × 4); the game's speed no longer depends on the frame rate. See "Game speed" in section 4.
 3. **Battlescape AI** to match the original: the largest gameplay difference.
 4. **Alien campaign events:** portal movement, takeover, final assault, UFO growth.
 5. **Organisation simulation:** vehicle trading, illegal flyers, long-term relations.
@@ -281,6 +281,17 @@ The original's 32-bit programs (`UFOEXE/UFO2P.EXE` for the city, `TACEXE/TACP.EX
 Text is stored in blocks and looked up by block and index; in UFO2P the lookup is at 0x63800, with its block table at 0xf3794.
 
 Addresses below are in UFO2P.EXE.
+
+### Game speed (UFO2P.EXE 0x11127, TACP.EXE 0x11909)
+
+- **Frames:** both programs end each frame by waiting for the BIOS clock (int 1Ah) to tick, so they draw one frame per clock tick, 1193182 / 65536 ≈ 18.2 a second. Neither reprograms the timer chip. TACP skips the wait at some points of turn-based play.
+- **Game time a frame:** each frame moves the game clock on by the speed setting, counted in 36ths of a second.
+  - City (0xd4d58): the speed buttons (0x50920 to 0x50ab1) set 0 (paused), 1, 2, 4 or 6. The fast-forward uses 600. The UFO launch countdown (0x6d3f0), counted in 36ths of a second, loses the setting each frame. The update routines (0x7fa60, 0x80030, 0x32dd0) run setting / 2 times a frame, so at speed 1 every other frame.
+  - Battle (0xe6c24): 1, 2 or 4, set from the speed buttons' data (0x3e9fd). The frame routine (0x116cd) adds it to the tick count.
+  - So speed 2 is real time (1.01×), speed 1 half, speed 4 double and speed 6 three times.
+- **Before:** OpenApoc added a fixed 1, 2, 4 or 6 of its ticks (a 144th of a second each) every frame, at the TargetFPS option's rate (60 by default). Normal speed ran at 0.83× real time, and the game ran faster or slower with the frame rate.
+- **Now:** `FramePacer` gives each frame `speed × 4 × 1193182 / 65536 / TargetFPS` ticks and carries the leftover fraction of a tick, so every speed runs as in the original at any frame rate. At 60 frames a second, speed 1 is 1 or 2 ticks a frame.
+- **Not changed:** the city's fast-forward is OpenApoc's own (5 game minutes a frame, until something happens), and the hidden computer turn in turn-based battles runs 16 ticks a frame.
 
 ### Training and healing (0x6bec0, 0x6c020)
 

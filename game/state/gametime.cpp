@@ -29,6 +29,22 @@ static time_duration ticksToPosix(int64_t ticks)
 
 GameTime::GameTime(uint64_t ticks) : ticks(ticks) {};
 
+unsigned FramePacer::ticksForFrame(unsigned originalSpeed, unsigned framesPerSecond)
+{
+	if (framesPerSecond == 0)
+	{
+		framesPerSecond = 1;
+	}
+	// Game ticks a second = speed x TICKS_MULTIPLIER x 1193182 / 65536. Counting in units of
+	// 1 / (65536 x our frame rate) of a tick keeps it exact.
+	remainder +=
+	    static_cast<uint64_t>(originalSpeed) * TICKS_MULTIPLIER * ORIGINAL_FRAME_RATE_NUMERATOR;
+	const uint64_t perTick = ORIGINAL_FRAME_RATE_DENOMINATOR * framesPerSecond;
+	const uint64_t ticks = remainder / perTick;
+	remainder %= perTick;
+	return static_cast<unsigned>(ticks);
+}
+
 static boost::posix_time::ptime getPtime(uint64_t ticks)
 {
 	return GAME_START + ticksToPosix(ticks);
