@@ -371,30 +371,44 @@ bool runEvasive(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	return true;
 }
 
-// Turn-based play: the routine runs for the player's units on their own turn (0x64f9e), with the
-// widest spot search for everyone (0x6719a), and not at all on the other side's turn
+// Turn-based play: the routine runs for the computer's units on their own turn (0x64f9e), with
+// the widest spot search for everyone (0x6719a), and never for the player's units
 bool runTurnBased(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                   sp<BattleUnit> alien)
 {
 	battle->mode = Battle::Mode::TurnBased;
-	battle->currentActiveOrganisation = state->getPlayer();
 	check(battle->currentPlayer == state->getPlayer(), "the player controls X-COM");
-	agent->agent->modified_stats.restoreTU();
 	check(UnitAIBehavior::spotSearchSize(*state, *agent, nullptr) == 9,
 	      "in turn-based play a normal unit searches the widest square for a spot");
-	if (!runEvasive(state, battle, agent, alien))
+
+	// The player's turn: not for the player's units
+	battle->currentActiveOrganisation = state->getPlayer();
+	auto agentAI = behaviorAI(*agent);
+	state->update(TICKS_PER_SECOND);
+	if (agentAI)
+	{
+		agentAI->think(*state, *agent, false);
+	}
+	check(agentAI && !agentAI->active,
+	      "on the player's turn the routine doesn't run for the player's units");
+
+	// The aliens' turn: an alien falls back to its spot as an evasive unit (the routine is all
+	// the AI the alien has here)
+	battle->currentActiveOrganisation = state->getAliens();
+	alien->aiList.aiList.clear();
+	alien->aiList.aiList.push_back(mksp<UnitAIBehavior>());
+	alien->agent->modified_stats.restoreTU();
+	if (!runEvasive(state, battle, alien, agent))
 	{
 		return false;
 	}
-	auto ai = behaviorAI(*agent);
-	check(ai && ai->active, "on the player's turn the routine runs for the player's units");
-	battle->currentActiveOrganisation = state->getAliens();
-	state->update(TICKS_PER_SECOND);
-	if (ai)
+	auto alienAI = behaviorAI(*alien);
+	check(alienAI && alienAI->active, "on the aliens' turn the routine runs for the aliens");
+	if (agentAI)
 	{
-		ai->think(*state, *agent, false);
+		agentAI->think(*state, *agent, false);
 	}
-	check(ai && !ai->active, "on the other side's turn it doesn't");
+	check(agentAI && !agentAI->active, "but still not for the player's units");
 	return true;
 }
 
@@ -1305,7 +1319,7 @@ int main(int argc, char **argv)
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
 	                       "aggressive: go after the target", "normal: step out for a shot",
 	                       "sight: range and cone", "line of fire: a part of the body in reach",
-	                       "turn-based: the player's units on their turn"};
+	                       "turn-based: the computer's units on their turn"};
 	for (int scenario = getenv("SKIP_UFO") ? 7 : 0; scenario < 7; scenario++)
 	{
 		printf("== %s\n", names[scenario]);

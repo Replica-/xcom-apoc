@@ -1043,13 +1043,13 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 {
 	std::ignore = interrupt;
 	// The routine runs for units that are up: in real time for every unit, and in turn-based
-	// play only for the units of the side whose turn it is, when that's the side the player
-	// controls (0x64f9e: unit +0x24 against the active side 0x27a0eb and the player's side
-	// 0xe6d64), so the computer's units never run it there
+	// play only for the computer's units on their own turn (0x64f9e: the unit's organisation
+	// +0x20 and controller +0x24 must be the acting ones, 0x27a0ec and 0x27a0eb, and the acting
+	// controller must be the computer's, 0xe6d64), so the player's units never run it there
 	auto &battle = *state.current_battle;
 	active = u.isConscious() &&
 	         (battle.mode == Battle::Mode::RealTime ||
-	          (u.owner == battle.currentActiveOrganisation && u.owner == battle.currentPlayer));
+	          (u.owner == battle.currentActiveOrganisation && u.owner != battle.currentPlayer));
 	if (!active)
 	{
 		coverState = CoverState::Idle;
