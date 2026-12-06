@@ -707,13 +707,14 @@ void BattleHazard::updateTileVisionBlock(GameState &state)
 	if (damageType->effectType == DamageType::EffectType::Smoke)
 	{
 		// Density gas blocks vision by how thick it is, in the eighths the original draws it in
-		visionBlock = densityGas ? power / 8 : (lifetime - age) / 3;
+		// The original's sight line (TACP.EXE 0x73780) adds 8 per point of smoke for each tile it
+		// enters, against about 48 a tile of distance: a sixth of a tile per point.
+		visionBlock = densityGas ? power / 6 : (lifetime - age) / 3;
 	}
-	else if (damageType->effectType == DamageType::EffectType::Stun && densityGas)
+	else if (densityGas && damageType->effectType != DamageType::EffectType::Fire)
 	{
-		// The original's sight line (TACP.EXE 0x750b4) adds 8 per point of smoke and 4 per point of
-		// stun gas, so stun gas hides half as well. Alien gas doesn't block sight.
-		visionBlock = power / 16;
+		// Alien gas and stun gas add 4 a point, so they hide half as well as smoke
+		visionBlock = power / 12;
 	}
 	if (tileObject->getOwningTile()->updateVisionBlockage(visionBlock))
 	{

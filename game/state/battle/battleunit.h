@@ -926,8 +926,27 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	void calculateVisionToUnits(GameState &state);
 	// Return if unit sees unit
 	bool calculateVisionToUnit(GameState &state, BattleUnit &u);
-	// Return if target is within vision cone
+	// Return if a tile is within sight range and the vision cone (aims at the original's point
+	// within a tile: its centre, 15 of 40 up)
 	bool isWithinVision(Vec3<int> pos);
+	// Return if a point is within sight range and the vision cone, as seen from the eyes
+	bool isWithinVision(Vec3<float> point, int range);
+
+  public:
+	// The original's sight (TACP.EXE 0x72530): distances are in its own units, 24 a tile
+	// across and 40 a level up, measured by 0x1f1f0.
+	static const int SIGHT_RANGE = 1200;
+	// The original's distance (TACP.EXE 0x1f1f0) between two points given in tiles:
+	// with a and b the distances across and c the distance up, in its units,
+	// d = 2 max(a, b) + min(a, b); then max(d, 2c) + min(d, 2c) / 2.
+	// That makes the 1200 sight range 25 tiles straight ahead and about 17 diagonally.
+	static int originalDistance(Vec3<float> from, Vec3<float> to);
+	// The original's compass of 16 points (TACP.EXE 0x4ae20), counted from +x towards +y.
+	static int compassPoint16(float dx, float dy);
+	// How far this unit sees: 1200, or 1800 for the Psimorph (TACP.EXE 0x739e0).
+	int sightRange() const;
+	// The point of a unit that sight lines aim at: its eyes (TACP.EXE 0x72605).
+	Vec3<float> getSightTarget() const;
 
 	// Update unit's vision of other units and terrain
 	void refreshUnitVisibility(GameState &state);
@@ -937,6 +956,7 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Update both this unit's vision and other unit's vision of this unit
 	void refreshUnitVisibilityAndVision(GameState &state);
 
+  private:
 	// Increment mission count if agent survives battle
 	void completedMission();
 	// Increment agent kill count

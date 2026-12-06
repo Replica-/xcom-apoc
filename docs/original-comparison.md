@@ -136,7 +136,8 @@ Counts are approximate. The types are:
     - The Hyperworm's bite (`AEQUIPMENTTYPE_HYPERWORM_S_BITE`) is an ordinary weapon with a projectile, so it goes through the same firing code as guns.
     - In turn-based play a reacting unit now fires once and then hands the turn back, as in the original (TACP.EXE 0xbcff5–0xbd017; see "Reaction fire" in section 4). That stops a Hyperworm from biting again and again during one interruption.
     - Not checked in a running battle.
-- **Line of sight:** (D) line of sight doesn't work as in the original (#356). There are also several bugs where targets can't be shot through doorways, under stairs or around grav-lifts.
+- **Line of sight:** partly fixed (#356). Sight now has the original's range, view cone and aim point, its Spitter and Psimorph rules, and smoke costs at its rate; see "Sight" in section 4.
+  - Not changed: the walk through the map's voxels is OpenApoc's own (the original's is 0x73780, against the same per-tile LOS voxel maps). The bugs where targets can't be shot through doorways, under stairs or around grav-lifts are line-of-fire bugs and weren't looked at.
 - **Mechanics:**
   - Fixed: agents trained far too fast (#613). Training now follows the original executable (see section 4).
   - Partly fixed: HE rounds and their blast sizes are wrong (#1336, #685). Explosions now spread as far as in the original, with its depletion floor, step costs and gas threshold (see section 4, "How far an explosion spreads"). The payload values themselves come from the original's tables.
@@ -469,6 +470,33 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - **Not ported:** carrying on a move during a reaction. OpenApoc units don't keep an unfinished path from their own turn, so there's nothing to carry on.
   - Checked in a real battle by `tests/test_ready_weapon.cpp`: during the other side's turn, an armed X-COM agent in sight of an alien fires at it when aggressive or normal, and holds its fire when evasive.
 
+### Sight (TACP.EXE 0x72530 units, 0x74050 the map, 0x73780 the line)
+- **Distances** are in the original's own units: 24 a tile across and 40 a level up. 0x1f1f0 measures them: with a and b the distances across and c up, d = 2 max(a, b) + min(a, b), and the distance is max(d, 2c) + min(d, 2c) / 2.
+- **Who sees whom** (0x72530, for each unit in turn): every other side's unit with health left, if
+  - the distance from the unit's eyes to the target's eyes is under 1200. The eyes are four fifths of the unit's height up (0x7256c: height × 4 / 5);
+  - the target is within the view cone (0x63100): on a compass of 16 points (0x4ae20, which splits each eighth at slopes of 1/4, 2/3, 3/2 and 4), the direction to it is within 3 points of the facing. That's about 76 degrees to either side. Height doesn't matter (0x4afa0's vertical check always passes);
+  - and the sight line reaches it (0x73780). The line walks the map's voxels and stops at the first set voxel of the ground, the two walls or the scenery of a tile. It costs 2 a step (3 diagonally, 2 more a step up), plus 8 a point of smoke and 4 a point of alien or stun gas for each tile it enters; fire costs nothing. It fails once the cost reaches 1200.
+- **Special cases:**
+  - A target carrying an active cloaking field (0x75fa0: a held item of kind 2, number 26) starts the line's cost at 600, so it's seen at half the range.
+  - The Psimorph (unit kind 11, 0x739e0) sees to 1800.
+  - The Spitter (unit kind 8, 0x726c3) sees units within 32 of 0x1f1f0's distance in whole tiles (16 tiles straight ahead) without a clear line, as long as they're in range and in its cone.
+  - The unit kind is the agent type table's last word (0x2b00bc, 0x1fa6b). TACP's copy gives 8 for type 41 (the Spitter) and 11 for type 44 (the Psimorph).
+- **The map** (0x74050): each block of the map not seen yet whose levels are within one of the unit's, or which holds the level its turn-by-turn counter is on, is looked at in its middle (x × 24 + 12, y × 24 + 12, z × 40 + 15) with the same range and cone, and a sight line (0x75460).
+- **Before:** OpenApoc saw 20 tiles in a circle, in a 90-degree cone (45 degrees either side), and aimed at the middle of the target's body. Smoke blocked by density / 8 tiles, stun gas by density / 16, alien gas not at all.
+- **Now:**
+  - `BattleUnit::isWithinVision` uses the original's distance, range and 16-point cone.
+  - Units aim at the target's eyes (`getSightTarget`), except large units, which keep OpenApoc's aim at their middle.
+  - The sight line is given the length that reaches the range in the original's distance, so smoke shortens it at the original's rate: smoke by density / 6 tiles and alien and stun gas by density / 12 (8 or 4 a point against about 48 a tile straight ahead).
+  - The Psimorph sees half as far again, a cloaked target is seen at half the range, and the Spitter sees nearby units without a line.
+  - OpenApoc's quicker look at the map fans its rays across the wider cone, each as long as the range in its direction.
+  - Checked by `testSightRules` and the sight scenario of `test_battle_ai`: an agent sees an alien 22 tiles straight ahead and one 59 degrees off its facing, and not once turned away.
+- **Kept:**
+  - Unconscious units stay unseen; the original only skips dead ones.
+  - Units that can't move or turn keep OpenApoc's all-round sight.
+  - OpenApoc still looks at the map by its own method, not the original's block-by-block pass with its level counter.
+  - The cost a tile of distance varies a little with the line's direction (48 straight, about 51 diagonally); smoke uses the straight figure.
+  - Not checked in the running game.
+
 ### Ducking behind cover (TACP.EXE 0x65d70, 0x6a730, 0x69070)
 
 - **The routine:** 0x65d70 is the per-unit battle AI. It has one caller (0x65062), which runs it for a unit when the unit's index mod 18 matches the tick count mod 18: once every 18 ticks, half a second at 36 ticks a second. Some settings of 0xe6c24 add more slots.
@@ -619,7 +647,7 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
     - Its sprite follows its density, thick gas showing as young.
   - **Sight** (0x750b4, 0x75aab): a line of sight adds 2 per step (3 diagonally) and ends at 1200. Each cell it crosses adds 8 per point of smoke and 4 per point of alien or stun gas; fire adds nothing.
     - That makes about 60 per tile over OpenApoc's 20-tile view, so a cell of smoke costs about density / 7.5 tiles of sight.
-    - Smoke blocks vision by density / 8 tiles. Stun gas now blocks by density / 16; it didn't block at all before. Alien gas still doesn't (OpenApoc only lets smoke and stun hazards block).
+    - Smoke blocks vision by density / 6 tiles, and alien and stun gas by density / 12 (see "Sight" below for the scale). Before, stun gas and alien gas didn't block at all.
   - **Effect on units** (0x7b090): in real time every unit is checked once a second (every 36 ticks, 0x7ab69). It takes a dose from the gas in its tile, through the normal shield and armour rules:
     - smoke: stun of `density / 16 + 1`. If that would take stun to 255, half of it is done as damage instead;
     - alien gas: damage of `density + 16`;

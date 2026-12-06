@@ -210,6 +210,67 @@ void place(GameState &state, Battle &battle, sp<BattleUnit> u, Vec3<int> p, Vec2
 	u->goalFacing = facing;
 }
 
+bool sees(GameState &state, BattleUnit &viewer, sp<BattleUnit> target)
+{
+	viewer.refreshUnitVision(state);
+	return viewer.visibleUnits.count({&state, target->id}) > 0;
+}
+
+// Sight (TACP.EXE 0x72530): 25 tiles straight ahead, about 76 degrees either side of the facing
+bool runSight(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	alien->setMovementMode(MovementMode::Walking);
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	for (int z = 0; z < map.size.z; z++)
+	{
+		for (int y = 0; y < map.size.y; y++)
+		{
+			for (int x = 0; x < map.size.x; x++)
+			{
+				Vec3<int> p{x, y, z};
+				if (!freeTile(*battle, p))
+				{
+					continue;
+				}
+				for (auto d : dirs)
+				{
+					// Straight ahead at 22 tiles: beyond OpenApoc's old 20
+					Vec3<int> far = p + Vec3<int>{d.x * 22, d.y * 22, 0};
+					// 59 degrees off the facing: outside OpenApoc's old 45
+					Vec3<int> side = p + Vec3<int>{d.x * 3 - d.y * 5, d.y * 3 + d.x * 5, 0};
+					if (!freeTile(*battle, far) || !freeTile(*battle, side))
+					{
+						continue;
+					}
+					place(*state, *battle, agent, p, d);
+					place(*state, *battle, alien, far, {-d.x, -d.y});
+					if (!sees(*state, *agent, alien))
+					{
+						continue;
+					}
+					place(*state, *battle, alien, side, {-d.x, -d.y});
+					if (!sees(*state, *agent, alien))
+					{
+						continue;
+					}
+					printf("    agent at %d,%d,%d facing %d,%d\n", p.x, p.y, p.z, d.x, d.y);
+					check(true, "sees an alien 22 tiles straight ahead");
+					check(true, "sees an alien 59 degrees off its facing, 5.8 tiles away");
+					// Turned 90 degrees away, the alien is 149 degrees off its facing
+					place(*state, *battle, agent, p, {d.y, -d.x});
+					check(!sees(*state, *agent, alien), "doesn't see it once turned away from it");
+					place(*state, *battle, agent, p, d);
+					alien->setPosition(*state, map.getTile(far)->getRestingPosition(), true);
+					return true;
+				}
+			}
+		}
+	}
+	printf("    no open line here\n");
+	return false;
+}
+
 // Evasive: with an enemy far enough off facing it, the agent runs back to the best spot near it
 // to fight from (0x673a0, 0x691b0, 0x66fd0)
 bool runEvasive(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
@@ -597,6 +658,10 @@ bool runUfo(const UString &typeId, int scenario)
 	{
 		return runEvasive(state, battle, agent, alien);
 	}
+	if (scenario == 4)
+	{
+		return runSight(state, battle, agent, alien);
+	}
 	if (scenario == 3)
 	{
 		return runSidestep(state, battle, agent, alien);
@@ -707,8 +772,9 @@ int main(int argc, char **argv)
 		}
 	}
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
-	                       "aggressive: go after the target", "normal: step out for a shot"};
-	for (int scenario = 0; scenario < 4; scenario++)
+	                       "aggressive: go after the target", "normal: step out for a shot",
+	                       "sight: range and cone"};
+	for (int scenario = 0; scenario < 5; scenario++)
 	{
 		printf("== %s\n", names[scenario]);
 		bool tested = false;

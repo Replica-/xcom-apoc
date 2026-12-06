@@ -338,54 +338,124 @@ void BattleUnit::refreshUnitVisibility(GameState &state)
 	}
 }
 
+namespace
+{
+// The longest sight line, in tiles, that findCollision may run before smoke is counted: the line
+// is in range (its original distance is under the range), and the length is scaled so that smoke
+// thins it at the original's rate, about 48 of the original's units a tile.
+unsigned sightLineRange(Vec3<float> from, Vec3<float> to, int range)
+{
+	int d = BattleUnit::originalDistance(from, to);
+	float length = glm::length(to - from);
+	if (d <= 0)
+	{
+		return (unsigned)std::max(1, range / 48);
+	}
+	return (unsigned)std::max(1.0f, ceilf(length * (float)range / (float)d));
+}
+} // namespace
+
+int BattleUnit::originalDistance(Vec3<float> from, Vec3<float> to)
+{
+	int a = (int)std::abs((to.x - from.x) * 24.0f);
+	int b = (int)std::abs((to.y - from.y) * 24.0f);
+	int c = (int)std::abs((to.z - from.z) * 40.0f);
+	int d = 2 * std::max(a, b) + std::min(a, b);
+	int m = std::max(d, 2 * c);
+	int n = std::min(d, 2 * c);
+	return (4 * m + 2 * n) / 4;
+}
+
+int BattleUnit::compassPoint16(float dx, float dy)
+{
+	// TACP.EXE 0x4ae20 splits each eighth of the compass at slopes of 1/4, 2/3, 3/2 and 4
+	float a = std::abs(dx), b = std::abs(dy);
+	int s;
+	if (4.0f * b < a)
+	{
+		s = 0;
+	}
+	else if (3.0f * b < 2.0f * a)
+	{
+		s = 1;
+	}
+	else if (2.0f * b < 3.0f * a)
+	{
+		s = 2;
+	}
+	else if (b < 4.0f * a)
+	{
+		s = 3;
+	}
+	else
+	{
+		s = 4;
+	}
+	if (dx >= 0.0f && dy >= 0.0f)
+	{
+		return s;
+	}
+	if (dx < 0.0f && dy >= 0.0f)
+	{
+		return 8 - s;
+	}
+	if (dx < 0.0f)
+	{
+		return 8 + s;
+	}
+	return (16 - s) % 16;
+}
+
+int BattleUnit::sightRange() const
+{
+	// TACP.EXE 0x739e0: the unit kind 11 (the Psimorph) sees to 1800
+	if (agent && agent->type.id == "AGENTTYPE_PSIMORPH")
+	{
+		return SIGHT_RANGE * 3 / 2;
+	}
+	return SIGHT_RANGE;
+}
+
+Vec3<float> BattleUnit::getSightTarget() const
+{
+	// TACP.EXE 0x72605: the line aims at the target's eyes, four fifths of its height up
+	return {position.x, position.y, getEyeLocation().z};
+}
+
 bool BattleUnit::isWithinVision(Vec3<int> pos)
 {
-	auto diff = pos - (Vec3<int>)position;
-	// Distance quick check
-	if (diff.x * diff.x + diff.y * diff.y > VIEW_DISTANCE * VIEW_DISTANCE)
+	// TACP.EXE 0x741a7: a block of the map is looked at in the middle of a tile, 15 of 40 up
+	return isWithinVision(Vec3<float>{pos.x + 0.5f, pos.y + 0.5f, pos.z + 15.0f / 40.0f},
+	                      sightRange());
+}
+
+bool BattleUnit::isWithinVision(Vec3<float> point, int range)
+{
+	auto eyes = getEyeLocation();
+	if (originalDistance(eyes, point) >= range)
 	{
 		return false;
 	}
-	// Static units have 360 vision
+	// Static units have 360 vision (kept from OpenApoc)
 	if (agent->type->bodyType->allowed_movement_states.size() == 1)
 	{
 		return true;
 	}
-	// Facing: Any, check if we're at the correct side
-	if (diff.x * facing.x < 0 || diff.y * facing.y < 0)
+	// TACP.EXE 0x63100: the direction to the point, on a compass of 16, must be within 3 points
+	// of the way the unit faces. That's about 76 degrees to either side.
+	float dx = point.x - position.x, dy = point.y - position.y;
+	if (std::abs(dx) < 1.0f / 24.0f && std::abs(dy) < 1.0f / 24.0f)
 	{
-		return false;
+		return true;
 	}
-	// Facing: Diagonally
-	if (facing.x != 0 && facing.y != 0)
+	int toPoint = compassPoint16(dx, dy);
+	int faced = compassPoint16((float)facing.x, (float)facing.y);
+	int diff = std::abs(toPoint - faced);
+	if (diff > 8)
 	{
-		// Nothing to be done, we already checked above
+		diff = 16 - diff;
 	}
-	// Facing: Along one of axes
-	else
-	{
-		// Facing: Along X
-		if (facing.x != 0)
-		{
-			// Already checked if we're at the correct side above
-			// Now we only need to check if we're inside the cone
-			if (std::abs(diff.x) < std::abs(diff.y))
-			{
-				return false;
-			}
-		}
-		// Facing: Along Y
-		else
-		{
-			// Already checked if we're at the correct side above
-			// Now we only need to check if we're inside the cone
-			if (std::abs(diff.x) > std::abs(diff.y))
-			{
-				return false;
-			}
-		}
-	}
-	return true;
+	return diff < 4;
 }
 
 void BattleUnit::calculateVisionToTerrain(GameState &state)
@@ -490,8 +560,7 @@ void BattleUnit::calculateVisionToLosBlocks(GameState &state, std::set<int> &dis
 		else
 		{
 			// Get point in the middle of our sight forward
-			int dist =
-			    facing.x != 0 && facing.y != 0 ? VIEW_DISTANCE * 100 / 141 / 2 : VIEW_DISTANCE / 2;
+			int dist = facing.x != 0 && facing.y != 0 ? sightRange() / 72 / 2 : sightRange() / 48 / 2;
 			auto sightMiddleXY = (Vec3<int>)position;
 			sightMiddleXY.x += facing.x * dist;
 			sightMiddleXY.y += facing.y * dist;
@@ -526,8 +595,9 @@ void BattleUnit::calculateVisionToLosBlocks(GameState &state, std::set<int> &dis
 		// If target is found then we can try to los to this block
 		if (targetFound)
 		{
-			auto c = map.findCollision(eyesPos, {target.x + 0.5f, target.y + 0.5f, target.z + 0.5f},
-			                           mapPartSet, tileObject, true, false, VIEW_DISTANCE);
+			Vec3<float> point = {target.x + 0.5f, target.y + 0.5f, target.z + 0.5f};
+			auto c = map.findCollision(eyesPos, point, mapPartSet, tileObject, true, false,
+			                           sightLineRange(eyesPos, point, sightRange()));
 
 			// FIXME: Handle collisions with left/right/ground that prevent seeing inside
 			// If going positive on axes, we must shorten our beam a little bit, so that if
@@ -551,45 +621,30 @@ void BattleUnit::calculateVisionToLosBlocksLazy(GameState &state, std::set<int> 
 	auto &visibleBlocks = battle.visibleBlocks.at(owner);
 	auto &tileToLosBlock = battle.tileToLosBlock;
 
-	// Basically, we're checking in five directions on Z-scale, and in five directions on  XY scale
-	// Values are picked so that atan of these values give relatively even angle distributions
-
+	// Rays fanned across the vision cone (TACP.EXE 0x63100: about 76 degrees to either side of the
+	// facing) at nine angles up and down, each as long as the sight range in its direction.
 	// First value is multiplier for XY part of vector, second value is vector's Z
 	static const std::vector<Vec2<float>> zTarget = {{0.18f, 1.0f},  {1.0f, 1.0f},  {1.0f, 0.55f},
 	                                                 {1.0f, 0.18f},  {1.0f, 0.0f},  {1.0f, -0.18f},
 	                                                 {1.0f, -0.55f}, {1.0f, -1.0f}, {0.18f, -1.0f}};
-	// First value is X, second value is Y
-	static const std::vector<Vec2<float>> diagTarget = {
-	    {0.18f, 1.0f}, {0.55f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.55f}, {1.0f, 0.18f}};
-
-	// Value for the coordinate which is zero in the facing (Y if facing along X etc.)
-	static const std::vector<float> dirTarget = {-0.82f, -0.45f, 0.0f, 0.45f, 0.82f};
+	const float facingAngle = atan2f((float)facing.y, (float)facing.x);
+	const int range = sightRange();
 
 	for (int z = 0; z < 9; z++)
 	{
-		for (int xy = 0; xy < 5; xy++)
+		for (int xy = 0; xy < 9; xy++)
 		{
-			Vec3<float> targetVector;
-			if (facing.x != 0 && facing.y != 0)
-			{
-				targetVector = {(float)facing.x * diagTarget.at(xy).x * zTarget.at(z).x,
-				                (float)facing.y * diagTarget.at(xy).y * zTarget.at(z).x,
-				                zTarget.at(z).y};
-			}
-			else if (facing.x != 0)
-			{
-				targetVector = {(float)facing.x * zTarget.at(z).x,
-				                dirTarget.at(xy) * zTarget.at(z).x, zTarget.at(z).y};
-			}
-			else
-			{
-				targetVector = {dirTarget.at(xy) * zTarget.at(z).x,
-				                (float)facing.y * zTarget.at(z).x, zTarget.at(z).y};
-			}
-			targetVector = glm::normalize(targetVector) * (float)VIEW_DISTANCE;
+			float angle = facingAngle + glm::radians(-76.0f + 19.0f * xy);
+			Vec3<float> targetVector = {cosf(angle) * zTarget.at(z).x,
+			                            sinf(angle) * zTarget.at(z).x, zTarget.at(z).y};
+			targetVector = glm::normalize(targetVector);
+			// Length that reaches the sight range in the original's distance
+			float unit = (float)originalDistance({0.0f, 0.0f, 0.0f}, targetVector * 100.0f) / 100.0f;
+			targetVector *= unit > 0.0f ? (float)range / unit : (float)range / 48.0f;
 
 			auto c = map.findCollision(eyesPos, eyesPos + targetVector, mapPartSet, tileObject,
-			                           true, false, VIEW_DISTANCE, true);
+			                           true, false, (unsigned)ceilf(glm::length(targetVector)),
+			                           true);
 
 			for (auto &t : c.passedTiles)
 			{
@@ -610,21 +665,42 @@ bool BattleUnit::calculateVisionToUnit(GameState &state, BattleUnit &u)
 	auto eyesPos = getEyeLocation();
 	auto &map = *state.current_battle->map;
 
-	// Unit unconscious, we own this unit or can't see it, skip
-	if (!u.isConscious() || u.owner == owner || !isWithinVision(u.position))
+	// Unit unconscious or we own this unit, skip
+	if (!u.isConscious() || u.owner == owner)
 	{
 		return false;
 	}
-	auto target = u.tileObject->getCenter();
+	// TACP.EXE 0x72530: the line runs from the eyes to the target's eyes, and has to be shorter
+	// than the sight range. A cloaked target (0x75fa0) starts the line at 600, halving the range.
+	int range = sightRange() - (u.isCloaked() ? SIGHT_RANGE / 2 : 0);
+	auto target = u.getSightTarget();
+	if (!isWithinVision(target, range))
+	{
+		return false;
+	}
+	// 0x726c3: the unit kind 8 (the Spitter) sees units within 32 tile steps (16 tiles straight
+	// ahead) without needing a clear line
+	if (agent && agent->type.id == "AGENTTYPE_SPITTER")
+	{
+		// 0x1f1f0 again, on whole tiles
+		auto d = glm::abs((Vec3<int>)u.position - (Vec3<int>)position);
+		int across = 2 * std::max(d.x, d.y) + std::min(d.x, d.y);
+		int m = std::max(across, 2 * d.z), n = std::min(across, 2 * d.z);
+		if ((4 * m + 2 * n) / 4 <= 32)
+		{
+			return true;
+		}
+	}
 	if (u.isLarge())
 	{
 		// Offset search for large units as they can get caught up in ground
 		// that is supposed to allow units to go through it but blocks LOS
+		target = u.tileObject->getCenter();
 		auto targetvVectorDelta = glm::normalize(target - eyesPos) * 0.75f;
 		target -= targetvVectorDelta;
 	}
 	auto c = map.findCollision(eyesPos, target, mapPartSet, tileObject, true, false,
-	                           VIEW_DISTANCE / (u.isCloaked() ? 2 : 1));
+	                           sightLineRange(eyesPos, target, range));
 	if (c || c.outOfRange)
 	{
 		return false;

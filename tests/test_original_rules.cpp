@@ -1057,6 +1057,34 @@ void testEquipmentOrder(GameState &state)
 	check(lastWeapon < firstArmor, "weapons come before armour");
 }
 
+// The original's sight range and cone (TACP.EXE 0x1f1f0, 0x4ae20, 0x63100)
+void testSightRules()
+{
+	using BU = BattleUnit;
+	Vec3<float> o = {10.5f, 10.5f, 1.0f};
+	check(BU::originalDistance(o, o + Vec3<float>{24.9f, 0, 0}) < BU::SIGHT_RANGE &&
+	          BU::originalDistance(o, o + Vec3<float>{25.0f, 0, 0}) >= BU::SIGHT_RANGE,
+	      "sight reaches just under 25 tiles straight ahead");
+	check(BU::originalDistance(o, o + Vec3<float>{16.6f, 16.6f, 0}) < BU::SIGHT_RANGE &&
+	          BU::originalDistance(o, o + Vec3<float>{16.7f, 16.7f, 0}) >= BU::SIGHT_RANGE,
+	      "and just under 16.7 tiles diagonally");
+	check(BU::originalDistance(o, o + Vec3<float>{0, 0, 14.9f}) < BU::SIGHT_RANGE &&
+	          BU::originalDistance(o, o + Vec3<float>{0, 0, 15.0f}) >= BU::SIGHT_RANGE,
+	      "and 15 levels straight up");
+	check(BU::compassPoint16(1, 0) == 0 && BU::compassPoint16(1, 1) == 2 &&
+	          BU::compassPoint16(0, 1) == 4 && BU::compassPoint16(-1, 0) == 8 &&
+	          BU::compassPoint16(0, -1) == 12 && BU::compassPoint16(1, -1) == 14,
+	      "the compass has 16 points, the facings on every other one");
+	// Within 3 points of the facing: up to the slope of 4 (76 degrees)
+	auto off = [](float dx, float dy)
+	{
+		int d = std::abs(BU::compassPoint16(dx, dy) - BU::compassPoint16(1, 0));
+		return d > 8 ? 16 - d : d;
+	};
+	check(off(1.0f, 3.9f) == 3 && off(1.0f, 4.1f) == 4 && off(1.0f, -3.9f) == 3,
+	      "a unit facing east sees out to about 76 degrees either side");
+}
+
 void testExplosionSpread()
 {
 	std::cout << "Case: explosion spread\n";
@@ -1622,6 +1650,7 @@ int main(int argc, char **argv)
 	testTwoMedikits(*state);
 	testGasDoses(*state);
 	testExplosionSpread();
+	testSightRules();
 	testMarket(*state);
 	testOverheads(*state);
 	testRelations(*state);
