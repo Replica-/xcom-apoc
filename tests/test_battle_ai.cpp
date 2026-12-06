@@ -492,6 +492,27 @@ bool runFaceThreat(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 					check(!ai->faceThreat(*state, *agent, nullptr),
 					      "but not while it follows a player's order");
 					agent->aiObeyUntil = 0;
+
+					// OpenApoc's own AI: a stance change it decides on is made (it used to be
+					// taken as already under way, and never made)
+					agent->setMovementMode(MovementMode::Walking);
+					agent->setKneelingMode(KneelingMode::None);
+					AIMovement prone;
+					prone.type = AIMovement::Type::ChangeStance;
+					prone.movementMode = MovementMode::Prone;
+					prone.kneelingMode = KneelingMode::None;
+					agent->executeAIMovement(*state, prone);
+					check(agent->movement_mode == MovementMode::Prone,
+					      "an AI decision to go prone sets the unit's prone mode");
+					AIMovement kneel;
+					kneel.type = AIMovement::Type::ChangeStance;
+					kneel.movementMode = MovementMode::Walking;
+					kneel.kneelingMode = KneelingMode::Kneeling;
+					agent->executeAIMovement(*state, kneel);
+					check(agent->kneeling_mode == KneelingMode::Kneeling &&
+					          agent->movement_mode == MovementMode::Walking,
+					      "and one to kneel sets kneeling");
+					agent->setKneelingMode(KneelingMode::None);
 					return true;
 				}
 			}
@@ -1411,6 +1432,10 @@ struct SoakUnit
 	Vec3<int> pos, prevPos;
 	uint64_t posAt = 0;
 	int idleTurns = 0, idleTurnBacks = 0, rounds = 0;
+	AEquipment *held[2] = {nullptr, nullptr};
+	int heldAmmo[2] = {0, 0};
+	// Steps of the run in which it saw an enemy, and was attacking
+	int seeing = 0, attacking = 0;
 	int turns = 0, turnBacks = 0, bodyChanges = 0, bodyBacks = 0, steps = 0, stepBacks = 0,
 	    shots = 0;
 	bool firing = false, died = false;
@@ -1420,22 +1445,6 @@ void soakWatch(GameState &state, Battle &battle, std::map<UString, SoakUnit> &wa
 {
 	auto now = state.gameTime.getTicks();
 	const uint64_t soon = 2 * TICKS_PER_SECOND;
-	// Rounds fired: each new projectile counts for its firer
-	static std::set<Projectile *> seen;
-	std::set<Projectile *> live;
-	for (auto &p : battle.projectiles)
-	{
-		live.insert(p.get());
-		if (!seen.count(p.get()) && p->firerUnit)
-		{
-			auto it = watch.find(p->firerUnit.id);
-			if (it != watch.end())
-			{
-				it->second.rounds++;
-			}
-		}
-	}
-	seen = live;
 	for (auto &e : battle.units)
 	{
 		auto &u = *e.second;
@@ -1445,6 +1454,20 @@ void soakWatch(GameState &state, Battle &battle, std::map<UString, SoakUnit> &wa
 			continue;
 		}
 		auto &w = it->second;
+		// Rounds fired: the ammunition of a weapon it keeps in a hand going down. Not projectiles,
+		// as a brainsucker launcher throws its brainsucker as an item
+		int hand = 0;
+		for (auto slot : {EquipmentSlotType::RightHand, EquipmentSlotType::LeftHand})
+		{
+			auto item = u.agent->getFirstItemInSlot(slot);
+			if (item && item.get() == w.held[hand] && item->ammo < w.heldAmmo[hand])
+			{
+				w.rounds += w.heldAmmo[hand] - item->ammo;
+			}
+			w.held[hand] = item.get();
+			w.heldAmmo[hand] = item ? item->ammo : 0;
+			hand++;
+		}
 		if (w.died || u.retreated)
 		{
 			continue;
@@ -1496,13 +1519,15 @@ void soakWatch(GameState &state, Battle &battle, std::map<UString, SoakUnit> &wa
 			w.posAt = now;
 		}
 		bool firing = u.isAttacking();
+		w.seeing += u.visibleEnemies.empty() ? 0 : 1;
+		w.attacking += firing ? 1 : 0;
 		if (firing && !w.firing)
 		{
 			w.shots++;
 		}
 		w.firing = firing;
 		const char *trace = getenv("SOAK_TRACE");
-		if (trace && e.first == trace)
+		if (trace && (e.first == trace || u.agent->type->id == trace))
 		{
 			UnitAIBehavior *ai = nullptr;
 			for (auto &a : u.aiList.aiList)
@@ -1513,23 +1538,34 @@ void soakWatch(GameState &state, Battle &battle, std::map<UString, SoakUnit> &wa
 				}
 			}
 			printf("    %.1fs at %d,%d,%d facing %d,%d body %s target %s missions %d firing %d "
-			       "sees %d cover %d peek %d spot %d,%d,%d set %d hold %d\n",
+			       "sees %d cover %d peek %d spot %d,%d,%d set %d hold %d modes %d/%d prone ok "
+			       "%d kneel ok %d TU %d\n",
 			       (double)now / TICKS_PER_SECOND, pos.x, pos.y, pos.z, u.facing.x, u.facing.y,
 			       stanceName(u.current_body_state),
 			       ai && ai->currentTarget ? ai->currentTarget.id.c_str() : "-",
 			       (int)u.missions.size(), (int)firing, (int)u.visibleEnemies.size(),
 			       ai ? (int)ai->coverState : -1, ai ? (int)ai->peekState : -1, u.aiSpot.x,
-			       u.aiSpot.y, u.aiSpot.z, (int)u.aiSpotSet, ai ? ai->spotPasses : -1);
+			       u.aiSpot.y, u.aiSpot.z, (int)u.aiSpotSet, ai ? ai->spotPasses : -1,
+			       (int)u.movement_mode, (int)u.kneeling_mode,
+			       (int)u.agent->isBodyStateAllowed(BodyState::Prone),
+			       (int)u.agent->isBodyStateAllowed(BodyState::Kneeling),
+			       u.agent->modified_stats.time_units);
 			if (u.targetUnit)
 			{
 				auto tu = u.targetUnit.getSp();
 				auto right = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
-				printf("      attacking %s: can attack %d, line %d, right %s can fire %d, cover "
-				       "%d\n",
-				       u.targetUnit.id.c_str(), (int)u.canAttackUnit(state, tu),
+				printf("      %s attacking %s: can attack %d, line %d, right %s can fire %d, cover "
+				       "%d, move %d, hand %d->%d, ready %d, fire ticks %u, anim %u, may fire "
+				       "moving %d\n",
+				       e.first.c_str(), u.targetUnit.id.c_str(), (int)u.canAttackUnit(state, tu),
 				       (int)u.hasLineToUnit(tu), right ? right->type->id.c_str() : "-",
 				       right ? (int)right->canFire(state, tu->position) : -1,
-				       UnitAIBehavior::coverHeight(u));
+				       UnitAIBehavior::coverHeight(u), (int)u.current_movement_state,
+				       (int)u.current_hand_state, (int)u.target_hand_state,
+				       right ? (int)right->readyToFire : -1,
+				       right ? right->weapon_fire_ticks_remaining : 0,
+				       u.firing_animation_ticks_remaining,
+				       (int)u.agent->isFireDuringMovementStateAllowed(u.current_movement_state));
 			}
 		}
 	}
@@ -1602,6 +1638,16 @@ bool runSoak(const UString &typeId, bool turnBased)
 		w.facing = w.prevFacing = u.facing;
 		w.body = w.prevBody = u.current_body_state;
 		w.pos = w.prevPos = u.position;
+		if (getenv("SOAK_KIT") && !w.player)
+		{
+			printf("    %s %s carries:", e.first.c_str(), w.name.c_str());
+			for (auto &item : u.agent->equipment)
+			{
+				printf(" %s(%d, ammo %d%s)", item->type->id.c_str(), (int)item->equippedSlotType,
+				       item->ammo, item->payloadType ? " loaded" : "");
+			}
+			printf("\n");
+		}
 		// To compare with OpenApoc's own AI alone
 		if (getenv("SOAK_NO_BEHAVIOR"))
 		{
@@ -1691,6 +1737,11 @@ bool runSoak(const UString &typeId, bool turnBased)
 		deaths[side] += w.died ? 1 : 0;
 		turns[side] += w.turns;
 		moved[side] += w.steps > 0 ? 1 : 0;
+		if (getenv("SOAK_SIGHT") && w.seeing > 0)
+		{
+			printf("    %s %s: saw an enemy for %.1f s, attacking for %.1f s, %d rounds fired\n",
+			       e.first.c_str(), w.name.c_str(), w.seeing / 8.0, w.attacking / 8.0, w.rounds);
+		}
 		if (w.idleTurnBacks >= 3 || w.bodyBacks >= 3 || w.stepBacks >= 3)
 		{
 			printf("    %s %s: %d turns (%d standing still, %d of them back within 2 s), %d "

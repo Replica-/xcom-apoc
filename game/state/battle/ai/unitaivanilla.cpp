@@ -141,8 +141,12 @@ UnitAIVanilla::getWeaponDecision(GameState &state, BattleUnit &u, sp<AEquipment>
 		armorValue = target->agent->type->armor.at(BodyPart::Legs);
 		damageModifier = target->agent->type->damage_modifier;
 	}
-	damage =
-	    std::max(0, payload->damage_type->dealDamage(damage * 1.5f, damageModifier) - armorValue);
+	// At least 1, so a weapon that does little impact damage (a brainsucker launcher's pod, a
+	// weak gun against heavy armour) still scores: with 0, firing at an enemy in reach scored no
+	// better than nothing, and the unit ran off to get in range of a softer one instead or never
+	// fired at all. The original's units fire what they hold at their target
+	damage = std::max(
+	    1.0f, (float)(payload->damage_type->dealDamage(damage * 1.5f, damageModifier) - armorValue));
 
 	if (u.canAttackUnit(state, target, e) == WeaponStatus::NotFiring)
 	{
@@ -860,6 +864,22 @@ AIDecision UnitAIVanilla::thinkInternal(GameState &state, BattleUnit &u)
 	    (u.visibleEnemies.empty() && flagLastSeenPosition != NONE &&
 	     (!lastDecision.movement || (lastDecision.movement->type != AIMovement::Type::GetInRange &&
 	                                 lastDecision.movement->type != AIMovement::Type::Retreat)));
+
+	// 6: We are running to get in range of a target, and see an enemy we could attack from here.
+	// Running units can't aim, so without this a unit ran past enemies it could shoot until the
+	// decision's timer (a whole turn's worth of time) ran out
+	if (!reThink && lastDecision.movement &&
+	    lastDecision.movement->type == AIMovement::Type::GetInRange)
+	{
+		for (auto &e : u.visibleEnemies)
+		{
+			if (e->isConscious() && u.canAttackUnit(state, e) != WeaponStatus::NotFiring)
+			{
+				reThink = true;
+				break;
+			}
+		}
+	}
 
 	// Note: if no enemies are in sight, and we're idle, we will do nothing.
 	// This state is handled by tactical AI

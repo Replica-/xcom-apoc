@@ -164,8 +164,12 @@ bool AIMovement::inProgressInternal(BattleUnit &u)
 			// Must be still moving
 			return u.isMoving();
 		case AIMovement::Type::ChangeStance:
-			// Must be still changing stance
-			return movementMode != u.movement_mode || kneelingMode != u.kneeling_mode;
+			// The modes are set, and the body is still getting into the stance. This used to be
+			// true while the modes still differed, that is before the change was made, so
+			// BattleUnit::executeAIMovement took it as under way and never made it: the AI asked
+			// for the same stance again on every think instead of attacking
+			return movementMode == u.movement_mode && kneelingMode == u.kneeling_mode &&
+			       u.current_body_state != u.target_body_state;
 		case AIMovement::Type::Turn:
 			// Must be turning towards target facing but not yet turned
 			{
