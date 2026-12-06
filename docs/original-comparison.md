@@ -291,7 +291,9 @@ Addresses below are in UFO2P.EXE.
   - So speed 2 is real time (1.01×), speed 1 half, speed 4 double and speed 6 three times.
 - **Before:** OpenApoc added a fixed 1, 2, 4 or 6 of its ticks (a 144th of a second each) every frame, at the TargetFPS option's rate (60 by default). Normal speed ran at 0.83× real time, and the game ran faster or slower with the frame rate.
 - **Now:** `FramePacer` gives each frame `speed × 4 × 1193182 / 65536 / TargetFPS` ticks and carries the leftover fraction of a tick, so every speed runs as in the original at any frame rate. At 60 frames a second, speed 1 is 1 or 2 ticks a frame.
-- **Not changed:** the city's fast-forward is OpenApoc's own (5 game minutes a frame, until something happens), and the hidden computer turn in turn-based battles runs 16 ticks a frame.
+- **Skipped, by decision:** these still add a fixed amount of game time each frame, so they change with TargetFPS. They are left as they are on purpose.
+  - The city's fast-forward is OpenApoc's own: 5 game minutes a frame, until something happens. The original's (setting 600) is about 17 game seconds a frame.
+  - The hidden computer turn in turn-based battles runs 16 ticks a frame.
 
 ### Training and healing (0x6bec0, 0x6c020)
 
