@@ -229,6 +229,13 @@ class Vehicle : public StateObject<Vehicle>,
 	unsigned int teleportTicksAccumulated = 0;
 
 	uint64_t ticksAutoActionAvailable = 0;
+	// How long a road vehicle has been held up by traffic (not saved)
+	unsigned trafficStallTicks = 0;
+	// Whether road traffic ahead holds this road vehicle back from moving towards 'goal', as in
+	// the original game (UFO2P.EXE 0x32000, 0x32190, 0x324b0)
+	bool heldUpByTraffic(GameState &state, Vec3<float> goal) const;
+	// Where a road vehicle is drawn: in the right-hand lane of its heading (UFO2P.EXE 0xd50a0)
+	Vec3<float> laneOffset() const;
 
 	StateRef<Building> homeBuilding;
 	// Building the vehicle is currently stored inside, nullptr if it's in the city

@@ -2,6 +2,9 @@
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/city/city.h"
+#include "game/state/city/scenery.h"
+#include "game/state/rules/city/scenerytiletype.h"
+#include "game/state/tilemap/tilemap.h"
 #include "game/state/shared/doodad.h"
 #include <glm/geometric.hpp>
 #include "game/state/city/vehicle.h"
@@ -143,6 +146,133 @@ static bool test_exit_gate_blocked(sp<GameState> state)
 	return true;
 }
 
+// Road traffic as in the original (UFO2P.EXE 0xd50a0 lanes, 0x32000 queueing): vehicles drive in
+// the right-hand lane, and one waits behind another going the same way
+static bool test_road_traffic(sp<GameState> state)
+{
+	LogInfo("Testing road lanes and queueing...");
+
+	StateRef<City> cityHuman{state.get(), UString("CITYMAP_HUMAN")};
+	// A straight north-south road with road on the next tile north too
+	Vec3<int> roadTile = {-1, -1, -1};
+	for (auto &s : cityHuman->scenery)
+	{
+		auto t = s->type;
+		if (t->tile_type != SceneryTileType::TileType::Road ||
+		    t->road_type != SceneryTileType::RoadType::StraightBend || t->connection.size() < 4 ||
+		    !t->connection[0] || !t->connection[2] || t->connection[1] || t->connection[3])
+		{
+			continue;
+		}
+		auto pos = s->initialPosition;
+		auto north = pos + Vec3<int>{0, -1, 0};
+		if (!cityHuman->map->tileIsValid(north))
+		{
+			continue;
+		}
+		auto &n = cityHuman->map->getTile(north)->presentScenery;
+		if (n && n->type->tile_type == SceneryTileType::TileType::Road)
+		{
+			roadTile = pos;
+			break;
+		}
+	}
+	if (roadTile.x < 0)
+	{
+		LogError("No straight north-south road found");
+		return false;
+	}
+	StateRef<VehicleType> carType{state.get(), UString("VEHICLETYPE_POLICE_CAR")};
+	StateRef<Organisation> police{state.get(), UString("ORG_MEGAPOL")};
+	const auto centre = Vec3<float>(roadTile) + Vec3<float>{0.5f, 0.5f, 0.5f};
+	// Facing 0 is north; the leader is half a tile ahead
+	auto follower = cityHuman->placeVehicle(*state, carType, police, centre, 0.0f);
+	auto leader = cityHuman->placeVehicle(*state, carType, police,
+	                                      centre + Vec3<float>{0.0f, -0.5f, 0.0f}, 0.0f);
+	if (!follower || !leader)
+	{
+		LogError("Failed to place the cars");
+		return false;
+	}
+	const auto goal = centre + Vec3<float>{0.0f, -1.0f, 0.0f};
+	bool ok = true;
+	// Northbound traffic keeps to the east side: 4.5/32 of a tile right of the centre line
+	auto lane = follower->laneOffset();
+	if (std::abs(lane.x - 4.5f / 32.0f) > 0.001f || std::abs(lane.y) > 0.001f)
+	{
+		LogError("Expected a northbound car 4.5/32 of a tile east of the centre, got {0}", lane);
+		ok = false;
+	}
+	if (!follower->heldUpByTraffic(*state, goal))
+	{
+		LogError("Expected the car behind to wait for the one ahead");
+		ok = false;
+	}
+	if (leader->heldUpByTraffic(*state, goal + Vec3<float>{0.0f, -0.5f, 0.0f}))
+	{
+		LogError("Expected the car in front to drive on");
+		ok = false;
+	}
+	// Oncoming traffic is in the other lane
+	leader->facing = (float)M_PI;
+	if (follower->heldUpByTraffic(*state, goal))
+	{
+		LogError("Expected oncoming traffic not to hold a car up");
+		ok = false;
+	}
+	follower->die(*state, true);
+	leader->die(*state, true);
+
+	// Traffic keeps flowing: over two game minutes most road vehicles get somewhere
+	state->current_city = cityHuman;
+	state->fillOrgStartingProperty();
+	for (int minute = 0; minute < 10 && ok; minute++)
+	{
+		std::map<UString, Vec3<float>> before;
+		for (auto &v : state->vehicles)
+		{
+			if (v.second->tileObject && v.second->type->isGround() &&
+			    v.second->city == cityHuman)
+			{
+				before[v.first] = v.second->position;
+			}
+		}
+		for (int i = 0; i < 12 * 60; i++)
+		{
+			state->update(TICKS_PER_SECOND / 60);
+		}
+		int moved = 0, stayed = 0;
+		for (auto &b : before)
+		{
+			auto it = state->vehicles.find(b.first);
+			if (it == state->vehicles.end() || !it->second->tileObject)
+			{
+				continue;
+			}
+			if (glm::length(it->second->position - b.second) > 0.5f)
+			{
+				moved++;
+			}
+			else
+			{
+				stayed++;
+			}
+		}
+		LogInfo("Road traffic, 12 s: {0} moved, {1} didn't", moved, stayed);
+		if (moved + stayed >= 4 && stayed > moved)
+		{
+			LogError("Expected most road vehicles to keep moving");
+			ok = false;
+		}
+	}
+
+	if (ok)
+	{
+		LogInfo("Road traffic test passed");
+	}
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -191,6 +321,11 @@ int main(int argc, char **argv)
 	if (!test_exit_gate_blocked(state))
 	{
 		LogError("Exit gate test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_road_traffic(state))
+	{
+		LogError("Road traffic test failed");
 		return EXIT_FAILURE;
 	}
 

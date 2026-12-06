@@ -594,6 +594,93 @@ class FlyingVehicleMover : public VehicleMover
 	}
 };
 
+// The original's road routes run 4.5 / 32 of a tile right of the tile's centre line
+// (UFO2P.EXE 0xd50a0: northbound at x = 20, southbound at x = 11 of 32)
+static constexpr float ROAD_LANE_OFFSET = 4.5f / 32.0f;
+// A vehicle held up for 60 updates breaks out (0x329d0)
+static constexpr unsigned TRAFFIC_STALL_TICKS = 60 * 2 * TICKS_MULTIPLIER;
+
+Vec3<float> Vehicle::laneOffset() const
+{
+	if (!type->isGround() || type->eatsScenery || falling || sliding ||
+	    crashed || carriedByVehicle)
+	{
+		return {0.0f, 0.0f, 0.0f};
+	}
+	// The right-hand side of the heading (facing 0 is north, towards -y)
+	const auto heading = facingToXY(facing);
+	return Vec3<float>{-heading.y, heading.x, 0.0f} * ROAD_LANE_OFFSET;
+}
+
+bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
+{
+	Vec2<float> move = {goal.x - position.x, goal.y - position.y};
+	if (glm::length(move) < 0.0001f)
+	{
+		return false;
+	}
+	move = glm::normalize(move);
+	const Vec3<int> goalTile = {(int)floorf(goal.x), (int)floorf(goal.y), (int)floorf(goal.z)};
+	bool goalIsJunction = false;
+	if (city->map->tileIsValid(goalTile))
+	{
+		auto &scenery = city->map->getTile(goalTile)->presentScenery;
+		goalIsJunction = scenery && scenery->type->tile_type == SceneryTileType::TileType::Road &&
+		                 scenery->type->road_type == SceneryTileType::RoadType::Junction;
+	}
+	const float myDistance = glm::length(Vec2<float>{goal.x - position.x, goal.y - position.y});
+
+	for (auto &pair : state.vehicles)
+	{
+		auto &other = pair.second;
+		if (other.get() == this || other->city != city || !other->tileObject ||
+		    !other->type->isGround() || other->type->eatsScenery ||
+		    other->crashed || other->falling || other->sliding || other->carriedByVehicle ||
+		    std::abs(other->position.z - position.z) > 1.0f)
+		{
+			continue;
+		}
+		const Vec2<float> gap = {other->position.x - position.x, other->position.y - position.y};
+		const auto otherHeading = facingToXY(other->facing);
+		const float sameWay = glm::dot(otherHeading, move);
+		const float ahead = glm::dot(gap, move);
+		const float across = std::abs(gap.x * move.y - gap.y * move.x);
+		// Queueing (0x32000, 0x32190): one vehicle at a time in a lane, so a vehicle waits while
+		// another going the same way is within a tile ahead of it
+		if (sameWay > 0.7f && ahead > 0.0f && ahead <= 1.0f && across < 0.5f)
+		{
+			return true;
+		}
+		// Junctions (0x32190, 0x324b0): a vehicle crossing its way on the junction it is about to
+		// enter, or about to enter it first, holds it back. Opposite straights don't cross.
+		if (!goalIsJunction || sameWay < -0.7f)
+		{
+			continue;
+		}
+		const Vec3<int> otherTile = {(int)floorf(other->position.x),
+		                             (int)floorf(other->position.y),
+		                             (int)floorf(other->position.z)};
+		if (otherTile == goalTile && sameWay < 0.7f)
+		{
+			return true;
+		}
+		const Vec3<int> otherGoalTile = {(int)floorf(other->goalPosition.x),
+		                                 (int)floorf(other->goalPosition.y),
+		                                 (int)floorf(other->goalPosition.z)};
+		if (otherGoalTile == goalTile && sameWay < 0.7f && other->trafficStallTicks == 0)
+		{
+			const float otherDistance = glm::length(Vec2<float>{
+			    other->goalPosition.x - other->position.x, other->goalPosition.y - other->position.y});
+			if (otherDistance < myDistance ||
+			    (otherDistance == myDistance && other.get() < this))
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 class GroundVehicleMover : public VehicleMover
 {
   public:
@@ -695,6 +782,22 @@ class GroundVehicleMover : public VehicleMover
 			if (!vehicleTile)
 			{
 				break;
+			}
+
+			// Road traffic ahead holds it back, until it has waited the original's 60 updates;
+			// the original then turns round and finds another way (0x329d0), here it drives on
+			if (ticksToMove > 0 && vehicle.goalPosition != vehicle.position &&
+			    !state.skipTurboCalculations)
+			{
+				if (!vehicle.heldUpByTraffic(state, vehicle.goalPosition))
+				{
+					vehicle.trafficStallTicks = 0;
+				}
+				else if (vehicle.trafficStallTicks < TRAFFIC_STALL_TICKS)
+				{
+					vehicle.trafficStallTicks += ticksToMove;
+					break;
+				}
 			}
 
 			// Advance vehicle position to goal
@@ -3739,17 +3842,18 @@ void Vehicle::setPosition(const Vec3<float> &pos)
 		return;
 	}
 	this->position = pos;
+	const auto drawn = pos + laneOffset();
 	if (!this->tileObject)
 	{
 		LogError("setPosition called on vehicle with no tile object");
 	}
 	else
 	{
-		this->tileObject->setPosition(pos);
+		this->tileObject->setPosition(drawn);
 	}
 	if (this->shadowObject)
 	{
-		this->shadowObject->setPosition(pos);
+		this->shadowObject->setPosition(drawn);
 	}
 	if (this->smokeDoodad)
 	{
