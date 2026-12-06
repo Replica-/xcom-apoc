@@ -149,6 +149,7 @@
     <member>aiType</member>
     <member>immuneToFatalWounds</member>
     <member>armorKind</member>
+    <member>armorSixth</member>
     <member>infiltrationSpeed</member>
     <member>growthChance</member>
     <member>growthOptions</member>
@@ -855,6 +856,7 @@
     <member>combatRating</member>
     <member>fatalWounds</member>
     <member>naturalArmorWear</member>
+    <member>sixthArmorWear</member>
     <member>healingBodyPart</member>
     <member>isHealing</member>
     <member>woundTicksAccumulated</member>

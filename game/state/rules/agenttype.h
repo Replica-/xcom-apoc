@@ -203,6 +203,9 @@ class AgentType : public StateObject<AgentType>
 	// 0 wears armour items, 1 has natural armour and limbs, 2 has natural armour and no limbs.
 	// Types below 2 take at most a third of their health from a hit to a leg or an arm.
 	int armorKind = 0;
+	// The natural armour of the sixth slot, which only types without limbs (armorKind 2) have
+	// (the agent type record's sixth armour word, TACP.EXE 0x1fefe)
+	int armorSixth = 0;
 
 	// Units of these types freeze where others would panic and run (TACP.EXE 0xb1548: the
 	// original's battle types 1, 5, 12 and 21; 21 is the base turret, which TACP.EXE 0x243d9

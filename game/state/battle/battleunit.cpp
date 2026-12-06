@@ -1925,8 +1925,9 @@ void BattleUnit::applyDamageDirect(GameState &state, int damage, bool generateFa
 }
 
 void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType> damageType,
-                              BodyPart bodyPart)
+                              BodyPart bodyPart, bool sixthSlot)
 {
+	sixthSlot = sixthSlot && agent->type->armorKind == 2;
 	// As in the original game (TACP.EXE 0x5fea0): shields and armour only reduce the hit and don't
 	// wear down; worn armour counts at its full value; the unit's own modifier scales what's left
 	// (natural armour's units twice), and stun builds up to at most 255
@@ -1942,7 +1943,8 @@ void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType>
 			damage = damage < shield->ammo ? 0 : damage - shield->ammo;
 		}
 	}
-	if (auto armor = agent->getArmor(bodyPart))
+	auto armor = sixthSlot ? nullptr : agent->getArmor(bodyPart);
+	if (armor)
 	{
 		damage = damageType->dealDamage(damage, armor->type->damage_modifier);
 		damage = damage > armor->type->armor ? damage - armor->type->armor : 0;
@@ -1950,7 +1952,9 @@ void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType>
 	else
 	{
 		const int naturalArmor =
-		    std::max(0, agent->type->armor.at(bodyPart) - naturalArmorWear[bodyPart]);
+		    sixthSlot
+		        ? std::max(0, agent->type->armorSixth - sixthArmorWear)
+		        : std::max(0, agent->type->armor.at(bodyPart) - naturalArmorWear[bodyPart]);
 		if (naturalArmor > 0)
 		{
 			damage = damageType->dealDamage(damage, agent->type->damage_modifier);
@@ -1970,9 +1974,25 @@ void BattleUnit::applyStunHit(GameState &state, int damage, StateRef<DamageType>
 	}
 }
 
-bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
-                             BodyPart bodyPart, DamageSource source, StateRef<BattleUnit> attacker)
+bool BattleUnit::pickBlastSlot(GameState &state, BodyPart &part) const
 {
+	const int slot = randBoundsInclusive(state.rng, 0, agent->type->armorKind == 2 ? 5 : 4);
+	part = slot == 5 ? BodyPart::Body : (BodyPart)slot;
+	return slot == 5;
+}
+
+bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
+                             BodyPart bodyPart, DamageSource source, StateRef<BattleUnit> attacker,
+                             bool sixthSlot)
+{
+	// Only a unit without limbs has a sixth slot (TACP.EXE 0x9be20); its wounds are kept with the
+	// body's here
+	sixthSlot = sixthSlot && agent->type->armorKind == 2;
+	if (sixthSlot)
+	{
+		bodyPart = BodyPart::Body;
+	}
+
 	// A gas dose every second is not a hit, so it makes no hit sound
 	if (damageType->doesImpactDamage() && source != DamageSource::Gas)
 	{
@@ -2027,7 +2047,7 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 
 	if (damageType->effectType == DamageType::EffectType::Stun)
 	{
-		applyStunHit(state, damage, damageType, bodyPart);
+		applyStunHit(state, damage, damageType, bodyPart, sixthSlot);
 		return false;
 	}
 
@@ -2062,10 +2082,15 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 	}
 
 	// Find out armor type
-	auto armor = agent->getArmor(bodyPart);
+	auto armor = sixthSlot ? nullptr : agent->getArmor(bodyPart);
 	int armorValue = 0;
 	StateRef<DamageModifier> damageModifier;
-	if (armor)
+	if (sixthSlot)
+	{
+		armorValue = std::max(0, agent->type->armorSixth - sixthArmorWear);
+		damageModifier = agent->type->damage_modifier;
+	}
+	else if (armor)
 	{
 		armorValue = armor->armor;
 		damageModifier = armor->type->damage_modifier;
@@ -2134,6 +2159,10 @@ bool BattleUnit::applyDamage(GameState &state, int power, StateRef<DamageType> d
 				{
 					armor->armor -= wear;
 				}
+			}
+			else if (sixthSlot)
+			{
+				sixthArmorWear += std::min(wear, armorValue);
 			}
 			else
 			{
@@ -4836,17 +4865,12 @@ void BattleUnit::applyEnzymeEffect(GameState &state)
 		}
 	}
 
-	// The body: every body part takes an Entropy Pod's hit (TACP.EXE 0x22578), a sixth part of a
-	// unit without limbs on the body
+	// The body: every body part takes an Entropy Pod's hit (TACP.EXE 0x22578), and the sixth slot
+	// of a unit without limbs too
 	if (damage > 0)
 	{
 		StateRef<AEquipmentType> pod = {&state, "AEQUIPMENTTYPE_ENTROPY_POD"};
-		auto parts = partOrder;
-		if (agent->type->armorKind == 2)
-		{
-			parts.push_back(BodyPart::Body);
-		}
-		for (auto part : parts)
+		for (auto part : partOrder)
 		{
 			if (isDead())
 			{
@@ -4854,6 +4878,11 @@ void BattleUnit::applyEnzymeEffect(GameState &state)
 			}
 			applyDamage(state, pod->damage, pod->damage_type, part, DamageSource::Debuff,
 			            enzymeAttacker);
+		}
+		if (agent->type->armorKind == 2 && !isDead())
+		{
+			applyDamage(state, pod->damage, pod->damage_type, BodyPart::Body,
+			            DamageSource::Debuff, enzymeAttacker, true);
 		}
 	}
 

@@ -249,6 +249,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	std::map<BodyPart, int> fatalWounds;
 	// How much of its type's natural armour each body part has lost in this battle
 	std::map<BodyPart, int> naturalArmorWear;
+	// Wear on the sixth natural armour slot of a unit without limbs
+	int sixthArmorWear = 0;
 	// Which body part is medikit used on
 	BodyPart healingBodyPart = BodyPart::Body;
 	// Is using a medikit
@@ -783,10 +785,13 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Returns true if sound and doodad were handled by it
 	bool applyDamage(GameState &state, int power, StateRef<DamageType> damageType,
 	                 BodyPart bodyPart, DamageSource source,
-	                 StateRef<BattleUnit> attacker = nullptr);
+	                 StateRef<BattleUnit> attacker = nullptr, bool sixthSlot = false);
+	// A random armour slot for a blast or the enzyme: one of five, or one of six for a unit
+	// without limbs (TACP.EXE 0x7d5de). Returns whether it's the sixth, with 'part' unused.
+	bool pickBlastSlot(GameState &state, BodyPart &part) const;
 	// A stun hit of the given damage (already rolled), through shield and armour
 	void applyStunHit(GameState &state, int damage, StateRef<DamageType> damageType,
-	                  BodyPart bodyPart);
+	                  BodyPart bodyPart, bool sixthSlot = false);
 	// Apply damage directly (after all calculations)
 	void applyDamageDirect(GameState &state, int damage, bool generateFatalWounds,
 	                       BodyPart fatalWoundPart, int stunPower,

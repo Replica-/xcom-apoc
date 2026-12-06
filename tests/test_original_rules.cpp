@@ -28,7 +28,9 @@
 #include "game/state/gamestate.h"
 #include "game/state/rules/aequipmenttype.h"
 #include "game/state/rules/agenttype.h"
+#include "game/state/rules/battle/battlecommonsamplelist.h"
 #include "game/state/rules/battle/battlemap.h"
+#include "game/state/rules/battle/damage.h"
 #include "game/state/rules/battle/battlemapsector.h"
 #include "game/state/rules/battle/battlemaptileset.h"
 #include "game/state/rules/city/facilitytype.h"
@@ -948,6 +950,54 @@ void testTwoMedikits(GameState &state)
 	      "one medikit treats one body part");
 	state.current_battle = previousBattle;
 	agent->modified_stats.health = 0;
+}
+
+void testSixthArmourSlot(GameState &state)
+{
+	std::cout << "Case: the sixth armour slot of units without limbs\n";
+	// TACP.EXE 0x1fefe copies six armour words into the unit; units without limbs (armour kind 2)
+	// use the sixth, which a blast hits one time in six (0x7d5de). The Multiworm's is 3.
+	StateRef<AgentType> multiwormType = {&state, "AGENTTYPE_MULTIWORM"};
+	check(multiwormType->armorSixth == 3, "the Multiworm's sixth armour slot is 3");
+
+	auto makeUnit = [&state](const char *type, const char *id)
+	{
+		auto agent =
+		    state.agent_generator.createAgent(state, state.getAliens(), {&state, type});
+		agent->current_stats.health = agent->modified_stats.health = 1000;
+		auto unit = mksp<BattleUnit>();
+		unit->agent = agent;
+		unit->id = id;
+		unit->genericHitSounds = state.battle_common_sample_list->genericHitSounds;
+		state.current_battle->units[unit->id] = unit;
+		return unit;
+	};
+	auto previousBattle = state.current_battle;
+	state.current_battle = mksp<Battle>();
+	state.current_battle->mode = Battle::Mode::RealTime;
+	auto worm = makeUnit("AGENTTYPE_MULTIWORM", "BATTLEUNIT_SIXTH_WORM");
+	auto skeletoid = makeUnit("AGENTTYPE_SKELETOID", "BATTLEUNIT_SIXTH_SKELETOID");
+
+	int wormSixth = 0, skeletoidSixth = 0;
+	for (int i = 0; i < 600; i++)
+	{
+		BodyPart part;
+		wormSixth += worm->pickBlastSlot(state, part) ? 1 : 0;
+		skeletoidSixth += skeletoid->pickBlastSlot(state, part) ? 1 : 0;
+	}
+	check(wormSixth > 50 && wormSixth < 150, "a blast hits a Multiworm's sixth slot about 1 in 6");
+	check(skeletoidSixth == 0, "a unit with limbs has no sixth slot");
+
+	// A hit there wears the sixth slot's armour, not the body's
+	worm->applyDamage(state, 40, {&state, "DAMAGETYPE_EXPLOSIVE"}, BodyPart::Body,
+	                  DamageSource::Blast, nullptr, true);
+	check(worm->sixthArmorWear > 0 && worm->naturalArmorWear[BodyPart::Body] == 0 &&
+	          worm->agent->getHealth() < 1000,
+	      "a blast on the sixth slot wears its armour and hurts the unit");
+
+	state.current_battle = previousBattle;
+	worm->agent->modified_stats.health = 0;
+	skeletoid->agent->modified_stats.health = 0;
 }
 
 void testGasDoses(GameState &state)
@@ -2134,6 +2184,7 @@ int main(int argc, char **argv)
 	testEquipmentOrder(*state);
 	testTwoMedikits(*state);
 	testGasDoses(*state);
+	testSixthArmourSlot(*state);
 	testExplosionSpread();
 	testSightRules();
 	testTargetScore();

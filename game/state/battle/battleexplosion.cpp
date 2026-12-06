@@ -159,13 +159,15 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 				}
 				affectedUnits.insert(u);
 				// As in the original game (TACP.EXE 0x7d4e1-0x7d684): a blast hits a random body
-				// part, and a plain explosive blast deals its strength without a roll
-				const auto bodyPart = (BodyPart)randBoundsInclusive(state.rng, 0, 4);
+				// part (one of six for a unit without limbs, 0x7d5de), and a plain explosive blast
+				// deals its strength without a roll
+				BodyPart bodyPart;
+				const bool sixthSlot = u->pickBlastSlot(state, bodyPart);
 				u->applyDamage(state, damage, damageType, bodyPart,
 				               damageType->effectType == DamageType::EffectType::None
 				                   ? DamageSource::Blast
 				                   : DamageSource::Impact,
-				               ownerUnit);
+				               ownerUnit, sixthSlot);
 				// As in the original game (TACP.EXE 0x7d656): a blast over 8 also deals a
 				// stun hit of an eighth of its power, through shield and armour, to a unit it
 				// didn't kill
@@ -173,7 +175,8 @@ void BattleExplosion::damage(GameState &state, const TileMap &map, Vec3<int> pos
 				    damageType->effectType == DamageType::EffectType::None && damage > 8 &&
 				    !u->isDead())
 				{
-					u->applyStunHit(state, damage / 8, {&state, "DAMAGETYPE_STUN"}, bodyPart);
+					u->applyStunHit(state, damage / 8, {&state, "DAMAGETYPE_STUN"}, bodyPart,
+					                sixthSlot);
 				}
 			}
 			else if (obj->getType() == TileObject::Type::Item)
