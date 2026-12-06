@@ -1134,11 +1134,25 @@ void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &select
 std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destination,
                                             const GroundVehicleTileHelper &canEnterTile
                                             [[maybe_unused]],
-                                            bool approachOnly [[maybe_unused]], bool, bool, bool)
+                                            bool approachOnly [[maybe_unused]], bool, bool, bool,
+                                            Vec3<int> avoidFirstStep)
 {
 	int originID = getRoadSegmentID(origin);
 	int destinationID = getRoadSegmentID(destination);
 	auto &originSeg = roadSegments[originID];
+	// Whether a path from the origin starts by going to the tile it must avoid
+	auto startsBadly = [&avoidFirstStep](const std::list<Vec3<int>> &path, Vec3<int> after)
+	{
+		if (avoidFirstStep.x < 0)
+		{
+			return false;
+		}
+		if (path.size() >= 2)
+		{
+			return *std::next(path.begin()) == avoidFirstStep;
+		}
+		return after == avoidFirstStep;
+	};
 
 	//
 	// Quick checks before we begin
@@ -1154,7 +1168,7 @@ std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destinat
 	if (originID == destinationID)
 	{
 		auto path = originSeg.findPath(origin, destination);
-		if (path.back() == destination)
+		if (path.back() == destination && !startsBadly(path, destination))
 		{
 			return path;
 		}
@@ -1191,7 +1205,8 @@ std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destinat
 			auto nextSeg = roadSegments[originSeg.connections[0]];
 			int intoConnect = nextSeg.length == 1 || nextSeg.connections[0] == originID ? 0 : 1;
 			// Entrance intact
-			if (nextSeg.getIntactByConnectID(intoConnect))
+			if (nextSeg.getIntactByConnectID(intoConnect) &&
+			    !startsBadly(pathToFront, nextSeg.getByConnectID(intoConnect)))
 			{
 				auto intoTile = nextSeg.getByConnectID(intoConnect);
 				auto secondNode = new RoadSegmentNode(
@@ -1212,7 +1227,8 @@ std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destinat
 			auto nextSeg = roadSegments[originSeg.connections[1]];
 			int intoConnect = nextSeg.length == 1 || nextSeg.connections[0] == originID ? 0 : 1;
 			// Entrance intact
-			if (nextSeg.getIntactByConnectID(intoConnect))
+			if (nextSeg.getIntactByConnectID(intoConnect) &&
+			    !startsBadly(pathToBack, nextSeg.getByConnectID(intoConnect)))
 			{
 				auto intoTile = nextSeg.getByConnectID(intoConnect);
 				auto secondNode = new RoadSegmentNode(

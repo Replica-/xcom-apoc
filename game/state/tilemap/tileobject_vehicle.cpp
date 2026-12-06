@@ -243,12 +243,18 @@ Vec3<float> TileObjectVehicle::getPosition() const
 		LogError("Called with no owning vehicle object");
 		return {0, 0, 0};
 	}
-	return v->getPosition();
+	return v->getPosition() + drawnOffset;
 }
 
 void TileObjectVehicle::setPosition(Vec3<float> newPosition)
 {
 	auto v = this->getVehicle();
+	drawnOffset = newPosition - v->getPosition();
+	// Anything far off is a placement before the vehicle's own position was set, not a lane
+	if (glm::length(drawnOffset) > 1.0f)
+	{
+		drawnOffset = {0.0f, 0.0f, 0.0f};
+	}
 	auto vtype = v->type;
 	auto facing = vtype->getVoxelMapFacing(v->facing);
 	auto size = vtype->size.at(facing);

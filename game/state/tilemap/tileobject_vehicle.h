@@ -33,6 +33,9 @@ class TileObjectVehicle : public TileObject
   private:
 	friend class TileMap;
 	wp<Vehicle> vehicle;
+	// How far from the vehicle's own position it was last placed: a road vehicle is drawn in its
+	// lane or along its route, so it's seen, picked and hit there
+	Vec3<float> drawnOffset = {0.0f, 0.0f, 0.0f};
 
 	TileObjectVehicle(TileMap &map, sp<Vehicle> vehicle);
 };

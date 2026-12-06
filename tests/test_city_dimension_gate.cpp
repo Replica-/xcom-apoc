@@ -2,9 +2,11 @@
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/city/city.h"
+#include "game/state/city/roadroutes.h"
 #include "game/state/city/scenery.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_vehicle.h"
 #include "game/state/shared/doodad.h"
 #include <glm/geometric.hpp>
 #include "game/state/city/vehicle.h"
@@ -273,6 +275,220 @@ static bool test_road_traffic(sp<GameState> state)
 	return ok;
 }
 
+static bool isRoad(StateRef<City> &city, Vec3<int> tile, SceneryTileType::RoadType *roadType)
+{
+	if (!city->map->tileIsValid(tile))
+	{
+		return false;
+	}
+	auto &s = city->map->getTile(tile)->presentScenery;
+	if (!s || s->type->tile_type != SceneryTileType::TileType::Road)
+	{
+		return false;
+	}
+	if (roadType)
+	{
+		*roadType = s->type->road_type;
+	}
+	return true;
+}
+
+// The original's road routes (UFO2P.EXE 0xd6a00): curves through turns, slowing for them, and
+// turning round after waiting too long on a straight road (0x329d0)
+static bool test_road_routes(sp<GameState> state)
+{
+	LogInfo("Testing road routes...");
+	auto routes = RoadRoutes::get();
+	if (!routes)
+	{
+		LogError("Road routes not read from ufo2p.exe");
+		return false;
+	}
+	bool ok = true;
+	// Northbound straight: in the lane 4.5/32 east of the centre line, no speed limit
+	const auto &straight = routes->route(2, 0);
+	for (auto &p : straight.points)
+	{
+		if (std::abs(p.offset.x - 20.5f / 32.0f) > 0.001f || std::abs(p.facing) > 0.001f)
+		{
+			LogError("Expected the northbound route at x 20.5/32 facing north, got {0} {1}",
+			         p.offset, p.facing);
+			ok = false;
+			break;
+		}
+	}
+	if (straight.turnSpeed != 0 || routes->route(0, 0).turnSpeed != 2 ||
+	    routes->route(2, 1).turnSpeed != 3 || routes->route(2, 3).turnSpeed != 3)
+	{
+		LogError("Unexpected turn speeds {0} {1} {2} {3}", straight.turnSpeed,
+		         routes->route(0, 0).turnSpeed, routes->route(2, 1).turnSpeed,
+		         routes->route(2, 3).turnSpeed);
+		ok = false;
+	}
+
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	StateRef<VehicleType> carType{state.get(), UString("VEHICLETYPE_POLICE_CAR")};
+	StateRef<Organisation> police{state.get(), UString("ORG_MEGAPOL")};
+	auto rest = [&city](Vec3<int> tile) { return city->map->getTile(tile)->getRestingPosition(); };
+
+	// A junction with straight road two tiles south of it and road east of it
+	Vec3<int> junction = {-1, -1, -1};
+	for (auto &s : city->scenery)
+	{
+		if (s->type->tile_type != SceneryTileType::TileType::Road ||
+		    s->type->road_type != SceneryTileType::RoadType::Junction)
+		{
+			continue;
+		}
+		auto pos = s->initialPosition;
+		SceneryTileType::RoadType south = {}, south2 = {};
+		if (isRoad(city, pos + Vec3<int>{0, 1, 0}, &south) &&
+		    isRoad(city, pos + Vec3<int>{0, 2, 0}, &south2) &&
+		    isRoad(city, pos + Vec3<int>{1, 0, 0}, nullptr) &&
+		    south == SceneryTileType::RoadType::StraightBend &&
+		    rest(pos).z == rest(pos + Vec3<int>{0, 1, 0}).z &&
+		    rest(pos).z == rest(pos + Vec3<int>{1, 0, 0}).z)
+		{
+			junction = pos;
+			break;
+		}
+	}
+	if (junction.x < 0)
+	{
+		LogError("No junction with road to the south and east found");
+		return false;
+	}
+	const Vec3<int> before = junction + Vec3<int>{0, 1, 0};
+	const Vec3<int> east = junction + Vec3<int>{1, 0, 0};
+	auto car = city->placeVehicle(*state, carType, police, rest(before + Vec3<int>{0, 1, 0}), 0.0f);
+	if (!car)
+	{
+		LogError("Failed to place the car");
+		return false;
+	}
+	// It drives north onto the tile before the junction, heading for the junction, then east
+	car->goalPosition = rest(junction);
+	car->goalWaypoints = {rest(east)};
+	car->setPosition(rest(before + Vec3<int>{0, 1, 0}));
+	car->setPosition(rest(before) + Vec3<float>{0.0f, 0.25f, 0.0f});
+	auto drawn = car->tileObject->getPosition();
+	if (car->roadEntrySide != 2 || std::abs(drawn.x - (before.x + 20.5f / 32.0f)) > 0.01f ||
+	    std::abs(car->roadFacing) > 0.001f)
+	{
+		LogError("Expected the car in the northbound lane, got side {0} at {1} facing {2}",
+		         car->roadEntrySide, drawn, car->roadFacing);
+		ok = false;
+	}
+	if (car->roadSpeedLimit() != 3)
+	{
+		LogError("Expected the car to slow to 3 before turning at the junction, got {0}",
+		         car->roadSpeedLimit());
+		ok = false;
+	}
+	car->goalWaypoints = {rest(junction + Vec3<int>{0, -1, 0})};
+	if (car->roadSpeedLimit() != 0)
+	{
+		LogError("Expected no speed limit going straight over the junction, got {0}",
+		         car->roadSpeedLimit());
+		ok = false;
+	}
+	// On the junction, turning right: the original's right-turn curve, at its speed
+	car->goalWaypoints = {rest(east)};
+	car->setPosition(rest(junction) + Vec3<float>{0.0f, 0.1f, 0.0f});
+	drawn = car->tileObject->getPosition();
+	const auto expected = routes->route(2, 1).at(0.4f);
+	if (car->roadSpeedLimit() != routes->route(2, 1).turnSpeed ||
+	    glm::length(Vec2<float>{drawn.x - (float)junction.x, drawn.y - (float)junction.y} -
+	                expected.offset) > 0.01f ||
+	    std::abs(car->roadFacing - expected.facing) > 0.001f)
+	{
+		LogError("Expected the car on the right-turn route at {0}, got {1} facing {2}, limit {3}",
+		         expected.offset, drawn, car->roadFacing, car->roadSpeedLimit());
+		ok = false;
+	}
+	car->die(*state, true);
+
+	// Turning round: a car waiting behind one that doesn't move turns round after 60 updates
+	Vec3<int> road = {-1, -1, -1};
+	for (auto &s : city->scenery)
+	{
+		auto t = s->type;
+		if (t->tile_type != SceneryTileType::TileType::Road ||
+		    t->road_type != SceneryTileType::RoadType::StraightBend || t->connection.size() < 4 ||
+		    !t->connection[0] || !t->connection[2] || t->connection[1] || t->connection[3])
+		{
+			continue;
+		}
+		auto pos = s->initialPosition;
+		if (isRoad(city, pos + Vec3<int>{0, -1, 0}, nullptr) &&
+		    rest(pos).z == rest(pos + Vec3<int>{0, -1, 0}).z)
+		{
+			road = pos;
+			break;
+		}
+	}
+	if (road.x < 0)
+	{
+		LogError("No straight north-south road found");
+		return false;
+	}
+	const Vec3<int> ahead = road + Vec3<int>{0, -1, 0};
+	auto follower = city->placeVehicle(*state, carType, police, rest(road), 0.0f);
+	auto blocker = city->placeVehicle(*state, carType, police, rest(ahead), 0.0f);
+	if (!follower || !blocker)
+	{
+		LogError("Failed to place the cars");
+		return false;
+	}
+	follower->setPosition(rest(road) + Vec3<float>{0.0f, 1.0f, 0.0f});
+	follower->setPosition(rest(road) + Vec3<float>{0.0f, 0.3f, 0.0f});
+	follower->goalPosition = follower->position;
+	follower->setMission(*state, VehicleMission::gotoLocation(*state, *follower, ahead));
+	bool turned = false;
+	int updates = 0;
+	for (; updates < 200 && !turned; updates++)
+	{
+		follower->update(*state, 2 * TICKS_MULTIPLIER);
+		turned = follower->roadTurnRoundTile == road;
+	}
+	if (!turned)
+	{
+		LogError("Expected the car held up behind a standing car to turn round");
+		ok = false;
+	}
+	else if (updates < 60)
+	{
+		LogError("Expected the car to wait 60 updates before turning round, it waited {0}",
+		         updates);
+		ok = false;
+	}
+	else
+	{
+		LogInfo("Turned round after {0} updates", updates);
+		// It then drives off the way it came, not back into the queue
+		bool leftSouth = false;
+		for (int i = 0; i < 300 && !leftSouth; i++)
+		{
+			follower->update(*state, 2 * TICKS_MULTIPLIER);
+			leftSouth = follower->position.y >= road.y + 1.0f;
+		}
+		if (!leftSouth)
+		{
+			LogError("Expected the car to drive off south after turning round, it is at {0}",
+			         follower->position);
+			ok = false;
+		}
+	}
+	follower->die(*state, true);
+	blocker->die(*state, true);
+
+	if (ok)
+	{
+		LogInfo("Road routes test passed");
+	}
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -321,6 +537,11 @@ int main(int argc, char **argv)
 	if (!test_exit_gate_blocked(state))
 	{
 		LogError("Exit gate test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_road_routes(state))
+	{
+		LogError("Road routes test failed");
 		return EXIT_FAILURE;
 	}
 	if (!test_road_traffic(state))

@@ -170,12 +170,14 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 
 	// Pathfinding functions
 
-	// Find shortest path, using road segments as a guide if going far
+	// Find shortest path, using road segments as a guide if going far. With 'avoidFirstStep' set
+	// (x 0 or more), a path starting on a road doesn't take that tile as its first step.
 	std::list<Vec3<int>> findShortestPath(Vec3<int> origin, Vec3<int> destination,
 	                                      const GroundVehicleTileHelper &canEnterTile,
 	                                      bool approachOnly = false, bool ignoreStaticUnits = false,
 	                                      bool ignoreMovingUnits = true,
-	                                      bool ignoreAllUnits = false);
+	                                      bool ignoreAllUnits = false,
+	                                      Vec3<int> avoidFirstStep = {-1, -1, -1});
 
 	// Move a group of vehicles in formation
 	void groupMove(GameState &state, std::list<StateRef<Vehicle>> &selectedVehicles,

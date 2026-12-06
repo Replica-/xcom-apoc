@@ -2791,10 +2791,27 @@ void VehicleMission::setPathTo(GameState &state, Vehicle &v, Vec3<int> target, i
 	switch (v.type->type)
 	{
 		case VehicleType::Type::Road:
+		{
+			// A vehicle that has just turned round in traffic plans its new way facing back, so
+			// not through the tile it turned away from (UFO2P.EXE 0x329d0), if there is a way
+			Vec3<int> avoid = {-1, -1, -1};
+			if (v.roadAvoidFrom == position)
+			{
+				avoid = v.roadAvoidStep;
+				v.roadAvoidFrom = {-1, -1, -1};
+				v.roadAvoidStep = {-1, -1, -1};
+			}
 			path = v.city->findShortestPath(position, target,
-			                                GroundVehicleTileHelper{*v.city->map, v});
+			                                GroundVehicleTileHelper{*v.city->map, v}, false,
+			                                false, true, false, avoid);
+			if (avoid.x >= 0 && (path.empty() || path.back() != target))
+			{
+				path = v.city->findShortestPath(position, target,
+				                                GroundVehicleTileHelper{*v.city->map, v});
+			}
 			distance = GroundVehicleTileHelper::getDistanceStatic(position, target);
 			break;
+		}
 		case VehicleType::Type::ATV:
 			path = v.city->map->findShortestPath(position, target, maxIterations,
 			                                     GroundVehicleTileHelper{*v.city->map, v});

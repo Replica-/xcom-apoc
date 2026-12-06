@@ -237,6 +237,33 @@ class Vehicle : public StateObject<Vehicle>,
 	// Where a road vehicle is drawn: in the right-hand lane of its heading (UFO2P.EXE 0xd50a0)
 	Vec3<float> laneOffset() const;
 
+	// The original's road routes (UFO2P.EXE 0xd6a00; none of this is saved). The tile the vehicle
+	// is on, the side it came onto it by, and the tile it is turning round on, if any.
+	Vec3<int> roadTile = {-1, -1, -1};
+	int roadEntrySide = -1;
+	Vec3<int> roadTurnRoundTile = {-1, -1, -1};
+	// The facing the vehicle is drawn with on a road route, or below 0 when it has none
+	float roadFacing = -1.0f;
+	// After turning round, the first path planned from 'roadAvoidFrom' must not go to
+	// 'roadAvoidStep' first (the original plans its new way facing back, 0x329d0)
+	Vec3<int> roadAvoidFrom = {-1, -1, -1};
+	Vec3<int> roadAvoidStep = {-1, -1, -1};
+	// The tiles a road vehicle will drive through, starting with the one it is on; empty if it
+	// isn't a road vehicle on the move
+	std::vector<Vec3<int>> roadTilesAhead(size_t count) const;
+	// The side a road vehicle leaves 'tile' by, given the tile after it ('next', or {-1,-1,-1}
+	// when unknown) and the side it came onto it by
+	int roadExitSide(Vec3<int> tile, int entrySide, Vec3<int> next) const;
+	// The original's speed limit for the vehicle's road route here or on the next tile (0x34049),
+	// or 0 for none
+	int roadSpeedLimit() const;
+	// Where the vehicle is drawn when it is at 'pos', and with which facing (below 0 to keep its
+	// own): along the original's route across a flat road tile, or in its lane otherwise
+	Vec3<float> roadDrawPosition(Vec3<float> pos, float &drawFacing) const;
+	// Turns a road vehicle that has been held up too long round on the spot, as the original
+	// does on a straight road (0x329d0); false if it can't here
+	bool turnRoundInTraffic(GameState &state);
+
 	StateRef<Building> homeBuilding;
 	// Building the vehicle is currently stored inside, nullptr if it's in the city
 	StateRef<Building> currentBuilding;

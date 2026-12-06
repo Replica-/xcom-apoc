@@ -42,6 +42,7 @@ set (GAMESTATE_SOURCE_FILES
 	city/economyinfo.cpp
 	city/facility.cpp
 	city/research.cpp
+	city/roadroutes.cpp
 	city/scenery.cpp
 	city/vehicle.cpp
 	city/vehiclemission.cpp
@@ -131,6 +132,7 @@ set (GAMESTATE_HEADER_FILES
 	city/economyinfo.h
 	city/facility.h
 	city/research.h
+	city/roadroutes.h
 	city/scenery.h
 	city/vehicle.h
 	city/vehiclemission.h

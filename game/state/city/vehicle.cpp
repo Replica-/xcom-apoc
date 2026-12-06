@@ -11,6 +11,7 @@
 #include "game/state/city/base.h"
 #include "game/state/city/building.h"
 #include "game/state/city/city.h"
+#include "game/state/city/roadroutes.h"
 #include "game/state/city/scenery.h"
 #include "game/state/city/vehiclemission.h"
 #include "game/state/city/vequipment.h"
@@ -597,7 +598,7 @@ class FlyingVehicleMover : public VehicleMover
 // The original's road routes run 4.5 / 32 of a tile right of the tile's centre line
 // (UFO2P.EXE 0xd50a0: northbound at x = 20, southbound at x = 11 of 32)
 static constexpr float ROAD_LANE_OFFSET = 4.5f / 32.0f;
-// A vehicle held up for 60 updates breaks out (0x329d0)
+// A vehicle held up for 60 updates turns round, where it can (0x329d0)
 static constexpr unsigned TRAFFIC_STALL_TICKS = 60 * 2 * TICKS_MULTIPLIER;
 
 Vec3<float> Vehicle::laneOffset() const
@@ -679,6 +680,208 @@ bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
 		}
 	}
 	return false;
+}
+
+namespace
+{
+// Whether a road vehicle follows the original's road routes (the Overspawn walks on its own)
+bool drivesRoadRoutes(const Vehicle &v)
+{
+	return v.type->isGround() && !v.type->eatsScenery && !v.falling && !v.sliding &&
+	       !v.crashed && !v.carriedByVehicle && v.city && v.tileObject;
+}
+
+// Whether a tile holds a road, and whether that road is a junction
+bool isRoadTile(TileMap &map, Vec3<int> tile, bool *junction = nullptr)
+{
+	if (tile.x < 0 || !map.tileIsValid(tile))
+	{
+		return false;
+	}
+	auto &scenery = map.getTile(tile)->presentScenery;
+	if (!scenery || scenery->type->tile_type != SceneryTileType::TileType::Road)
+	{
+		return false;
+	}
+	if (junction)
+	{
+		*junction = scenery->type->road_type == SceneryTileType::RoadType::Junction;
+	}
+	return true;
+}
+
+Vec3<int> tileOf(Vec3<float> pos)
+{
+	return {(int)floorf(pos.x), (int)floorf(pos.y), (int)floorf(pos.z)};
+}
+
+const Vec3<int> NO_TILE = {-1, -1, -1};
+} // namespace
+
+std::vector<Vec3<int>> Vehicle::roadTilesAhead(size_t count) const
+{
+	std::vector<Vec3<int>> tiles;
+	if (!drivesRoadRoutes(*this) || count == 0)
+	{
+		return tiles;
+	}
+	tiles.push_back(tileOf(position));
+	auto add = [&tiles, count](Vec3<int> tile)
+	{
+		if (tiles.size() < count && tile != tiles.back())
+		{
+			tiles.push_back(tile);
+		}
+	};
+	add(tileOf(goalPosition));
+	for (auto &waypoint : goalWaypoints)
+	{
+		add(tileOf(waypoint));
+	}
+	if (!missions.empty())
+	{
+		for (auto &step : missions.front().currentPlannedPath)
+		{
+			add(step);
+		}
+	}
+	return tiles;
+}
+
+int Vehicle::roadExitSide(Vec3<int> tile, int entrySide, Vec3<int> next) const
+{
+	const int side = next.x >= 0 ? RoadRoutes::sideOf(tile, next) : -1;
+	if (side >= 0)
+	{
+		return side;
+	}
+	if (entrySide < 0)
+	{
+		return -1;
+	}
+	// Turning round on this tile, or going straight on as far as is known
+	return tile == roadTurnRoundTile ? entrySide : RoadRoutes::opposite(entrySide);
+}
+
+int Vehicle::roadSpeedLimit() const
+{
+	auto routes = RoadRoutes::get();
+	if (!routes || roadEntrySide < 0 || goalPosition.z != position.z)
+	{
+		return 0;
+	}
+	const auto ahead = roadTilesAhead(3);
+	if (ahead.empty() || ahead[0] != roadTile || !isRoadTile(*city->map, roadTile))
+	{
+		return 0;
+	}
+	const Vec3<int> next = ahead.size() > 1 ? ahead[1] : NO_TILE;
+	const int exitSide = roadExitSide(roadTile, roadEntrySide, next);
+	if (exitSide < 0)
+	{
+		return 0;
+	}
+	// A turn here (UFO2P.EXE 0x34049, 0x3277a)
+	const int here = routes->route(roadEntrySide, exitSide).turnSpeed;
+	if (here > 0)
+	{
+		return here;
+	}
+	// On a straight road, it already slows for a turn on the next tile (0x340bf). At a junction
+	// the original only knows whether it will turn there, and slows to 3 if so (0x34094).
+	if (next.x < 0 || RoadRoutes::sideOf(roadTile, next) != exitSide)
+	{
+		return 0;
+	}
+	bool junction = false;
+	if (!isRoadTile(*city->map, next, &junction))
+	{
+		return 0;
+	}
+	const int nextEntry = RoadRoutes::opposite(exitSide);
+	const Vec3<int> after = ahead.size() > 2 ? ahead[2] : NO_TILE;
+	const int afterSide = after.x >= 0 ? RoadRoutes::sideOf(next, after) : -1;
+	const int nextExit = afterSide >= 0 ? afterSide : RoadRoutes::opposite(nextEntry);
+	if (junction)
+	{
+		return nextExit != RoadRoutes::opposite(nextEntry) ? 3 : 0;
+	}
+	return routes->route(nextEntry, nextExit).turnSpeed;
+}
+
+Vec3<float> Vehicle::roadDrawPosition(Vec3<float> pos, float &drawFacing) const
+{
+	drawFacing = -1.0f;
+	auto routes = RoadRoutes::get();
+	if (!routes || !drivesRoadRoutes(*this) || roadEntrySide < 0 || goalPosition.z != pos.z)
+	{
+		return pos + laneOffset();
+	}
+	const Vec3<int> tile = tileOf(pos);
+	const Vec3<int> goalTile = tileOf(goalPosition);
+	if (tile != roadTile || !isRoadTile(*city->map, tile) ||
+	    (goalTile != tile && RoadRoutes::sideOf(tile, goalTile) < 0))
+	{
+		return pos + laneOffset();
+	}
+	const auto ahead = roadTilesAhead(2);
+	const int exitSide = roadExitSide(tile, roadEntrySide, ahead.size() > 1 ? ahead[1] : NO_TILE);
+	if (exitSide < 0)
+	{
+		return pos + laneOffset();
+	}
+	// How far along the tile the vehicle is: it goes from the edge it came in by, through the
+	// middle (where its moves begin and end) to the edge it leaves by
+	const float toGoal =
+	    glm::length(Vec2<float>{goalPosition.x - pos.x, goalPosition.y - pos.y});
+	const float remaining = goalTile == tile ? toGoal + 0.5f : toGoal - 0.5f;
+	const auto point = routes->route(roadEntrySide, exitSide).at(1.0f - remaining);
+	drawFacing = point.facing;
+	return {tile.x + point.offset.x, tile.y + point.offset.y, pos.z};
+}
+
+bool Vehicle::turnRoundInTraffic(GameState &state [[maybe_unused]])
+{
+	auto routes = RoadRoutes::get();
+	if (!routes || !drivesRoadRoutes(*this) || roadEntrySide < 0 || missions.empty() ||
+	    goalPosition.z != position.z)
+	{
+		return false;
+	}
+	// Only on a straight road, not at a junction or on a bend (0x32a58, 0x32a62)
+	bool junction = true;
+	if (!isRoadTile(*city->map, roadTile, &junction) || junction)
+	{
+		return false;
+	}
+	const auto ahead = roadTilesAhead(2);
+	const int exitSide =
+	    roadExitSide(roadTile, roadEntrySide, ahead.size() > 1 ? ahead[1] : NO_TILE);
+	if (exitSide != RoadRoutes::opposite(roadEntrySide))
+	{
+		return false;
+	}
+	// It takes the turn-round route of this tile instead (0 for 8, 5 for 13, 10 for 2, 15 for 7):
+	// on to the middle of the tile, or back to it if it has passed it, then out the way it came,
+	// and it plans a new way from there that doesn't go on the way it was going
+	roadTurnRoundTile = roadTile;
+	roadAvoidFrom = roadTile;
+	roadAvoidStep = RoadRoutes::neighbour(roadTile, exitSide);
+	goalWaypoints.clear();
+	goalPosition = city->map->getTile(roadTile)->getRestingPosition();
+	missions.front().currentPlannedPath.clear();
+	const Vec3<float> toGoal = (goalPosition - position) * VELOCITY_SCALE_CITY;
+	if (glm::length(toGoal) > 0.0f)
+	{
+		velocity = glm::normalize(toGoal) * getSpeed();
+		goalFacing = xyToFacing(glm::normalize(Vec2<float>{toGoal.x, toGoal.y}));
+		facing = goalFacing;
+	}
+	else
+	{
+		velocity = {0.0f, 0.0f, 0.0f};
+	}
+	return true;
 }
 
 class GroundVehicleMover : public VehicleMover
@@ -784,10 +987,12 @@ class GroundVehicleMover : public VehicleMover
 				break;
 			}
 
-			// Road traffic ahead holds it back, until it has waited the original's 60 updates;
-			// the original then turns round and finds another way (0x329d0), here it drives on
+			// Road traffic ahead holds it back. After the original's 60 updates it turns round on
+			// a straight road and finds another way, and elsewhere waits again (0x329d0). A vehicle
+			// turning round is in the other lane, so nothing on its way holds it back. Without
+			// the original's routes it drives on instead.
 			if (ticksToMove > 0 && vehicle.goalPosition != vehicle.position &&
-			    !state.skipTurboCalculations)
+			    !state.skipTurboCalculations && vehicle.roadTile != vehicle.roadTurnRoundTile)
 			{
 				if (!vehicle.heldUpByTraffic(state, vehicle.goalPosition))
 				{
@@ -797,6 +1002,29 @@ class GroundVehicleMover : public VehicleMover
 				{
 					vehicle.trafficStallTicks += ticksToMove;
 					break;
+				}
+				else if (RoadRoutes::get())
+				{
+					vehicle.trafficStallTicks = 0;
+					if (!vehicle.turnRoundInTraffic(state))
+					{
+						break;
+					}
+					updateSprite = true;
+				}
+			}
+
+			// On a road it slows down for turns (0x34049)
+			if (ticksToMove > 0 && vehicle.goalPosition != vehicle.position)
+			{
+				const float fullSpeed = vehicle.getSpeed();
+				const int limit = vehicle.roadSpeedLimit();
+				const float speed =
+				    limit > 0 && (float)limit < fullSpeed ? (float)limit : fullSpeed;
+				const float current = glm::length(vehicle.velocity);
+				if (current > 0.0f && speed > 0.0f)
+				{
+					vehicle.velocity *= speed / current;
 				}
 			}
 
@@ -2895,12 +3123,13 @@ void Vehicle::updateSprite(GameState &state [[maybe_unused]])
 		}
 	}
 
-	// Set direction
+	// Set direction. A road vehicle on one of the original's routes faces the way the route does.
+	const float drawnFacing = roadFacing >= 0.0f ? roadFacing : facing;
 	switch (banking)
 	{
 		case VehicleType::Banking::Right:
 		case VehicleType::Banking::Left:
-			direction = VehicleType::getDirectionLarge(facing);
+			direction = VehicleType::getDirectionLarge(drawnFacing);
 			// UFOs don't care about banking and direction being correct
 			// Otherwise ensure direction is valid
 			if (type->type == VehicleType::Type::UFO)
@@ -2916,7 +3145,7 @@ void Vehicle::updateSprite(GameState &state [[maybe_unused]])
 		case VehicleType::Banking::Ascending:
 		case VehicleType::Banking::Descending:
 		case VehicleType::Banking::Flat:
-			direction = VehicleType::getDirectionSmall(facing);
+			direction = VehicleType::getDirectionSmall(drawnFacing);
 			// UFOs don't care about banking and direction being correct
 			// Otherwise ensure direction is valid
 			if (type->type == VehicleType::Type::UFO)
@@ -3842,7 +4071,20 @@ void Vehicle::setPosition(const Vec3<float> &pos)
 		return;
 	}
 	this->position = pos;
-	const auto drawn = pos + laneOffset();
+	// Keep track of the side a road vehicle came onto its tile by
+	const Vec3<int> tile = {(int)floorf(pos.x), (int)floorf(pos.y), (int)floorf(pos.z)};
+	if (tile != roadTile)
+	{
+		roadEntrySide = roadTile.x < 0 ? -1 : RoadRoutes::sideOf(tile, roadTile);
+		roadTile = tile;
+		roadTurnRoundTile = {-1, -1, -1};
+		if (tile != roadAvoidFrom)
+		{
+			roadAvoidFrom = {-1, -1, -1};
+			roadAvoidStep = {-1, -1, -1};
+		}
+	}
+	const auto drawn = roadDrawPosition(pos, roadFacing);
 	if (!this->tileObject)
 	{
 		LogError("setPosition called on vehicle with no tile object");
