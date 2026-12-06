@@ -120,6 +120,26 @@ class UnitAIBehavior : public UnitAI
 	// The current target (the original's +0x258)
 	StateRef<BattleUnit> currentTarget;
 
+	// Being hit: where from and when (the original's hit count +0x286 and attacker +0x288). Kept
+	// even while the routine isn't running for the unit, as the original counts every hit
+	void notifyHit(Vec3<int> position) override;
+	bool hitSet = false;
+	Vec3<int> hitFrom = {0, 0, 0};
+	uint64_t hitTicks = 0;
+	// How long a hit is faced: the original clears the count every 40 ticks
+	static constexpr uint64_t HIT_TICKS = 40 * TICKS_MULTIPLIER;
+	// The threat to face when there's nothing else (+0x289): where an old hit came from
+	bool threatSet = false;
+	Vec3<int> threatFrom = {0, 0, 0};
+	// The place an idle, alert unit turns to face (0x668c0), in the original's order: the enemy
+	// it was ordered to attack when it sees it or has a line to it, its target, where it was just
+	// hit from, the nearest enemy it sees, the nearest enemy its side sees that sees it, and an
+	// old hit. False if there's none
+	bool threatPlace(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+	                 Vec3<int> &place);
+	// The turn to face that place, if the unit is idle and doesn't face it yet
+	sp<AIMovement> faceThreat(GameState &state, BattleUnit &u, const sp<BattleUnit> &target);
+
   private:
 	sp<AIMovement> thinkEvasive(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
 	                            bool armed);

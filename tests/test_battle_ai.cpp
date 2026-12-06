@@ -7,6 +7,7 @@
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
+#include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
@@ -410,6 +411,92 @@ bool runTurnBased(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	}
 	check(agentAI && !agentAI->active, "but still not for the player's units");
 	return true;
+}
+
+// Facing the threat (0x668c0): an idle, alert unit turns to where it was hit from, and to an
+// enemy its side sees that sees it
+bool runFaceThreat(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                   sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	auto ai = behaviorAI(*agent);
+	if (!ai)
+	{
+		check(false, "the agent has a behaviour AI");
+		return true;
+	}
+	// Only the ported routine: OpenApoc's default AI turns to a hit on its own
+	agent->aiList.aiList.clear();
+	agent->aiList.aiList.push_back(ai);
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	for (int z = 0; z < map.size.z; z++)
+	{
+		for (int y = 0; y < map.size.y; y++)
+		{
+			for (int x = 0; x < map.size.x; x++)
+			{
+				Vec3<int> p{x, y, z};
+				if (!freeTile(*battle, p))
+				{
+					continue;
+				}
+				for (auto d : dirs)
+				{
+					Vec3<int> behind = p - Vec3<int>{d.x * 4, d.y * 4, 0};
+					if (!freeTile(*battle, behind))
+					{
+						continue;
+					}
+					place(*state, *battle, agent, p, d);
+					place(*state, *battle, alien, behind, d);
+					if (sees(*state, *agent, alien))
+					{
+						continue;
+					}
+					printf("    agent at %d,%d,%d facing %d,%d, alien 4 tiles behind\n", p.x, p.y,
+					       p.z, d.x, d.y);
+					for (int i = 0; i < 8; i++)
+					{
+						state->update(TICKS_PER_SECOND / 8);
+					}
+					check(agent->facing == d, "an agent that knows of no enemy doesn't turn");
+
+					// Hit from behind
+					agent->notifyHit(behind);
+					bool turned = false;
+					for (int i = 0; i < 8 * 3 && !turned; i++)
+					{
+						state->update(TICKS_PER_SECOND / 8);
+						turned = agent->facing == Vec2<int>{-d.x, -d.y};
+					}
+					check(turned, "hit from behind, it turns to where the shot came from");
+
+					// Seen by an enemy its side sees: that enemy is the threat
+					place(*state, *battle, agent, p, d);
+					ai->hitSet = false;
+					ai->threatSet = false;
+					battle->visibleEnemies[agent->owner].insert({state.get(), alien->id});
+					alien->visibleUnits.insert({state.get(), agent->id});
+					agent->visibleEnemies.clear();
+					Vec3<int> placeTo;
+					check(ai->threatPlace(*state, *agent, nullptr, placeTo) && placeTo == behind,
+					      "an enemy its side sees that sees it is the threat to face");
+					auto turn = ai->faceThreat(*state, *agent, nullptr);
+					check(turn && turn->type == AIMovement::Type::Turn &&
+					          turn->targetLocation == behind,
+					      "and an idle unit turns to it");
+					// Busy with an order, it doesn't
+					agent->aiObeyUntil = state->gameTime.getTicks() + 10;
+					check(!ai->faceThreat(*state, *agent, nullptr),
+					      "but not while it follows a player's order");
+					agent->aiObeyUntil = 0;
+					return true;
+				}
+			}
+		}
+	}
+	printf("    no place to test here\n");
+	return false;
 }
 
 // Aggressive: ordered to attack an enemy it can't shoot, the agent goes after it, running when
@@ -1199,6 +1286,10 @@ bool runUfo(const UString &typeId, int scenario)
 	{
 		return runTurnBased(state, battle, agent, alien);
 	}
+	if (scenario == 7)
+	{
+		return runFaceThreat(state, battle, agent, alien);
+	}
 	if (scenario == 5)
 	{
 		return runLineOfFire(state, battle, agent, alien);
@@ -1319,8 +1410,9 @@ int main(int argc, char **argv)
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
 	                       "aggressive: go after the target", "normal: step out for a shot",
 	                       "sight: range and cone", "line of fire: a part of the body in reach",
-	                       "turn-based: the computer's units on their turn"};
-	for (int scenario = getenv("SKIP_UFO") ? 7 : 0; scenario < 7; scenario++)
+	                       "turn-based: the computer's units on their turn",
+	                       "facing: an idle unit turns to the threat"};
+	for (int scenario = getenv("SKIP_UFO") ? 8 : 0; scenario < 8; scenario++)
 	{
 		printf("== %s\n", names[scenario]);
 		bool tested = false;

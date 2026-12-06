@@ -174,7 +174,9 @@ void AIBlockUnit::notifyHit(Vec3<int> position)
 {
 	for (auto &ai : aiList)
 	{
-		if (!ai->active)
+		// The ported routine remembers hits even while it isn't running for the unit (the
+		// original counts every hit, 0x5db24)
+		if (!ai->active && ai->type != UnitAI::Type::Behavior)
 		{
 			continue;
 		}

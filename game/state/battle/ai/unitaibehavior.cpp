@@ -1,6 +1,7 @@
 #include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
+#include "game/state/battle/ai/unitaihelper.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunit.h"
@@ -1039,6 +1040,143 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 	return nullptr;
 }
 
+void UnitAIBehavior::notifyHit(Vec3<int> position)
+{
+	hitSet = true;
+	hitFrom = position;
+	// The time is taken when the routine next runs: the hit has no clock here
+	hitTicks = 0;
+}
+
+bool UnitAIBehavior::threatPlace(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+                                 Vec3<int> &place)
+{
+	auto &battle = *state.current_battle;
+	auto now = state.gameTime.getTicks();
+	// A hit is faced for up to 40 ticks; then, if there's no target and no other threat yet,
+	// where it came from becomes the threat (the original's 40-tick reset of +0x286)
+	if (hitSet && hitTicks == 0)
+	{
+		hitTicks = now;
+	}
+	if (hitSet && now >= hitTicks + HIT_TICKS)
+	{
+		hitSet = false;
+		if (!target && !threatSet)
+		{
+			threatSet = true;
+			threatFrom = hitFrom;
+		}
+	}
+	auto sideSees = [&](const StateRef<BattleUnit> &e)
+	{
+		auto it = battle.visibleEnemies.find(u.owner);
+		return it != battle.visibleEnemies.end() && it->second.count(e) > 0;
+	};
+	// The enemy it was ordered to attack, if it sees it, or its side does and it has a line from
+	// its eyes to the enemy's (0x68570)
+	if (harmful(u.focusUnit) &&
+	    (u.visibleEnemies.count(u.focusUnit) > 0 ||
+	     (sideSees(u.focusUnit) && u.hasLineToPosition(aimPoint(*u.focusUnit), true))))
+	{
+		place = u.focusUnit->position;
+		return true;
+	}
+	// Its target
+	if (target)
+	{
+		place = target->position;
+		return true;
+	}
+	// Where it was just hit from
+	if (hitSet)
+	{
+		place = hitFrom;
+		return true;
+	}
+	// The enemy it sees, the nearest standing in for the freshest of its sightings (0x66ba0)
+	Vec3<int> pos = u.position;
+	int best = INT_MAX;
+	for (auto &e : u.visibleEnemies)
+	{
+		if (!harmful(e))
+		{
+			continue;
+		}
+		int d = distance3D(pos, e->position);
+		if (d < best)
+		{
+			best = d;
+			place = e->position;
+		}
+	}
+	if (best < INT_MAX)
+	{
+		return true;
+	}
+	// An enemy its side sees that sees it (0x66c40)
+	auto it = battle.visibleEnemies.find(u.owner);
+	if (it != battle.visibleEnemies.end())
+	{
+		for (auto &e : it->second)
+		{
+			if (!harmful(e) || e->visibleUnits.count({&state, u.id}) == 0)
+			{
+				continue;
+			}
+			int d = distance3D(pos, e->position);
+			if (d < best)
+			{
+				best = d;
+				place = e->position;
+			}
+		}
+	}
+	if (best < INT_MAX)
+	{
+		return true;
+	}
+	// An old hit (+0x289)
+	if (threatSet)
+	{
+		place = threatFrom;
+		return true;
+	}
+	return false;
+}
+
+sp<AIMovement> UnitAIBehavior::faceThreat(GameState &state, BattleUnit &u,
+                                          const sp<BattleUnit> &target)
+{
+	// Only when the unit is doing nothing and isn't following a player's order (0x65ea3: no
+	// move, no action, +0x28a clear)
+	Vec3<int> place;
+	if (!threatPlace(state, u, target, place))
+	{
+		return nullptr;
+	}
+	if (!u.missions.empty() || u.isAttacking() || !u.isStatic() ||
+	    state.gameTime.getTicks() < u.aiObeyUntil)
+	{
+		return nullptr;
+	}
+	Vec3<int> pos = u.position;
+	if (place.x == pos.x && place.y == pos.y)
+	{
+		return nullptr;
+	}
+	auto facings = u.agent->getAllowedFacings();
+	if (facings && facings->size() < 2)
+	{
+		return nullptr;
+	}
+	if (BattleUnitMission::getFacing(u, place) == u.facing)
+	{
+		return nullptr;
+	}
+	return UnitAIHelper::getTurnMovement(state, u, place);
+}
+
 std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit &u, bool interrupt)
 {
 	std::ignore = interrupt;
@@ -1092,8 +1230,9 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 	// The unit stays alert for a few passes after it loses its enemy (the original's countdown
 	// at unit +0x2a6, 4 - behaviour, refreshed while it is up out of cover), then goes back to
 	// the stance and pace its modes give, as the original resets its wanted body state when the
-	// unit isn't alert (0x65d70, 0x69750). A target it was ordered to attack keeps it alert
-	if (target || coverState == CoverState::Popped || harmful(u.focusUnit))
+	// unit isn't alert (0x65d70, 0x69750). A target it was ordered to attack keeps it alert, and
+	// so does a hit it hasn't turned to yet
+	if (target || coverState == CoverState::Popped || harmful(u.focusUnit) || hitSet)
 	{
 		alertPasses = ALERT_PASSES;
 	}
@@ -1108,6 +1247,7 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 		coverState = CoverState::Idle;
 		u.clearAIStance();
 		u.aiRunning = false;
+		threatSet = false;
 		// Back to where the player sent it, if the AI took it away (0x65d70 resumes the move
 		// to the unit's goal when it isn't alert, 0x66e10)
 		if (u.aiDisplaced && u.missions.empty() && pos != u.orderedPosition)
@@ -1177,6 +1317,11 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 			thinkCover(state, u, target, armed);
 		}
 		peekState = PeekState::None;
+	}
+	// With nothing else to do, the unit turns to face the threat (0x668c0, called at 0x65ea3)
+	if (!movement)
+	{
+		movement = faceThreat(state, u, target);
 	}
 	if (movement)
 	{
