@@ -655,9 +655,182 @@ Vec3<int> BattleMap::getOriginalBattleSize(GameState &state,
 	return entry->second[sizeClass];
 }
 
+int BattleMap::countOriginalCandidates(const std::vector<Vec3<int>> &sizes,
+                                       const std::vector<int> &uses, Vec3<int> mapSize,
+                                       bool largest)
+{
+	int maxVolume = 0, n = 0;
+	for (size_t i = 0; i < sizes.size(); i++)
+	{
+		auto s = sizes[i];
+		if (uses[i] == 0 || s.x > mapSize.x || s.y > mapSize.y || s.z > mapSize.z)
+		{
+			continue;
+		}
+		int volume = s.x * s.y * s.z;
+		if (!largest)
+		{
+			n++;
+		}
+		else if (volume > maxVolume)
+		{
+			maxVolume = volume;
+			n = 1;
+		}
+		else if (volume == maxVolume)
+		{
+			n++;
+		}
+	}
+	return n;
+}
+
+int BattleMap::pickOriginalSector(const std::vector<Vec3<int>> &sizes, const std::vector<int> &uses,
+                                  Vec3<int> mapSize, bool largest, int roll)
+{
+	int maxVolume = 0;
+	for (size_t i = 0; i < sizes.size(); i++)
+	{
+		auto s = sizes[i];
+		if (uses[i] != 0 && s.x <= mapSize.x && s.y <= mapSize.y && s.z <= mapSize.z)
+		{
+			maxVolume = std::max(maxVolume, s.x * s.y * s.z);
+		}
+	}
+	int last = -1;
+	for (size_t i = 0; i < sizes.size(); i++)
+	{
+		auto s = sizes[i];
+		if (uses[i] == 0 || s.x > mapSize.x || s.y > mapSize.y || s.z > mapSize.z)
+		{
+			continue;
+		}
+		last = (int)i;
+		if (!largest || s.x * s.y * s.z == maxVolume)
+		{
+			roll--;
+			if (roll <= 0)
+			{
+				break;
+			}
+		}
+	}
+	return last;
+}
+
+bool BattleMap::generateOriginalLayout(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> size,
+                                       GameState &state) const
+{
+	// The sector table in the original's order (directory order; OpenApoc's ids sort the same
+	// way), with its two use counts (.sdt +0xC min, +0x10 max)
+	std::vector<sp<BattleMapSector>> table;
+	std::vector<Vec3<int>> sizes;
+	std::vector<int> minUses, maxUses;
+	for (auto &s : sectors)
+	{
+		table.push_back(s.second);
+		sizes.push_back(s.second->size);
+		minUses.push_back(s.second->occurrence_min);
+		maxUses.push_back(s.second->occurrence_max);
+	}
+	sec_map = {(unsigned)(size.x * size.y * size.z), nullptr};
+	std::vector<int> occupied(size.x * size.y * size.z, 0);
+	auto cell = [&](int x, int y, int z) { return x + y * size.x + z * size.x * size.y; };
+	auto isFree = [&](Vec3<int> at, Vec3<int> s)
+	{
+		for (int z = at.z; z < at.z + s.z; z++)
+			for (int y = at.y; y < at.y + s.y; y++)
+				for (int x = at.x; x < at.x + s.x; x++)
+					if (occupied[cell(x, y, z)])
+						return false;
+		return true;
+	};
+	auto isFull = [&]()
+	{ return std::all_of(occupied.begin(), occupied.end(), [](int o) { return o != 0; }); };
+	// 0xb1ae0: one random spot, else the first free one scanning x, then y, then z
+	auto place = [&](int i)
+	{
+		auto s = sizes[i];
+		Vec3<int> at = {randBoundsInclusive(state.rng, 0, size.x - s.x),
+		                randBoundsInclusive(state.rng, 0, size.y - s.y),
+		                randBoundsInclusive(state.rng, 0, size.z - s.z)};
+		bool found = isFree(at, s);
+		for (int x = 0; !found && x <= size.x - s.x; x++)
+			for (int y = 0; !found && y <= size.y - s.y; y++)
+				for (int z = 0; !found && z <= size.z - s.z; z++)
+					if (isFree({x, y, z}, s))
+					{
+						at = {x, y, z};
+						found = true;
+					}
+		if (!found)
+		{
+			return false;
+		}
+		// 0xb1c60 / 0xb2170
+		if (minUses[i] != 0)
+		{
+			minUses[i]--;
+		}
+		maxUses[i]--;
+		for (int z = at.z; z < at.z + s.z; z++)
+			for (int y = at.y; y < at.y + s.y; y++)
+				for (int x = at.x; x < at.x + s.x; x++)
+					occupied[cell(x, y, z)]++;
+		sec_map[cell(at.x, at.y, at.z)] = table[i];
+		return true;
+	};
+	auto pick = [&](bool largest)
+	{
+		auto &uses = largest ? minUses : maxUses;
+		int n = countOriginalCandidates(sizes, uses, size, largest);
+		if (n == 0)
+		{
+			return -1;
+		}
+		return pickOriginalSector(sizes, uses, size, largest, randBoundsInclusive(state.rng, 0, n));
+	};
+
+	// Mandatory sectors, largest first; the first that can't be placed ends this phase
+	for (int i = pick(true); i != -1; i = pick(true))
+	{
+		if (!place(i))
+		{
+			break;
+		}
+	}
+	// Then any sector with uses left, until one can't be placed once the map is full
+	bool full = isFull();
+	for (int i = pick(false); i != -1 && !full; i = pick(false))
+	{
+		if (!place(i))
+		{
+			full = isFull();
+			minUses[i] = 0;
+			maxUses[i] = 0;
+		}
+	}
+	return isFull();
+}
+
 bool BattleMap::generateMap(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> &size,
                             GameState &state, GenerationSize genSize, const Vec3<int> *forcedSize)
 {
+	// At the original's size, lay the sectors out as the original does. It accepts a map with
+	// empty chunks; OpenApoc falls back to its own layout instead.
+	if (forcedSize)
+	{
+		if (generateOriginalLayout(sec_map, *forcedSize, state))
+		{
+			size = *forcedSize;
+			LogInfo("Laid out map {0} as the original, size {1}, {2}, {3}", id, size.x, size.y,
+			        size.z);
+			return true;
+		}
+		LogWarning("The original's layout left map {0} incomplete at size {1}, {2}, {3}", id,
+		           forcedSize->x, forcedSize->y, forcedSize->z);
+	}
+
 	// Vanilla had vertical stacking of sectors planned, but not implemented. I will implement both
 	// algorithms because I think that would be great to have. We could make it an extended game
 	// option in the future.

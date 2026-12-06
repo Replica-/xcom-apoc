@@ -5,6 +5,7 @@
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
+#include "game/state/city/building.h"
 #include "game/state/city/city.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/city/vequipment.h"
@@ -184,8 +185,8 @@ void runNotOursCase()
 	auto &city = state->current_city;
 	auto hawk = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"},
 	                               state->getPlayer(), Vec3<float>{60.5f, 60.5f, 9.5f});
-	auto theirs = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"},
-	                                 other, Vec3<float>{61.5f, 60.5f, 9.5f});
+	auto theirs = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"}, other,
+	                                 Vec3<float>{61.5f, 60.5f, 9.5f});
 	auto ufo = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_ALIEN_FAST_ATTACK_SHIP"},
 	                              state->getAliens(), Vec3<float>{61.5f, 72.5f, 9.5f});
 	armWith(*state, hawk, "VEQUIPMENTTYPE_LASER_DEFENSE_ARRAY");
@@ -250,6 +251,67 @@ void runNoCraftCase()
 	}
 	check(!fired, "the defence array doesn't fire at a hostile craft 2 tiles away");
 }
+// As in the original (UFO2P.EXE 0x5a5a0): a craft told to attack a building fires at parts of it
+void runBuildingCase()
+{
+	std::cout << "Case: a Hawk attacking a building\n";
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return;
+	}
+	auto &city = state->current_city;
+	auto hawk = city->placeVehicle(*state, {state.get(), "VEHICLETYPE_HAWK_AIR_WARRIOR"},
+	                               state->getPlayer(), Vec3<float>{60.5f, 60.5f, 9.5f});
+	armWith(*state, hawk, "VEQUIPMENTTYPE_LANCER_7000_LASER_GUN");
+	// A building its weapon can damage (OpenApoc ends the attack otherwise)
+	StateRef<Building> target;
+	for (auto &b : city->buildings)
+	{
+		if (b->owner != state->getPlayer() && b->buildingParts.size() > 20 &&
+		    b->bounds.size().x >= 3 && b->bounds.size().y >= 3 && hawk->canDamageBuilding(b))
+		{
+			target = b;
+			break;
+		}
+	}
+	if (!target)
+	{
+		check(false, "a building to attack");
+		return;
+	}
+	auto centre = Vec3<float>{(target->bounds.p0.x + target->bounds.p1.x) / 2.0f,
+	                          (target->bounds.p0.y + target->bounds.p1.y) / 2.0f, 9.5f};
+	hawk->setPosition(centre);
+	hawk->setMission(*state, VehicleMission::attackBuilding(*state, *hawk, target));
+	StateRef<Vehicle> hawkRef{state.get(), hawk};
+	const auto partsBefore = target->buildingParts.size();
+	int shots = 0, onTarget = 0;
+	std::set<sp<Projectile>> seen;
+	for (int i = 0; i < 20 * 60; i++)
+	{
+		state->update(TICKS_PER_SECOND / 60);
+		for (auto &p : city->projectiles)
+		{
+			if (p->firerVehicle == hawkRef && seen.insert(p).second)
+			{
+				shots++;
+				auto t = p->targetPosition;
+				if (t.x >= target->bounds.p0.x - 1 && t.x <= target->bounds.p1.x + 1 &&
+				    t.y >= target->bounds.p0.y - 1 && t.y <= target->bounds.p1.y + 1)
+				{
+					onTarget++;
+				}
+			}
+		}
+	}
+	printf("    %s: %d shots, %d aimed at it; parts %d -> %d\n", target.id.c_str(), shots, onTarget,
+	       (int)partsBefore, (int)target->buildingParts.size());
+	check(shots > 0, "the Hawk fires at the building");
+	check(onTarget == shots, "every shot aims at the building");
+	check(target->buildingParts.size() < partsBefore, "the building loses parts");
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -268,6 +330,7 @@ int main(int argc, char **argv)
 	runCase("VEQUIPMENTTYPE_LASER_DEFENSE_ARRAY", "VEQUIPMENTTYPE_LANCER_7000_LASER_GUN");
 	runNotOursCase();
 	runNoCraftCase();
+	runBuildingCase();
 
 	printf(failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

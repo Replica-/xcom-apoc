@@ -94,6 +94,19 @@ class BattleMap : public StateObject<BattleMap>
 	// {0, 0, 0} if it has none for this map
 	Vec3<int> getOriginalBattleSize(GameState &state,
 	                                const std::list<StateRef<Agent>> &participants) const;
+	// The original's sector layout at a given size (UFO2P.EXE 0xb0f70): mandatory sectors,
+	// largest first, then any sector with uses left, each at one random spot or else the first
+	// free one. False if chunks are left empty.
+	bool generateOriginalLayout(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> size,
+	                            GameState &state) const;
+	// The original's sector pickers (0xb1820 largest, 0xb1a00 any): among the sectors that fit
+	// the map and have uses left (min for the largest, max for any), countdown from
+	// random(n), 0 to n inclusive, so the first candidate is twice as likely. -1 if none.
+	static int pickOriginalSector(const std::vector<Vec3<int>> &sizes, const std::vector<int> &uses,
+	                              Vec3<int> mapSize, bool largest, int roll);
+	static int countOriginalCandidates(const std::vector<Vec3<int>> &sizes,
+	                                   const std::vector<int> &uses, Vec3<int> mapSize,
+	                                   bool largest);
 
   private:
 	bool generateBase(std::vector<sp<BattleMapSector>> &sec_map, Vec3<int> &size, GameState &state,

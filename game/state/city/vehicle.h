@@ -5,10 +5,12 @@
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/equipment.h"
 #include "game/state/stateobject.h"
+#include "library/rect.h"
 #include "library/sp.h"
 #include "library/strings.h"
 #include "library/vec.h"
 #include <list>
+#include <set>
 #include <vector>
 
 // Uncomment to allow projectiles to shoot down friendly projectiles
@@ -332,7 +334,15 @@ class Vehicle : public StateObject<Vehicle>,
 	sp<VEquipment> getFirstFiringWeapon(GameState &state, Vec3<float> &target,
 	                                    bool checkLOF = false,
 	                                    Vec3<float> targetVelocity = {0.0f, 0.0f, 0.0f},
-	                                    sp<TileObjectVehicle> enemyTile = nullptr, bool pd = false);
+	                                    sp<TileObjectVehicle> enemyTile = nullptr, bool pd = false,
+	                                    const Building *targetBuilding = nullptr);
+	// The tile a shot at a building aims at (UFO2P.EXE 0x5a5a0): from a random column of the
+	// building onwards, the lowest part on levels 1 to 9; failing that, the highest part
+	// anywhere in it, scanning from its corner
+	static bool buildingAimTile(const std::set<Vec3<int>> &parts, Rect<int> bounds, Vec2<int> start,
+	                            Vec3<int> &tile);
+	// Fire one ready weapon at a part of a building; false if none fired
+	bool attackBuilding(GameState &state, const Building &building);
 	float getFiringRange() const;
 
 	Vec3<float> getMuzzleLocation() const;

@@ -32,6 +32,7 @@
 #include "game/state/rules/city/facilitytype.h"
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/agent.h"
+#include "game/state/shared/doodad.h"
 #include "game/state/shared/organisation.h"
 #include <algorithm>
 #include <climits>
@@ -1757,6 +1758,142 @@ void testVehicleTargetChoice()
 	          !Vehicle::keepsOrderedTarget(AM::Evasive, false) &&
 	          Vehicle::keepsOrderedTarget(AM::Defensive, true),
 	      "defensive and evasive craft drop it unless it is hostile");
+
+	// Where a shot at a building aims (0x5a5a0)
+	{
+		Rect<int> bounds = {20, 20, 24, 24};
+		std::set<Vec3<int>> parts = {{21, 22, 3}, {21, 22, 6}, {23, 23, 2}, {20, 20, 0}};
+		Vec3<int> tile;
+		check(Vehicle::buildingAimTile(parts, bounds, {21, 22}, tile) &&
+		          tile == Vec3<int>{21, 22, 3},
+		      "a building shot takes the lowest part of its column");
+		check(Vehicle::buildingAimTile(parts, bounds, {22, 21}, tile) &&
+		          tile == Vec3<int>{23, 23, 2},
+		      "with none there, it scans on from that column");
+		std::set<Vec3<int>> groundOnly = {{20, 20, 0}, {22, 21, 0}};
+		check(Vehicle::buildingAimTile(groundOnly, bounds, {23, 23}, tile) &&
+		          tile == Vec3<int>{20, 20, 0},
+		      "failing that, the highest part from the building's corner");
+		check(!Vehicle::buildingAimTile({}, bounds, {20, 20}, tile), "no parts, no shot");
+	}
+}
+
+// Battle map sector layout (UFO2P.EXE 0xb0f70, pickers 0xb1820 and 0xb1a00)
+void testSectorLayout(GameState &state)
+{
+	std::cout << "Battle map sector layout:\n";
+	std::vector<Vec3<int>> sizes = {{1, 1, 1}, {2, 2, 1}, {2, 2, 1}, {1, 1, 1}, {4, 1, 1}};
+	std::vector<int> uses = {1, 1, 1, 1, 1};
+	Vec3<int> map = {3, 3, 1};
+	check(BattleMap::countOriginalCandidates(sizes, uses, map, true) == 2 &&
+	          BattleMap::countOriginalCandidates(sizes, uses, map, false) == 4,
+	      "candidates fit the map: 2 of the largest, 4 in all");
+	check(BattleMap::pickOriginalSector(sizes, uses, map, true, 0) == 1 &&
+	          BattleMap::pickOriginalSector(sizes, uses, map, true, 1) == 1 &&
+	          BattleMap::pickOriginalSector(sizes, uses, map, true, 2) == 2,
+	      "rolls 0 and 1 both give the first largest sector, 2 the second");
+	check(BattleMap::pickOriginalSector(sizes, uses, map, false, 0) == 0 &&
+	          BattleMap::pickOriginalSector(sizes, uses, map, false, 2) == 1 &&
+	          BattleMap::pickOriginalSector(sizes, uses, map, false, 4) == 3,
+	      "the filler counts down through every sector that fits");
+	uses[1] = 0;
+	check(BattleMap::pickOriginalSector(sizes, uses, map, true, 0) == 2,
+	      "a sector with no uses left isn't picked");
+
+	// Every map laid out at its own largest size: sectors inside the map, never overlapping
+	int maps = 0, complete = 0;
+	bool tidy = true;
+	for (auto &m : state.battle_maps)
+	{
+		auto size = m.second->max_battle_size;
+		if (m.second->sectors.empty() || size.x <= 0 || size.y <= 0 || size.z <= 0)
+		{
+			continue;
+		}
+		maps++;
+		std::vector<sp<BattleMapSector>> secMap;
+		if (m.second->generateOriginalLayout(secMap, size, state))
+		{
+			complete++;
+		}
+		std::vector<int> cover(size.x * size.y * size.z, 0);
+		for (int z = 0; z < size.z; z++)
+			for (int y = 0; y < size.y; y++)
+				for (int x = 0; x < size.x; x++)
+				{
+					auto &s = secMap[x + y * size.x + z * size.x * size.y];
+					if (!s)
+						continue;
+					if (x + s->size.x > size.x || y + s->size.y > size.y || z + s->size.z > size.z)
+					{
+						tidy = false;
+						continue;
+					}
+					for (int dz = 0; dz < s->size.z; dz++)
+						for (int dy = 0; dy < s->size.y; dy++)
+							for (int dx = 0; dx < s->size.x; dx++)
+								if (++cover[(x + dx) + (y + dy) * size.x +
+								            (z + dz) * size.x * size.y] > 1)
+									tidy = false;
+				}
+	}
+	printf("    %d of %d maps complete at their largest size\n", complete, maps);
+	check(tidy, "laid-out sectors stay on the map and never overlap");
+}
+
+// The human city's dimension gates (UFO2P.EXE 0x6eb10 placement, 0x70790 movement)
+void testPortals(GameState &state)
+{
+	std::cout << "Dimension gates:\n";
+	auto city = StateRef<City>{&state, "CITYMAP_HUMAN"};
+	auto anchorOf = [](const sp<Doodad> &d)
+	{
+		return Vec3<int>{(int)floorf(d->position.x), (int)floorf(d->position.y),
+		                 (int)floorf(d->position.z)};
+	};
+	bool placedOk = true, movedOk = true, someMoved = false;
+	for (int run = 0; run < 20; run++)
+	{
+		for (auto &p : city->portals)
+		{
+			p->remove(state);
+		}
+		city->portals.clear();
+		city->generatePortals(state);
+		if (city->portals.size() != 3)
+		{
+			placedOk = false;
+			continue;
+		}
+		std::vector<Vec3<int>> before;
+		for (auto &p : city->portals)
+		{
+			auto a = anchorOf(p);
+			before.push_back(a);
+			placedOk = placedOk && a.x >= 20 && a.x <= 117 && a.y >= 20 && a.y <= 117 && a.z >= 2 &&
+			           a.z <= 7 && city->canPlacePortal(a);
+		}
+		city->generatePortals(state);
+		const int range = City::portalMoveRange(state.gameTime.getWeek());
+		for (size_t i = 0; i < city->portals.size() && i < before.size(); i++)
+		{
+			auto a = anchorOf(city->portals[i]);
+			someMoved = someMoved || a != before[i];
+			if (a != before[i])
+			{
+				movedOk = movedOk && std::abs(a.x - before[i].x) <= range &&
+				          std::abs(a.y - before[i].y) <= range && a.x >= 10 && a.x <= 130 &&
+				          a.y >= 10 && a.y <= 130 && a.z >= 2 && a.z <= 8 &&
+				          city->canPlacePortal(a);
+			}
+		}
+		movedOk = movedOk && city->portals.size() == 3;
+	}
+	check(placedOk, "three gates start on the original's map, levels 2 to 7, clear of scenery");
+	check(movedOk && someMoved,
+	      "a move keeps each gate within 2 x week + 15 tiles, levels 2 to 8, clear of scenery");
+	check(!state.cities[StateRef<City>{&state, "CITYMAP_ALIEN"}.id]->initial_portals.empty(),
+	      "the alien city's gates are fixed");
 }
 
 int main(int argc, char **argv)
@@ -1791,6 +1928,8 @@ int main(int argc, char **argv)
 	testFramePacer();
 	testVehicleAccuracy(*state);
 	testVehicleTargetChoice();
+	testPortals(*state);
+	testSectorLayout(*state);
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
 	testHealing(*state);

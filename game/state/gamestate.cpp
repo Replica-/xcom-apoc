@@ -882,6 +882,10 @@ void GameState::invasion()
 	}
 	nextInvasion = gameTime.getTicks() + rollInvasionDelay();
 
+	// The gates move when the launch timer runs out, before the wave's UFOs come through
+	// (UFO2P.EXE 0x6d487 calls 0x70790)
+	invadedCity->generatePortals(*this);
+
 	auto invadingCity = StateRef<City>{this, "CITYMAP_ALIEN"};
 	auto invadingOrg = StateRef<Organisation>{this, "ORG_ALIEN"};
 
@@ -1652,11 +1656,6 @@ void GameState::updateEndOfWeek(bool gameStart)
 			{
 				org->tech_level = std::min(org->tech_level + 1, maxOrgTechLevel);
 			}
-		}
-
-		for (auto &c : this->cities)
-		{
-			c.second->weeklyLoop(*this);
 		}
 	}
 }

@@ -57,11 +57,19 @@ Counts are approximate. The types are:
 
 ### Cityscape (~33)
 - **Alien campaign:**
-  - Partly fixed: no Alien Takeover screen.
-    - The original announces a takeover under the title "ALIEN TAKEOVER" with its own text (UFO2P.EXE, the strings at file offset 0x14d331).
-    - OpenApoc showed a one-line notice ("Aliens have taken over ..."). It now shows a message titled ALIEN TAKEOVER with the organisation's name and the original's text, read from the player's own `ufo2p.exe`. If that file is a different version, it falls back to the old notice.
-    - Not compared: the original screen's layout and picture.
-  - Portal placement and weekly portal movement (#264, #429) exist in OpenApoc already (`City::generatePortals`, run weekly): three gates are placed around the city centre, then each week moved up to `2 × week + 15` tiles. They aren't checked against the original, whose portal code wasn't found. Linking each alien-dimension gate to a city gate isn't done.
+  - Fixed: no Alien Takeover screen.
+    - The original announces a takeover under the title "ALIEN TAKEOVER" with its own text (UFO2P.EXE, the strings at file offset 0x14d331, string table 22, entries 78 and 79).
+    - The screen (0x6fe10) is full-screen `ufodata/infilt.pcx`, with the title in bigfont centred at the top, X-COM's funds, then in smalfont at x 28 the date (y 85), the organisation's name (y 110) and the text (y 150, wrapped at x 568), and an OK button at (602, 443) with ENTER and ESCAPE as hotkeys. No logo or picture. The game waits while it is shown.
+    - OpenApoc showed a one-line notice ("Aliens have taken over ..."), then a message box. It now shows `AlienTakeoverScreen` (`data/forms/city/alien_takeover.form`) with that layout, pausing the city, and the original's text read from the player's own `ufo2p.exe`. If that file is a different version, it falls back to the old notice.
+    - Not checked in the running game: the exact text positions against the original's pictures.
+  - Fixed: portal placement and movement (#264, #429).
+    - The original keeps 10 gate slots per city (0x1439e0 + city × 0x2d4: x, y, z words, then the linked city and slot); three are used, each human gate linked to one alien gate.
+    - **New game** (0x6eb10, three times from 0x6cdd0): each human gate's anchor is `random(99)` across and down and `random(6) + 2` up, rejected unless the 2-tile gate fits (x, y ≤ 97, z ≤ 7) and no tile within 1 of the anchor, on the map, holds scenery. It retries without limit. The alien gates are fixed at (74, 23, 9), (72, 25, 9) and (75, 26, 9) (0x6ee50), which OpenApoc's extractor already had (+20 on each axis).
+    - **Moves** (0x70790): not weekly. They come each time the UFO launch timer runs out, right after the wave's mission is chosen and before its UFOs come through (0x6d487, and the 5-minute check at 0x4aa70), so every 24 to 72 hours. Each gate gets 5 tries at an anchor `±(2 × week + 15)` tiles away on each axis (re-rolled until within 10 tiles of the map's edges, which may be off the map) and `random(6) + 2` up, with the same scenery check. If all 5 fail it stays.
+    - UFOs come out of a gate picked with `random(2)` (0x6d3f0), at its 2×2 centre (0x6daa0).
+    - **Before:** OpenApoc placed the gates by a normal distribution around the city centre (spread 25), on levels 4 to 8 weighted towards the top, checked a wider area for any object, and moved them once a week, kept within tiles 20 to 120.
+    - **Now:** `City::generatePortals` follows the original, and `GameState::invasion` moves the gates when the launch timer runs out. `City::canPlacePortal` is the original's check.
+    - Not changed: OpenApoc doesn't link each alien gate to a human gate, and picks a gate for each UFO its own way.
   - Fixed: Overspawn deployment (#263 item 28) and the "Apocalypse" mass attack after the Control Chamber falls (#263 item 26); see "UFO launches and the mass attack" in section 4. Not found in the executable: a separate bombing raid the day after X-COM first enter the Alien Dimension (#263 item 27). The mass-attack flag (0xf3c78) is set only by the Control Chamber win (and by 0x70c40, which nothing calls), and the flag that forces attack missions (0xe0cc0) is only ever cleared.
   - Fixed upstream (7602a5f1): UFOs kept growing after their alien building was destroyed (#1717).
     - This matches the original. UFO2P.EXE 0xb52a0 sets a flag when X-COM destroys alien building N (0 to 9, flags at 0xde620–0xde67a).
@@ -95,7 +103,8 @@ Counts are approximate. The types are:
     - The relation text (0x93c60) names the long-term band. When the current band differs, it says "formerly", as in "Megapol: formerly friendly with: X-COM". The diplomacy grid (0x94194) shows long-term relations, with current ones on a toggle, and marks pairs whose bands differ.
     - The bands (0x940e0) are allied above 74, friendly above 24, neutral above −25, unfriendly above −50, and hostile at −50 or below. OpenApoc had −25 as neutral and −50 as unfriendly; it now matches.
     - OpenApoc already kept a long-term relation, re-based by takeovers and treaties. It's now also re-based when an organisation asks for a bribe, and the bribe screen and Ufopaedia name it with "formerly" as the original does.
-    - Not done: the diplomacy grid (OpenApoc has none) and the other dialogs that copy it, which weren't identified.
+    - Not a difference: the diplomacy grid. The screen exists (0x932e0: a 27 × 27 grid of `icons.pck` frames 62–77 at (16, 32), 16 pixels a cell, "D" toggling long-term and current relations, and clicks that only open "diplomatic negotiations" boxes that do nothing, or cycle X-COM's relations as a cheat). But its only caller is case 2 of a jump table in the city's input routine (0x4a834) whose index is always 0, with other debug toggles. So the released game can't open it, and OpenApoc doesn't add it.
+    - The other copies of current into long-term relations: the "Diplomatic Rift" screen (0x97170, at 0x97472), the "Offer Cash Settlement" bribe screen (0x977f0, at 0x97b1a, for the organisation's attitude to X-COM), and after an alliance with X-COM (0x97e80, daily), 0x98100 copies them for every organisation both new allies are hostile to.
   - Fixed: damage done by other organisations was blamed on X-COM (#776).
     - In the original, the two places that charge city damage (UFO2P.EXE 0x41a72 and 0x56293) add the tile's value (scenery byte +0xc) to score category 6 only when the attacker is organisation 0 or 1, X-COM or the aliens. Other attackers only change relations (0x5f830, −25 or −5).
     - OpenApoc's `Scenery::applyDamage` already does the same, and also counts organisations the aliens have taken over as aliens.
@@ -119,7 +128,7 @@ Counts are approximate. The types are:
     - OpenApoc went for missiles whose *firer* was hostile to the craft, whatever they were aimed at. It now follows the original: missiles aimed at its own or allied craft, from anyone; missiles aimed at other craft, at buildings or at the ground are left alone.
     - Fixed: a point defence weapon only ever fires at its missile target (0x59cc0 sends a point defence weapon to 0x5b2c0 with the target from 0x59530, or skips it). OpenApoc also fired defence arrays at enemy craft.
     - `test_point_defence` adds two cases: a missile from an alien craft aimed at an unarmed civilian craft beside the Hawk is left alone, and a Hawk with only an array doesn't fire at an alien craft 2 tiles away.
-    - Kept: OpenApoc still skips missiles outside the array's firing arc when picking one. The original's choice has no arc check; whether its firing step (0x5b2c0) checks the arc wasn't traced.
+    - Kept: OpenApoc still skips missiles outside the array's firing arc when picking one. The original's choice has no arc check, but its firing step (0x5b2c0) does: a missile outside the arc is chosen and the weapon waits 5 updates. Skipping it lets OpenApoc's array pick another missile meanwhile.
     - Not checked: target leading against fast missiles (#153).
   - (D) Vehicles behave differently returning home and routing through the Alien Dimension (#477, #761, #753).
   - Not a difference, as far as the data shows: ATVs can't go off-road (#1728). The original's vehicle table (UFO2P.EXE 0x189C8C) gives every ground vehicle, from the Autotaxi to the Griffon AFV, movement type 0; only the Overspawn has its own type (2). OpenApoc's extractor maps type 0 to road vehicles, and its off-road ("ATV") movement is used only by the Overspawn. The original's ground movement code wasn't traced to confirm that it keeps to roads.
@@ -186,7 +195,13 @@ Counts are approximate. The types are:
     - OpenApoc tried its own sizes from smallest up and took the first that worked, so a building nearly always gave the same small map (#1572).
     - Now `BattleMap::createBattle` first builds the map at the original's size for the battle's participants (`getOriginalBattleSize`), and falls back to OpenApoc's sizes only if that fails.
     - The alien buildings (39–47) are 3×3, but their own three sectors, each used once, only fill 3×2. The original (0xb0fb1) also loads the optional 1×1 filler sectors of 60ALIEN2 (for the Incubator, Sleeping Area, Organic Factory and Maintenance) or 59ALIEN1 (for the others), laid out with the building's own tiles. OpenApoc never used those two map folders. The extractor now adds them to each alien building as sectors `SECA01` onwards (`getSectorFiles`), so those battles are 3×3 too, with more varied rooms.
-    - Sector placement (0xb1820): the original repeatedly picks, at random, one of the largest sectors that still fits and has uses left, then fills the rest with a second picker (0xb1a00). Its exact placement wasn't ported; OpenApoc's placement is its own.
+    - Sector placement (0xb0f70), now ported as `BattleMap::generateOriginalLayout`:
+      - Each sector has two use counts, `min` and `max` (.sdt +0xC and +0x10, OpenApoc's `occurrence_min` and `occurrence_max`); placing one takes one off each (`min` only while above 0).
+      - **Mandatory phase** (0xb1820): among sectors with `min` left that fit the map's size, the largest by volume, picked by a countdown from `random(n)`, which is 0 to n inclusive, so the first in table order is twice as likely as each of the others. The first that can't be placed ends this phase.
+      - **Filler phase** (0xb1a00): any sector with `max` left that fits, the same countdown, no size preference. One that can't be placed is never picked again; once that happens with the map full, the phase ends.
+      - **Placing** (0xb1ae0): one random spot, else the first free one scanning x, then y, then z. There's no rule about neighbours.
+      - **Before:** OpenApoc's random fill was never used. Every map placed mandatory sectors in a fixed order (only the largest when stacked), then every other sector from largest to smallest up to its `max`, each at a uniformly random free spot.
+      - **Now:** at the original's size, maps are laid out this way. The original accepts a map with empty chunks; OpenApoc then falls back to its own layout, which `createBattle` already did when the original's size failed. Not ported: the 2×2 sector rule that closes entrances (0xb2170), which only runs when 0xd5060 is set and looks unused.
   - (D) Units spawn in blocked spots or too close together. Partly fixed: X-COM squads now enter from their own sides of the map, as in the original; see "Where units start a battle" in section 4. The original also packs a squad onto neighbouring free tiles, so units starting close together is faithful.
   - (D) UFO doors don't open and close automatically (#1351). Fixed for the Bomber and Escort; the other six UFOs' doors already worked.
     - The UFO map parts carry the same door flags as building doors. In `maps/51ufo1`, left wall parts 43 and 44 and right wall parts 38 and 39 are closed doors (`is_door` and `is_door_closed` set, 6-frame animations, door sound 4) that change to the open parts 45 and 40.
@@ -941,10 +956,16 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
   - `Vehicle::findBestTarget` picks the target this way, for craft with no attack order. Each update the craft fires every ready slot (`attackTargetWithAll`), not only the first.
   - At a craft, range is the largest gap (`Vehicle::weaponDistance`), and a weapon fires only under its range. `Vehicle::leadTarget` moves the aim point by the target's current velocity over the original's t updates. Before, OpenApoc used the straight-line distance and solved for the exact intercept.
   - An X-COM craft in the evasive or defensive mode stops firing at an ordered target that isn't hostile and picks its own (`Vehicle::keepsOrderedTarget`).
+  - The firing arc is checked against the led point, as in the original, and a blocked line of fire no longer falls back to aiming at the target itself.
+- **Firing at a building** (0x5a5a0, once per weapon slot):
+  - The aim tile: from a random column of the building (x and y each up to one short of its far edge) onwards, scanning x then y, the lowest part on levels 1 to 9. With none, the highest part anywhere, scanning from the building's corner. The shot aims at that tile.
+  - Range is the largest gap, as at a craft, with no lead. A line of fire whose hit point is outside the building's bounds waits 2 updates; an arc failure waits 5. Spread and reload are as at a craft, never cloaked.
+  - **Before:** OpenApoc fired one weapon at the building part nearest a point 4 tiles ahead of the craft, with the straight-line range, and any scenery in the way blocked the shot, even the building's own.
+  - **Now:** `Vehicle::buildingAimTile` and `Vehicle::attackBuilding` follow the original for every ready slot. `test_point_defence`'s building case: a Hawk with a Lancer fires 19 shots in 20 seconds, all aimed at the building, which loses a part.
+- **Firing at a missile** (0x5b2c0): the same as at a craft. Largest-gap range, lead by distance / speed updates along its movement, a blocked line waits 3 updates and an arc failure waits 5. So the original does check the arc when firing; it only skips it when choosing the missile. OpenApoc now does the same, except that it still skips missiles outside the arc when choosing.
 - **Not changed:**
+  - A missile is led along its velocity; the original works out its next path step.
   - The lead uses the target's velocity, which for a ground vehicle points along its current path, rather than the road segment table.
-  - OpenApoc checks the firing arc against the target before the lead; the original checks it after.
-  - Missiles (point defence) and buildings keep OpenApoc's own range and lead; their routines weren't traced.
   - When the ordered target is out of range, OpenApoc's craft still fire at others meanwhile, and other organisations' craft keep their orders.
   - Not checked in the running game.
 

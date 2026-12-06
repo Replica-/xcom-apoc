@@ -3319,55 +3319,84 @@ bool Vehicle::fireAtBuilding(
     GameState &state,
     Vec2<int> arc [[maybe_unused]]) // TODO: this function must return target only, not fire
 {
-	auto firingRange = getFiringRange();
-
 	// Attack buildings
 	if (!missions.empty() && missions.front().type == VehicleMission::MissionType::AttackBuilding)
 	{
 		auto target = missions.front().targetBuilding;
 		if (!target->buildingParts.empty())
 		{
-			bool inRange = target->bounds.within(Vec2<int>{position.x, position.y});
-			if (!inRange)
+			// Each weapon slot picks its own part of the building and fires if it can (0x59b70
+			// calls 0x5a5a0 for each slot)
+			for (size_t i = 0; i < equipment.size(); i++)
 			{
-				auto targetVector =
-				    Vec3<float>{std::min(std::abs(position.x - target->bounds.p0.x),
-				                         std::abs(position.x - target->bounds.p1.x)),
-				                std::min(std::abs(position.y - target->bounds.p0.y),
-				                         std::abs(position.x - target->bounds.p1.y)),
-				                0};
-				inRange = tileObject->getDistanceTo(position + targetVector) <= firingRange;
-			}
-			// Look for a tile in front of us so that we can hit it easily
-			auto forwardPos = position;
-			if (velocity.x != 0 || velocity.y != 0)
-			{
-				forwardPos += glm::normalize(Vec3<float>{velocity.x, velocity.y, 0.0f}) * 4.0f;
-			}
-			if (inRange)
-			{
-				float closestDistance = FLT_MAX;
-				Vec3<float> closestPart;
-				for (auto &p : target->buildingParts)
+				if (!attackBuilding(state, *target))
 				{
-					auto distance = glm::length((Vec3<float>)p - forwardPos);
-					if (distance < closestDistance)
-					{
-						closestDistance = distance;
-						closestPart = p;
-					}
-				}
-				closestPart += Vec3<float>{0.5f, 0.5f, 0.5f};
-				// Expecting to have a part ready
-				if (tileObject->getDistanceTo(closestPart) <= firingRange)
-				{
-					attackTarget(state, closestPart);
+					break;
 				}
 			}
 		}
 		return true;
 	}
 	return false;
+}
+
+bool Vehicle::buildingAimTile(const std::set<Vec3<int>> &parts, Rect<int> bounds, Vec2<int> start,
+                              Vec3<int> &tile)
+{
+	for (int x = start.x; x < bounds.p1.x; x++)
+	{
+		for (int y = start.y; y < bounds.p1.y; y++)
+		{
+			for (int z = 1; z < 10; z++)
+			{
+				if (parts.count({x, y, z}))
+				{
+					tile = {x, y, z};
+					return true;
+				}
+			}
+		}
+	}
+	for (int z = 9; z >= 0; z--)
+	{
+		for (int x = bounds.p0.x; x < bounds.p1.x; x++)
+		{
+			for (int y = bounds.p0.y; y < bounds.p1.y; y++)
+			{
+				if (parts.count({x, y, z}))
+				{
+					tile = {x, y, z};
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+bool Vehicle::attackBuilding(GameState &state, const Building &building)
+{
+	Vec2<int> start = {
+	    randBoundsInclusive(state.rng, building.bounds.p0.x,
+	                        std::max(building.bounds.p0.x, building.bounds.p1.x - 1)),
+	    randBoundsInclusive(state.rng, building.bounds.p0.y,
+	                        std::max(building.bounds.p0.y, building.bounds.p1.y - 1))};
+	Vec3<int> tile;
+	if (!buildingAimTile(building.buildingParts, building.bounds, start, tile))
+	{
+		return false;
+	}
+	auto target = Vec3<float>(tile) + Vec3<float>{0.5f, 0.5f, 0.5f};
+	auto initialTarget = target;
+	auto eq =
+	    getFirstFiringWeapon(state, target, true, {0.0f, 0.0f, 0.0f}, nullptr, false, &building);
+	if (!eq)
+	{
+		return false;
+	}
+	cloakTicksAccumulated = 0;
+	eq->fire(state, target, initialTarget, nullptr, true);
+	return true;
 }
 
 void Vehicle::fireWeaponsManual(GameState &state, Vec2<int> arc [[maybe_unused]])
@@ -3456,7 +3485,8 @@ bool Vehicle::attackTarget(GameState &state, Vec3<float> target)
 
 sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], Vec3<float> &target,
                                              bool checkLOF, Vec3<float> targetVelocity,
-                                             sp<TileObjectVehicle> enemyTile, bool pd)
+                                             sp<TileObjectVehicle> enemyTile, bool pd,
+                                             const Building *targetBuilding)
 {
 	static const std::set<TileObject::Type> sceneryVehicleSet = {TileObject::Type::Scenery,
 	                                                             TileObject::Type::Vehicle};
@@ -3467,11 +3497,16 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 	static constexpr int RETRY_COUNT_TICKS = 2 * TICKS_MULTIPLIER;
 	auto firePosition = getMuzzleLocation();
 	auto distanceVoxels = this->tileObject->getDistanceTo(target);
-	// At a craft the original measures the largest gap and fires only under the range (0x59e20)
-	if (enemyTile)
+	// At a craft, a building or a missile the original measures the largest gap and fires only
+	// under the range (0x59e20, 0x5a5a0, 0x5b2c0)
+	bool originalRules = enemyTile || targetBuilding || pd;
+	// At a craft or a missile it leads the target
+	bool leads = (enemyTile || pd) && checkLOF;
+	if (originalRules)
 	{
 		distanceVoxels = weaponDistance(this->tileObject->getCenter(), target);
 	}
+	auto chosenAim = target;
 
 	for (auto &eq : this->equipment)
 	{
@@ -3497,9 +3532,17 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			continue;
 		}
 		// Out of range
-		if (enemyTile ? distanceVoxels >= eq->getRange() : distanceVoxels > eq->getRange())
+		if (originalRules ? distanceVoxels >= eq->getRange() : distanceVoxels > eq->getRange())
 		{
 			continue;
+		}
+		// At a craft or a missile, aim where it will be after distance / projectile speed
+		// updates, along its current movement (0x59e20, 0x5b2c0). The arc is checked against
+		// that point.
+		auto aim = target;
+		if (leads)
+		{
+			aim = leadTarget(target, targetVelocity, distanceVoxels, eq->type->speed);
 		}
 		// Check firing arc
 		if (type->type != VehicleType::Type::UFO &&
@@ -3507,7 +3550,7 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 		{
 			Vec2<int> arc = {eq->type->firing_arc_1, eq->type->firing_arc_2};
 			auto facing = type->directionToVector(direction);
-			auto vecToTarget = target - position;
+			auto vecToTarget = aim - position;
 			float angleXY = glm::angle(glm::normalize(Vec2<float>{facing.x, facing.y}),
 			                           glm::normalize(Vec2<float>{vecToTarget.x, vecToTarget.y}));
 			float vecToTargetXY =
@@ -3519,11 +3562,12 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			                    : (banking == VehicleType::Banking::Descending ? -0.5f : 0.0f)},
 			    glm::normalize(Vec2<float>{vecToTargetXY, vecToTarget.z}));
 			// Every weapon, guided ones too, fires only within its arc (UFO2P.EXE 0x5b900). At
-			// a craft, a weapon outside its arc waits 5 city updates before it tries again.
+			// a craft or a building, a weapon outside its arc waits 5 city updates before it
+			// tries again.
 			if (angleXY > (float)arc.x * (float)M_PI / 8.0f ||
 			    angleZ > (float)arc.y * (float)M_PI / 8.0f)
 			{
-				if (enemyTile)
+				if (originalRules)
 				{
 					eq->setReloadTime(5 * RETRY_COUNT_TICKS);
 				}
@@ -3531,6 +3575,7 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			}
 		}
 		firingWeapon = eq;
+		chosenAim = aim;
 		break;
 	}
 
@@ -3545,12 +3590,11 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 	{
 		attepmpt = 2;
 	}
-	else if (enemyTile)
+	else if (originalRules)
 	{
-		// At a craft, aim where it will be after distance / projectile speed updates, along its
-		// current movement (0x59e20)
-		attepmpt = 0;
-		target = leadTarget(target, targetVelocity, distanceVoxels, firingWeapon->type->speed);
+		// The original checks the line of fire once, to the led point at a craft or a missile,
+		// and has no fallback to the target itself (0x59e20, 0x5a5a0, 0x5b2c0)
+		target = chosenAim;
 	}
 	else if (targetVelocity.x != 0.0f || targetVelocity.y != 0.0f || targetVelocity.z != 0.0f)
 	{
@@ -3586,7 +3630,12 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			}
 			else if (hitObject.obj->getType() == TileObject::Type::Scenery)
 			{
-				hitSomethingBad = true;
+				// At a building, a line that ends anywhere on it is fine (0x5a5a0 checks that
+				// the hit tile is within the building's bounds)
+				hitSomethingBad =
+				    !targetBuilding ||
+				    !targetBuilding->bounds.within(Vec2<int>{(int)floorf(hitObject.position.x),
+				                                             (int)floorf(hitObject.position.y)});
 			}
 		}
 		if (hitSomethingBad)
@@ -3601,10 +3650,15 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 	}
 	if (hitSomethingBad)
 	{
-		// At a craft, a blocked line of fire waits 3 city updates (UFO2P.EXE 0x5a577)
-		if (enemyTile)
+		// A blocked line of fire waits 3 city updates at a craft or a missile (UFO2P.EXE
+		// 0x5a577, 0x5b81d), 2 at a building (0x5adfc)
+		if (enemyTile || pd)
 		{
 			firingWeapon->setReloadTime(3 * RETRY_COUNT_TICKS);
+		}
+		else if (targetBuilding)
+		{
+			firingWeapon->setReloadTime(2 * RETRY_COUNT_TICKS);
 		}
 		return nullptr;
 	}

@@ -56,6 +56,7 @@
 #include "game/ui/base/vequipscreen.h"
 #include "game/ui/battle/battlebriefing.h"
 #include "game/ui/city/alertscreen.h"
+#include "game/ui/city/alientakeoverscreen.h"
 #include "game/ui/city/basedefensescreen.h"
 #include "game/ui/city/baseselectscreen.h"
 #include "game/ui/city/bribescreen.h"
@@ -4179,16 +4180,14 @@ bool CityView::handleGameStateEvent(Event *e)
 		case GameEventType::AlienTakeover:
 		{
 			auto gameOrgEvent = dynamic_cast<GameOrganisationEvent *>(e);
-			// As in the original game: an "ALIEN TAKEOVER" message naming the organisation
+			// As in the original game: the "ALIEN TAKEOVER" screen naming the organisation
 			const auto takeoverText = getOriginalTakeoverText();
 			if (!takeoverText.empty())
 			{
+				setUpdateSpeed(CityUpdateSpeed::Pause);
 				fw().stageQueueCommand(
 				    {StageCmd::Command::PUSH,
-				     mksp<MessageBox>(
-				         tr("ALIEN TAKEOVER"),
-				         format("{0}\n\n{1}", gameOrgEvent->organisation->name, takeoverText),
-				         MessageBox::ButtonOptions::Ok)});
+				     mksp<AlienTakeoverScreen>(state, gameOrgEvent->organisation, takeoverText)});
 				break;
 			}
 			fw().stageQueueCommand(

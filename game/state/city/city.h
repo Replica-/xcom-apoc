@@ -92,7 +92,6 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 	std::vector<sp<Scenery>> scenery;
 	std::list<sp<Doodad>> doodads;
 	std::vector<sp<Doodad>> portals;
-	std::list<Vec3<float>> curPortalPosList;
 
 	std::set<sp<Projectile>> projectiles;
 
@@ -133,10 +132,19 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 	void update(GameState &state, unsigned int ticks);
 	void hourlyLoop(GameState &state);
 	void dailyLoop(GameState &state);
-	void weeklyLoop(GameState &state);
 
+	// Places the gates if there are none; otherwise, in the human city, moves them as the
+	// original does each time the UFO launch timer runs out (UFO2P.EXE 0x70790)
 	void generatePortals(GameState &state);
-	bool canPlacePortal(Vec3<float> position);
+	// A gate's anchor tile is free when no tile within 1 of it, on the map, holds scenery
+	// (0x6eb10, 0x70790)
+	bool canPlacePortal(Vec3<int> position) const;
+	// The original's map is OpenApoc's from 20 to 119 on each axis
+	static constexpr int PORTAL_MAP_OFFSET = 20;
+	static constexpr int PORTAL_MAP_SIZE = 100;
+	// How far a gate's anchor may move in a week (2 x week + 15 tiles, either way), and its
+	// bounds: 10 tiles past the original's map edge on each side
+	static int portalMoveRange(int week) { return 2 * week + 15; }
 	void updateInfiltration(GameState &state);
 	void repairVehicles(GameState &state);
 	void repairScenery(GameState &state, bool debugRepair = false);
