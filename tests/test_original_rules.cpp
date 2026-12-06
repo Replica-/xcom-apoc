@@ -9,6 +9,7 @@
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
+#include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battledoor.h"
 #include "game/state/battle/battleexplosion.h"
@@ -1085,6 +1086,23 @@ void testSightRules()
 	      "a unit facing east sees out to about 76 degrees either side");
 }
 
+// The original's target choice (TACP.EXE 0x67b60): (2000 - d)^2 / 1000, then x 1.2 if the enemy
+// targets the unit, x 1.3 for the current target, x 1.75 for the one it was ordered to attack
+void testTargetScore()
+{
+	using AI = UnitAIBehavior;
+	check(AI::targetScore(0, false, false, false) == 4000, "an enemy right by the unit scores 4000");
+	// 20 tiles straight ahead is 480 of the original's units
+	check(AI::targetScore(480, false, false, false) == 2310, "one 20 tiles off scores 2310");
+	check(AI::targetScore(480, true, false, false) == 2772 &&
+	          AI::targetScore(480, false, true, false) == 3003 &&
+	          AI::targetScore(480, false, false, true) == 4042,
+	      "x 1.2 if it targets the unit, x 1.3 if it's the target, x 1.75 if ordered to attack it");
+	check(AI::targetScore(480, true, true, true) == 6305, "rounded down after each step");
+	check(AI::targetScore(480, false, false, true) > AI::targetScore(0, false, false, false),
+	      "the enemy the unit was ordered to attack 20 tiles off beats one right by it");
+}
+
 void testExplosionSpread()
 {
 	std::cout << "Case: explosion spread\n";
@@ -1651,6 +1669,7 @@ int main(int argc, char **argv)
 	testGasDoses(*state);
 	testExplosionSpread();
 	testSightRules();
+	testTargetScore();
 	testMarket(*state);
 	testOverheads(*state);
 	testRelations(*state);

@@ -1358,6 +1358,14 @@ sp<BattleUnit> Battle::placeUnit(GameState &state, StateRef<Agent> agent, Vec3<f
 		position.z = std::min(position.z, (float)map->size.z - 2.0f);
 	}
 	u->position = position;
+	// A new unit is standing; one whose body can't stand (a Multiworm, say) takes a state its body
+	// has before it goes on the map, where its sight is worked out from that state's eye height
+	auto &body = *agent->type->bodyType;
+	if (!body.allowed_body_states.count(u->current_body_state))
+	{
+		u->current_body_state = body.getFirstAllowedState();
+		u->target_body_state = u->current_body_state;
+	}
 	if (map)
 	{
 		map->addObjectToMap(u);

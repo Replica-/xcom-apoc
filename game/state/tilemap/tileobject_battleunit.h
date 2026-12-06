@@ -28,6 +28,10 @@ class TileObjectBattleUnit : public TileObject
 	}
 	// For aiming at the object
 	Vec3<float> getVoxelCentrePosition() const override;
+	// Other points of the unit's body to aim at when the line to its centre is blocked: in
+	// each of its voxel blocks, the column through the block's filled centre at 4/5, 1/2 and
+	// 1/5 of the way up its filled voxels
+	std::vector<Vec3<float>> getAimPoints() const;
 	Vec3<float> getCenterOffset() const override { return centerOffset; }
 	Vec3<float> centerOffset = {0.0f, 0.0f, 0.0f};
 

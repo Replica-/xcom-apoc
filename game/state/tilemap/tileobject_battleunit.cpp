@@ -401,6 +401,62 @@ Vec3<float> TileObjectBattleUnit::getVoxelCentrePosition() const
 	                       (float)getUnit()->getCurrentHeight() / 2.0f / 40.0f);
 }
 
+std::vector<Vec3<float>> TileObjectBattleUnit::getAimPoints() const
+{
+	std::vector<Vec3<float>> points;
+	auto u = this->getUnit();
+	auto size = u->agent->type->bodyType->size.at(u->current_body_state).at(u->facing);
+	// The min point of the voxel maps, as collisions place them
+	auto objPos = this->getCenter() - this->getVoxelOffset();
+	Vec3<float> tileSize = map.voxelMapSize;
+	for (int z = 0; z < size.z; z++)
+	{
+		for (int y = 0; y < size.y; y++)
+		{
+			for (int x = 0; x < size.x; x++)
+			{
+				auto voxelMap = getVoxelMap({x, y, z}, false);
+				if (!voxelMap)
+				{
+					continue;
+				}
+				auto centre = voxelMap->getCentre();
+				// The filled voxels of the column, so that a shot at one hits the body
+				std::vector<int> filled;
+				for (int k = 0; k < voxelMap->size.z; k++)
+				{
+					if (voxelMap->getBit({centre.x, centre.y, k}))
+					{
+						filled.push_back(k);
+					}
+				}
+				if (filled.empty())
+				{
+					continue;
+				}
+				Vec3<float> base = objPos + Vec3<float>{(float)x, (float)y, (float)z};
+				for (float part : {0.8f, 0.5f, 0.2f})
+				{
+					int k = filled[(size_t)((float)(filled.size() - 1) * part + 0.5f)];
+					auto point = base + Vec3<float>{((float)centre.x + 0.5f) / tileSize.x,
+					                                ((float)centre.y + 0.5f) / tileSize.y,
+					                                ((float)k + 0.5f) / tileSize.z};
+					// Shots only find the unit in the tiles its bounds take up, so a block
+					// sticking out of them can't be hit
+					Vec3<int> tile = point;
+					if (std::none_of(intersectingTiles.begin(), intersectingTiles.end(),
+					                 [&](Tile *t) { return t->position == tile; }))
+					{
+						continue;
+					}
+					points.push_back(point);
+				}
+			}
+		}
+	}
+	return points;
+}
+
 sp<VoxelMap> TileObjectBattleUnit::getVoxelMap(Vec3<int> mapIndex, bool) const
 {
 	auto u = this->getUnit();

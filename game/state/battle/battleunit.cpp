@@ -1096,8 +1096,8 @@ WeaponStatus BattleUnit::canAttackUnit(GameState &state, sp<BattleUnit> unit,
                                        sp<AEquipment> rightHand, sp<AEquipment> leftHand)
 {
 	bool realTime = state.current_battle->mode == Battle::Mode::RealTime;
-	auto targetPosition = unit->tileObject->getVoxelCentrePosition();
-	if (hasLineToUnit(unit))
+	Vec3<float> targetPosition;
+	if (findLineToUnit(unit, false, &targetPosition))
 	{
 		// One of held weapons is in range
 		bool rightCanFire =
@@ -1126,8 +1126,14 @@ WeaponStatus BattleUnit::canAttackUnit(GameState &state, sp<BattleUnit> unit,
 
 bool BattleUnit::hasLineToUnit(const sp<BattleUnit> unit, bool useLOS) const
 {
+	return findLineToUnit(unit, useLOS, nullptr);
+}
+
+bool BattleUnit::findLineToUnit(const sp<BattleUnit> unit, bool useLOS, Vec3<float> *point) const
+{
 	auto muzzleLocation = getMuzzleLocation();
-	auto targetPosition = unit->tileObject->getVoxelCentrePosition();
+	auto centre = unit->tileObject->getVoxelCentrePosition();
+	auto targetPosition = centre;
 	if (unit->isLarge())
 	{
 		// Offset search for large units as they can get caught up in ground
@@ -1135,7 +1141,29 @@ bool BattleUnit::hasLineToUnit(const sp<BattleUnit> unit, bool useLOS) const
 		auto targetvVectorDelta = glm::normalize(targetPosition - muzzleLocation) * 0.75f;
 		targetPosition -= targetvVectorDelta;
 	}
-	return hasLineToPosition(targetPosition, useLOS);
+	if (hasLineToPosition(targetPosition, useLOS))
+	{
+		if (point)
+		{
+			*point = centre;
+		}
+		return true;
+	}
+	// The centre can be out of reach while other parts of the body aren't: a large unit
+	// straddling a door frame or a wall has its centre on the wall, and a unit under the low
+	// end of a staircase has its middle inside the stairs (OpenApoc issues #1403, #1448, #1353)
+	for (auto &p : unit->tileObject->getAimPoints())
+	{
+		if (hasLineToPosition(p, useLOS))
+		{
+			if (point)
+			{
+				*point = p;
+			}
+			return true;
+		}
+	}
+	return false;
 }
 
 bool BattleUnit::hasUnitLineToUnit(const sp<BattleUnit> unit) const
@@ -3923,8 +3951,20 @@ void BattleUnit::updateAttacking(GameState &state, unsigned int ticks)
 		switch (targetingMode)
 		{
 			case TargetingMode::Unit:
-				targetPosition = targetUnit->tileObject->getVoxelCentrePosition();
+			{
+				// Aim at the part of the target a line reaches, found again with each target
+				// check (the centre when that's reachable, or nothing is)
+				auto centre = targetUnit->tileObject->getVoxelCentrePosition();
+				if (ticksUntillNextTargetCheck <= ticks)
+				{
+					Vec3<float> point;
+					targetAimOffset = findLineToUnit(targetUnit, false, &point)
+					                      ? point - centre
+					                      : Vec3<float>{0.0f, 0.0f, 0.0f};
+				}
+				targetPosition = centre + targetAimOffset;
 				break;
+			}
 			case TargetingMode::TileCenter:
 			{
 				// Shoot parallel to the ground

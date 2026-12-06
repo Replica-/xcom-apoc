@@ -25,7 +25,8 @@ class AIMovement;
 //   (0x66e10, 0x6ad60, 0x401c0);
 // - any setting: an attack order sends the unit after the target (0x3df95), and a player's order
 //   is followed for a while before the behaviour takes over again (+0x28a).
-// Not ported yet: the re-step into a remembered peek tile (0x6cdd0) and retargeting (0x67b60).
+// The target is picked by the original's scores (0x67b60), and a normal unit whose hold at its
+// spot runs out steps back into the tile it last stepped out to, when that's next to it (0x6cdd0).
 class UnitAIBehavior : public UnitAI
 {
   public:
@@ -104,13 +105,28 @@ class UnitAIBehavior : public UnitAI
 	// is far enough compared with the spot, or there is none
 	static bool shouldFallBack(GameState &state, BattleUnit &u, const sp<BattleUnit> &target);
 
+	// The original's target choice (0x67b60). The score of an enemy at a distance d (the longest
+	// axis between the two units' eyes, 24 a tile across and 40 a level up): (2000 - d)^2 / 1000,
+	// then x 1.2 if it targets this unit, x 1.3 if it's the current target and x 1.75 if the
+	// unit was ordered to attack it, in that order
+	static int targetScore(int distance, bool targetsUnit, bool current, bool ordered);
+	// The distance targetScore takes
+	static int targetDistance(const BattleUnit &u, const BattleUnit &e);
+	// Picks the unit's target and keeps it as the current one: the best-scoring enemy its side
+	// sees within 150 half tiles, which the unit sees or has a sight line to. With none, the
+	// current target is kept while the unit is stepping out, up or ducked, or holding its spot
+	// with the target in sight of its side within 25 half tiles
+	StateRef<BattleUnit> pickTarget(GameState &state, BattleUnit &u);
+	// The current target (the original's +0x258)
+	StateRef<BattleUnit> currentTarget;
+
   private:
 	sp<AIMovement> thinkEvasive(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
 	                            bool armed);
 	sp<AIMovement> thinkAggressive(GameState &state, BattleUnit &u, bool armed);
 	sp<AIMovement> chase(GameState &state, BattleUnit &u, bool closeIn);
 	void thinkCover(GameState &state, BattleUnit &u, const sp<BattleUnit> &target, bool armed);
-	sp<AIMovement> thinkNormal(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
+	sp<AIMovement> thinkNormal(GameState &state, BattleUnit &u, sp<BattleUnit> target,
 	                           bool armed);
 
 	// Where the unit was when it last thought; moving off starts the cover routine over
@@ -126,11 +142,19 @@ class UnitAIBehavior : public UnitAI
 		// Stepping out to, or standing on, a tile with a line of fire
 		Peeking,
 		// Going back to the spot
-		Returning
+		Returning,
+		// Stepping back into the last peek tile once the hold at the spot has run out (0x6cdd0)
+		Restepping
 	};
 	PeekState peekState = PeekState::None;
 	// Where the unit stepped out from
 	Vec3<int> peekFrom = {0, 0, 0};
+	// The tile it last stepped out to (+0x2aa)
+	bool lastPeekSet = false;
+	Vec3<int> lastPeek = {0, 0, 0};
+	// The step back into the last peek tile (0x6cdd0): when it's within a tile of the unit and
+	// the unit can step into it, the unit's tile becomes its spot and it walks there
+	sp<AIMovement> restep(BattleUnit &u);
 	// The tile next to the unit, tried straight ones first, from which it has a line of fire at
 	// the target and the target is in range (0x69c30). False if there's none
 	static bool findPeekTile(GameState &state, BattleUnit &u, const BattleUnit &target,

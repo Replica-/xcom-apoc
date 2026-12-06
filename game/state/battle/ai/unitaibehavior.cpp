@@ -96,33 +96,6 @@ bool harmful(const StateRef<BattleUnit> &e)
 	       e->getAIType() != AIType::None && e->getAIType() != AIType::Civilian;
 }
 
-// The enemy the unit fights: its focus if its side sees it (the original keeps a target at
-// +0x258 whether or not the unit itself sees it), else the closest one it sees
-StateRef<BattleUnit> findTarget(GameState &state, BattleUnit &u)
-{
-	auto &sideSees = state.current_battle->visibleEnemies[u.owner];
-	if (harmful(u.focusUnit) && sideSees.find(u.focusUnit) != sideSees.end())
-	{
-		return u.focusUnit;
-	}
-	StateRef<BattleUnit> best;
-	float bestDistance = FLT_MAX;
-	for (auto &e : u.visibleEnemies)
-	{
-		if (!harmful(e))
-		{
-			continue;
-		}
-		auto distance = glm::distance(e->position, u.position);
-		if (distance < bestDistance)
-		{
-			bestDistance = distance;
-			best = e;
-		}
-	}
-	return best;
-}
-
 // Whether the enemy faces the place: the direction to it is within 3 of the 16 compass points of
 // the enemy's facing (0x63100)
 bool facesTowards(const BattleUnit &e, Vec3<int> place)
@@ -174,6 +147,98 @@ sp<AIMovement> moveTo(BattleUnit &u, AIMovement::Type type, Vec3<int> where)
 } // namespace
 
 UnitAIBehavior::UnitAIBehavior() { type = Type::Behavior; }
+
+int UnitAIBehavior::targetScore(int distance, bool targetsUnit, bool current, bool ordered)
+{
+	int score = (2000 - distance) * (2000 - distance) / 1000;
+	if (targetsUnit)
+	{
+		score = score * 120 / 100;
+	}
+	if (current)
+	{
+		score = score * 130 / 100;
+	}
+	if (ordered)
+	{
+		score = score * 175 / 100;
+	}
+	return score;
+}
+
+int UnitAIBehavior::targetDistance(const BattleUnit &u, const BattleUnit &e)
+{
+	// 0x67b60: from 4/5 of each unit's current height up, the longest of the three axes
+	auto d = glm::abs(aimPoint(e) - aimPoint(u));
+	return std::max({(int)(d.x * 24.0f), (int)(d.y * 24.0f), (int)(d.z * 40.0f)});
+}
+
+StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
+{
+	auto &sideSees = state.current_battle->visibleEnemies[u.owner];
+	Vec3<int> pos = u.position;
+	StateRef<BattleUnit> best;
+	int bestScore = 0;
+	for (auto &e : sideSees)
+	{
+		// An enemy that is up, that the unit's side sees, within 150 half tiles (0x1f100)
+		if (!harmful(e) || distance2D(pos, e->position) >= 150)
+		{
+			continue;
+		}
+		int score = targetScore(targetDistance(u, *e), e->focusUnit && e->focusUnit->id == u.id,
+		                        currentTarget == e, u.focusUnit == e);
+		if (best && score <= bestScore)
+		{
+			continue;
+		}
+		// The unit sees it (0x66bf0), or has a sight line to it (0x68570)
+		if (u.visibleEnemies.find(e) == u.visibleEnemies.end() &&
+		    !u.hasLineToPosition(e->getSightTarget(), true))
+		{
+			continue;
+		}
+		best = e;
+		bestScore = score;
+	}
+	// With nothing found, the current target is kept while the unit is stepping out, up or
+	// ducked, or holding its spot with the target close and in sight of its side
+	if (!best && harmful(currentTarget))
+	{
+		bool busy = peekState != PeekState::None || coverState != CoverState::Idle;
+		bool holding = spotPasses > 0 && u.aiSpotSet && pos == u.aiSpot &&
+		               sideSees.find(currentTarget) != sideSees.end() &&
+		               distance2D(pos, currentTarget->position) < 25;
+		if ((busy && canShoot(state, u)) || holding)
+		{
+			best = currentTarget;
+		}
+	}
+	currentTarget = best;
+	return best;
+}
+
+sp<AIMovement> UnitAIBehavior::restep(BattleUnit &u)
+{
+	Vec3<int> pos = u.position;
+	auto d = glm::abs(lastPeek - pos);
+	if (!lastPeekSet || lastPeek == pos || d.x > 1 || d.y > 1 || d.z > 1)
+	{
+		return nullptr;
+	}
+	auto &map = u.tileObject->map;
+	BattleUnitTileHelper helper{map, u};
+	if (!map.isTileInBounds(lastPeek) ||
+	    !helper.canEnterTile(map.getTile(pos), map.getTile(lastPeek)))
+	{
+		return nullptr;
+	}
+	peekState = PeekState::Restepping;
+	u.aiSpotSet = true;
+	u.aiSpot = pos;
+	u.aiDisplaced = true;
+	return moveTo(u, AIMovement::Type::GetInRange, lastPeek);
+}
 
 void UnitAIBehavior::reset(GameState &, BattleUnit &) {}
 
@@ -753,7 +818,8 @@ sp<AIMovement> UnitAIBehavior::thinkEvasive(GameState &state, BattleUnit &u,
 
 sp<AIMovement> UnitAIBehavior::thinkAggressive(GameState &state, BattleUnit &u, bool armed)
 {
-	auto target = findTarget(state, u);
+	// The target picked at the start of this pass
+	auto target = currentTarget;
 	if (hasGotoMission(u))
 	{
 		// On the move it runs only with nothing to shoot with or at; otherwise it keeps the
@@ -829,7 +895,7 @@ void UnitAIBehavior::thinkCover(GameState &state, BattleUnit &u, const sp<Battle
 }
 
 sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
-                                           const sp<BattleUnit> &target, bool armed)
+                                           sp<BattleUnit> target, bool armed)
 {
 	auto now = state.gameTime.getTicks();
 	bool obeying = now < u.aiObeyUntil;
@@ -851,6 +917,11 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 			}
 			return nullptr;
 		}
+		// No line at the target from here: try picking a target again first (0x67b60)
+		if (!lineHere())
+		{
+			target = pickTarget(state, u);
+		}
 		// Back to the spot, at a run, when there's nothing to shoot from here
 		if (!target || !armed || obeying || !lineHere())
 		{
@@ -870,6 +941,15 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 			peekState = PeekState::None;
 		}
 		return nullptr;
+	}
+	// The step back into the peek tile (0x6cdd0, +0x2a8 = 3) waits until the unit gets there
+	if (peekState == PeekState::Restepping)
+	{
+		if (moving)
+		{
+			return nullptr;
+		}
+		peekState = PeekState::None;
 	}
 	// Up or ducked keeps the hold countdown topped up (0x65d70 sets +0x2a6 while +0x2a9 is)
 	if (coverState != CoverState::Idle)
@@ -898,6 +978,16 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		else if (spotPasses > 0)
 		{
 			spotPasses--;
+			// The hold has run out away from where the player sent the unit: 0x66d30 sends it
+			// back there, but 0x6cdd0 steps it into the tile it last stepped out to instead, if
+			// that's next to it, and the tile it leaves becomes its spot
+			if (spotPasses == 0 && pos != u.orderedPosition)
+			{
+				if (auto m = restep(u))
+				{
+					return m;
+				}
+			}
 		}
 		// No line from the spot: step out to a tile next to it that has one (0x69c30)
 		Vec3<int> peek;
@@ -906,6 +996,8 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		{
 			peekState = PeekState::Peeking;
 			peekFrom = pos;
+			lastPeekSet = true;
+			lastPeek = peek;
 			u.aiRunning = false;
 			u.aiDisplaced = true;
 			return moveTo(u, AIMovement::Type::GetInRange, peek);
@@ -915,6 +1007,17 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 	// Only once the countdown has run out
 	if (spotPasses > 0)
 	{
+		// Away from its spot with the hold running, 0x65d70 sends the unit back where the player
+		// sent it (0x66e10, which ends the hold), and 0x6cdd0 steps it into the tile it last
+		// stepped out to instead, if that's next to it
+		if (pos != u.orderedPosition)
+		{
+			if (auto m = restep(u))
+			{
+				spotPasses = 0;
+				return m;
+			}
+		}
 		spotPasses--;
 		return nullptr;
 	}
@@ -972,7 +1075,7 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 		lastPosition = pos;
 	}
 
-	auto target = findTarget(state, u);
+	auto target = pickTarget(state, u);
 	// The unit stays alert for a few passes after it loses its enemy (the original's countdown
 	// at unit +0x2a6, 4 - behaviour, refreshed while it is up out of cover), then goes back to
 	// the stance and pace its modes give, as the original resets its wanted body state when the

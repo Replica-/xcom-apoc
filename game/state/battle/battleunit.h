@@ -219,6 +219,9 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	std::list<StateRef<BattleUnit>> focusedByUnits;
 	// Ticks until we check if target is still valid, turn to it etc.
 	unsigned int ticksUntillNextTargetCheck = 0;
+	// Where on the target unit we aim, from its centre: the part a line reaches (not saved;
+	// found again at the next target check)
+	Vec3<float> targetAimOffset = {0.0f, 0.0f, 0.0f};
 
 	// Psi
 
@@ -487,6 +490,9 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Clear LOF means no friendly fire and no map part in between
 	// Clear LOS means nothing in between
 	bool hasLineToUnit(const sp<BattleUnit> unit, bool useLOS = false) const;
+	// The same, giving the point of the target the line reaches: its centre if it can,
+	// else another part of its body (TileObjectBattleUnit::getAimPoints)
+	bool findLineToUnit(const sp<BattleUnit> unit, bool useLOS, Vec3<float> *point) const;
 	// True if no unit of this unit's side (or a neutral one) is in the line of fire to the target;
 	// map parts in the way don't count, as the shot just hits them
 	bool hasUnitLineToUnit(const sp<BattleUnit> unit) const;

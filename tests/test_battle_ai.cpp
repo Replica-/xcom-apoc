@@ -10,7 +10,9 @@
 #include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battleunit.h"
+#include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunitmission.h"
+#include "game/state/city/building.h"
 #include "game/state/city/city.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/gamestate.h"
@@ -20,10 +22,13 @@
 #include "game/state/shared/aequipment.h"
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
+#include "game/state/tilemap/collision.h"
 #include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_battlemappart.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include "game/state/tilemap/tileobject_shadow.h"
 #include <cstdio>
+#include <glm/glm.hpp>
 #include <list>
 
 using namespace OpenApoc;
@@ -538,6 +543,10 @@ bool runSidestep(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	battle->visibleUnits[agent->owner].insert(alienRef);
 	battle->visibleEnemies[agent->owner].insert(alienRef);
 	auto ai = behaviorAI(*agent);
+	// The alien is already its target, and it's holding its spot: with no sight line to the
+	// alien, the original keeps a target it had while it holds its spot close by (0x67b60)
+	ai->currentTarget = alienRef;
+	ai->spotPasses = 3;
 	bool stepped = false, fired = false;
 	for (int i = 0; i < 8 * 6; i++)
 	{
@@ -557,18 +566,369 @@ bool runSidestep(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	}
 	check(stepped, "a normal agent with no line from its spot steps out to a tile with one");
 	check(fired, "and fires from there");
-	// The alien goes: it runs back to its spot
+	// The alien goes: it runs back to its spot. The player sent it to where the alien was, so
+	// once its hold at the spot runs out it would leave the spot
 	takeOff(alien);
-	bool ran = false;
-	for (int i = 0; i < 8 * 6; i++)
+	agent->orderedPosition = at;
+	bool ran = false, back = false;
+	for (int i = 0; i < 8 * 6 && !back; i++)
 	{
 		agent->aiSpotSet = true;
 		agent->aiSpot = start;
 		state->update(TICKS_PER_SECOND / 8);
 		ran = ran || agent->current_movement_state == MovementState::Running;
+		back = (Vec3<int>)agent->position == start &&
+		       ai->peekState == UnitAIBehavior::PeekState::None && !agent->isMoving();
 	}
-	check((Vec3<int>)agent->position == start, "with nothing to shoot it goes back to its spot");
+	check(back, "with nothing to shoot it goes back to its spot");
 	check(ran, "running");
+	// 0x6cdd0: when its hold runs out it steps back into the tile it stepped out to, and the
+	// tile it leaves becomes its spot
+	Vec3<int> stepTo = ai->lastPeek;
+	bool restepped = false, there = false;
+	for (int i = 0; i < 8 * 8 && !there; i++)
+	{
+		state->update(TICKS_PER_SECOND / 8);
+		restepped = restepped || ai->peekState == UnitAIBehavior::PeekState::Restepping;
+		there = restepped && (Vec3<int>)agent->position == stepTo;
+		if (getenv("AI_DEBUG") && i % 2 == 0)
+		{
+			Vec3<int> pos = agent->position;
+			printf("    r%d: at %d,%d,%d peek %d hold %d spot %d,%d,%d (%d)\n", i, pos.x, pos.y,
+			       pos.z, (int)ai->peekState, ai->spotPasses, agent->aiSpot.x, agent->aiSpot.y,
+			       agent->aiSpot.z, (int)agent->aiSpotSet);
+		}
+	}
+	printf("    steps back to %d,%d,%d\n", stepTo.x, stepTo.y, stepTo.z);
+	check(restepped && there,
+	      "once its hold runs out it steps back into the tile it stepped out to");
+	check(agent->aiSpotSet && agent->aiSpot == start, "and the tile it left is its spot");
+	return true;
+}
+
+// Whether the line from the agent's muzzle to a point, walked voxel by voxel as the game's own
+// line-of-fire check walks it, meets the target's body before any map part or other unit
+bool shotReaches(BattleUnit &agent, sp<BattleUnit> target, Vec3<float> point)
+{
+	auto from = agent.getMuzzleLocation();
+	auto end = point;
+	static const std::set<TileObject::Type> all = {
+	    TileObject::Type::Ground, TileObject::Type::LeftWall, TileObject::Type::RightWall,
+	    TileObject::Type::Feature, TileObject::Type::Unit};
+	auto c = agent.tileObject->map.findCollision(from, end, all, agent.tileObject);
+	bool hit = c && c.obj.get() == target->tileObject.get();
+	if (!hit && getenv("AI_DEBUG"))
+	{
+		auto u = target->tileObject;
+		printf("      from %.2f,%.2f,%.2f: hits %s at %.2f,%.2f,%.2f; unit centre %.2f,%.2f,%.2f "
+		       "bounds %.2f,%.2f,%.2f tiles",
+		       from.x, from.y, from.z, c ? (int)c.obj->getType() == (int)TileObject::Type::Unit
+		                                       ? "another unit"
+		                                       : "a map part"
+		                                 : "nothing",
+		       c.position.x, c.position.y, c.position.z, u->getCenter().x, u->getCenter().y,
+		       u->getCenter().z, u->getBounds().x, u->getBounds().y, u->getBounds().z);
+		for (auto t : u->getIntersectingTiles())
+		{
+			printf(" %d,%d,%d", t->position.x, t->position.y, t->position.z);
+		}
+		printf("\n");
+	}
+	return hit;
+}
+
+// Line of fire to a target whose centre is out of reach while another part of its body isn't:
+// a large unit across a door frame or against a wall, a unit with its middle inside a
+// staircase (OpenApoc issues #1403, #1448, #1353)
+bool runLineOfFire(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                   sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+	bool any = false;
+	for (int pass = 0; pass < 2; pass++)
+	{
+		auto target = alien;
+		if (pass == 1)
+		{
+			// Then a Multiworm, the unit the doorway reports are about, lying stretched out as in
+			// the reports. It can't stand: Battle::placeUnit used to crash on that, putting it
+			// on the map standing (as Battle::spawnUnit does)
+			Vec3<float> at = alien->position;
+			takeOff(alien);
+			StateRef<AgentType> wormType{state.get(), "AGENTTYPE_MULTIWORM"};
+			auto wormAgent =
+			    state->agent_generator.createAgent(*state, state->getAliens(), wormType);
+			wormAgent->city = state->current_city;
+			target = battle->placeUnit(*state, wormAgent, at);
+			check(wormType->bodyType->allowed_body_states.count(target->current_body_state) > 0,
+			      "a unit that can't stand goes on the map in a state its body has");
+			// Lying down, set directly: setBodyState would want its animations, which a UFO
+			// battle with no Multiworms doesn't load
+			auto body = wormType->bodyType->allowed_body_states.count(BodyState::Prone)
+			                ? BodyState::Prone
+			                : wormType->bodyType->getFirstAllowedState();
+			target->current_body_state = body;
+			target->target_body_state = body;
+			target->setPosition(*state, at, true);
+			target->assignToSquad(*battle);
+			target->aiList.aiList.clear();
+			target->missions.clear();
+		}
+		bool large = target->isLarge();
+		bool worm = pass == 1;
+		auto name = worm ? "multiworm" : "alien";
+		int found = 0, reached = 0, attackable = 0, blockedCentres = 0;
+		for (int z = 0; z < map.size.z && found < 40; z++)
+		{
+			for (int y = 1; y < map.size.y && found < 40; y++)
+			{
+				for (int x = 1; x < map.size.x && found < 40; x++)
+				{
+					Vec3<int> p{x, y, z};
+					auto tile = map.getTile(p);
+					if (!tile->getCanStand(large) || tile->getUnitIfPresent())
+					{
+						continue;
+					}
+					for (auto f : {Vec2<int>{1, 0}, Vec2<int>{1, 1}})
+					{
+						// Only facings the body has a shape for
+						auto &sizes = target->agent->type->bodyType->size.at(
+						    target->current_body_state);
+						if (sizes.find(f) == sizes.end())
+						{
+							continue;
+						}
+						target->missions.clear();
+						target->setPosition(*state, tile->getRestingPosition(large), true);
+						target->setFacing(*state, f);
+						for (auto d : dirs)
+						{
+							for (int k : {3, 5})
+							{
+								Vec3<int> q = p + Vec3<int>{d.x * k, d.y * k, 0};
+								if (!freeTile(*battle, q))
+								{
+									continue;
+								}
+								place(*state, *battle, agent, q, {-d.x, -d.y});
+								Vec3<float> point;
+								auto centre = target->tileObject->getVoxelCentrePosition();
+								if (!agent->findLineToUnit(target, false, &point))
+								{
+									continue;
+								}
+								if (point == centre)
+								{
+									continue;
+								}
+								blockedCentres++;
+								found++;
+								bool hits = shotReaches(*agent, target, point);
+								reached += hits ? 1 : 0;
+								if (agent->canAttackUnit(*state, target) != WeaponStatus::NotFiring)
+								{
+									attackable++;
+								}
+								if (found <= 3 || !hits)
+								{
+									printf("    %s at %d,%d,%d facing %d,%d, agent at %d,%d,%d: aims "
+									       "at %.2f,%.2f,%.2f%s\n",
+									       name, p.x, p.y, p.z, f.x, f.y,
+									       q.x, q.y, q.z, point.x, point.y, point.z,
+									       hits ? "" : " MISSES");
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		printf("    %s: %d places with the centre out of reach and another part in reach, %d "
+		       "lines there meet it, %d can be attacked\n",
+		       name, found, reached, attackable);
+		if (worm)
+		{
+			check(found > 0, "a multiworm with its centre out of reach can still be targeted");
+		}
+		if (found > 0)
+		{
+			check(reached == found, worm ? "and the line to the part in reach meets the multiworm"
+			                             : "and the line to the part in reach meets the alien");
+			check(attackable == found, "and the agent can be ordered to attack it there");
+			any = true;
+		}
+		std::ignore = blockedCentres;
+	}
+	return any;
+}
+
+// The same in a building, where a unit can stand under the low end of a staircase with its middle
+// inside the stairs (OpenApoc issue #1353): places where the line to the target's middle is
+// blocked right at it, and another part of its body is in reach
+bool runBuilding(const UString &buildingId)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return true;
+	}
+	StateRef<Building> building{state.get(), buildingId};
+	printf("building %s\n", building->name.c_str());
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, building->owner, playerAgents, nullptr, nullptr, nullptr,
+	                    playerCraft, building);
+	if (!state->current_battle)
+	{
+		printf("    no battle here\n");
+		return false;
+	}
+	auto battle = state->current_battle;
+	Battle::enterBattle(*state);
+	battle->mode = Battle::Mode::RealTime;
+	sp<BattleUnit> agent;
+	for (auto &u : battle->units)
+	{
+		auto &unit = u.second;
+		if (!agent && unit->owner == state->getPlayer() && !unit->isLarge())
+		{
+			agent = unit;
+			continue;
+		}
+		takeOff(unit);
+	}
+	if (!agent)
+	{
+		printf("    no agent to use\n");
+		return false;
+	}
+	battle->aiBlock.aiList.clear();
+	auto alien = battle->spawnUnit(*state, building->owner, {state.get(), "AGENTTYPE_ANTHROPOD"},
+	                               agent->position, {1, 0});
+	alien->aiList.aiList.clear();
+	auto &map = *battle->map;
+	static const std::set<TileObject::Type> parts = {
+	    TileObject::Type::Ground, TileObject::Type::LeftWall, TileObject::Type::RightWall,
+	    TileObject::Type::Feature};
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, 1}, {1, -1}, {-1, -1}};
+	int found = 0, reached = 0, attackable = 0, tried = 0, blocked = 0, nearMiddle = 0;
+	for (int z = 0; z < map.size.z && found < 20; z++)
+	{
+		for (int y = 0; y < map.size.y && found < 20; y++)
+		{
+			for (int x = 0; x < map.size.x && found < 20; x++)
+			{
+				Vec3<int> p{x, y, z};
+				auto tile = map.getTile(p);
+				if (!tile->getCanStand() || !tile->getPassable() || tile->getUnitIfPresent())
+				{
+					continue;
+				}
+				alien->missions.clear();
+				alien->setPosition(*state, tile->getRestingPosition(), true);
+				for (auto d : dirs)
+				{
+					for (int k : {2, 4})
+					{
+						Vec3<int> q = p + Vec3<int>{d.x * k, d.y * k, 0};
+						if (!freeTile(*battle, q))
+						{
+							continue;
+						}
+						place(*state, *battle, agent, q, {-d.x, -d.y});
+						auto centre = alien->tileObject->getVoxelCentrePosition();
+						auto c = map.findCollision(agent->getMuzzleLocation(), centre, parts,
+						                           agent->tileObject);
+						tried++;
+						if (c)
+						{
+							blocked++;
+						}
+						// Blocked right at its middle: the middle is inside a map part
+						if (!c || glm::length(c.position - centre) > 0.5f ||
+						    c.obj->getType() == TileObject::Type::LeftWall ||
+						    c.obj->getType() == TileObject::Type::RightWall)
+						{
+							continue;
+						}
+						nearMiddle++;
+						Vec3<float> point;
+						if (!agent->findLineToUnit(alien, false, &point))
+						{
+							if (nearMiddle <= 8)
+							{
+								auto part = std::static_pointer_cast<TileObjectBattleMapPart>(c.obj)
+								                ->getOwner();
+								auto pts = alien->tileObject->getAimPoints();
+								int clear = 0;
+								for (auto &pt : pts)
+								{
+									auto cc = map.findCollision(agent->getMuzzleLocation(), pt,
+									                            parts, agent->tileObject);
+									clear += cc ? 0 : 1;
+								}
+								printf("    no line: alien at %d,%d,%d middle %.2f,%.2f,%.2f in %s "
+								       "(hit %.2f,%.2f,%.2f), agent at %d,%d,%d, %d of %d points "
+								       "clear\n",
+								       p.x, p.y, p.z, centre.x, centre.y, centre.z,
+								       part->type.id.c_str(), c.position.x, c.position.y,
+								       c.position.z, q.x, q.y, q.z, clear, (int)pts.size());
+							}
+							continue;
+						}
+						found++;
+						bool hits = shotReaches(*agent, alien, point);
+						reached += hits ? 1 : 0;
+						if (agent->canAttackUnit(*state, alien) != WeaponStatus::NotFiring)
+						{
+							attackable++;
+						}
+						if (found <= 3 || !hits)
+						{
+							auto part =
+							    std::static_pointer_cast<TileObjectBattleMapPart>(c.obj)->getOwner();
+							printf("    alien at %d,%d,%d (middle %.2f,%.2f,%.2f inside %s at level %d, height %d, floor %d, stand at %.2f), agent at "
+							       "%d,%d,%d: aims at %.2f,%.2f,%.2f%s\n",
+							       p.x, p.y, p.z, centre.x, centre.y, centre.z,
+							       part->type.id.c_str(), part->tileObject->getOwningTile()->position.z, part->type->height, (int)part->type->floor, tile->getRestingPosition().z, q.x, q.y, q.z, point.x, point.y, point.z,
+							       hits ? "" : " MISSES");
+						}
+					}
+				}
+			}
+		}
+	}
+	printf("    %d places with the middle inside a map part and another part in reach, %d lines "
+	       "there meet it, %d can be attacked\n",
+	       found, reached, attackable);
+	printf("    (%d lines tried, %d blocked, %d blocked at the middle)\n", tried, blocked,
+	       nearMiddle);
+	if (found == 0)
+	{
+		return false;
+	}
+	check(true, "an alien with its middle inside a map part (under stairs) can be targeted");
+	check(reached == found, "and the line to the part in reach meets it");
+	check(attackable == found, "and the agent can be ordered to attack it there");
 	return true;
 }
 
@@ -657,6 +1017,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 1)
 	{
 		return runEvasive(state, battle, agent, alien);
+	}
+	if (scenario == 5)
+	{
+		return runLineOfFire(state, battle, agent, alien);
 	}
 	if (scenario == 4)
 	{
@@ -773,8 +1137,8 @@ int main(int argc, char **argv)
 	}
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
 	                       "aggressive: go after the target", "normal: step out for a shot",
-	                       "sight: range and cone"};
-	for (int scenario = 0; scenario < 5; scenario++)
+	                       "sight: range and cone", "line of fire: a part of the body in reach"};
+	for (int scenario = getenv("SKIP_UFO") ? 6 : 0; scenario < 6; scenario++)
 	{
 		printf("== %s\n", names[scenario]);
 		bool tested = false;
@@ -792,6 +1156,38 @@ int main(int argc, char **argv)
 			}
 		}
 		check(tested, "found a battle to test it in");
+	}
+
+	printf("== line of fire: a target under stairs\n");
+	{
+		std::vector<UString> buildings;
+		{
+			auto state = loadState();
+			for (auto &b : state->buildings)
+			{
+				if (b.second->battle_map && b.second->owner != state->getPlayer() &&
+				    !b.second->base)
+				{
+					buildings.push_back(b.first);
+				}
+			}
+		}
+		bool tested = false;
+		const char *only = getenv("BUILDING");
+		int tries = 0;
+		for (auto &b : buildings)
+		{
+			if ((only && b != only) || (!only && ++tries > 8))
+			{
+				continue;
+			}
+			if (runBuilding(b))
+			{
+				tested = true;
+				break;
+			}
+		}
+		check(tested, "found a building to test it in");
 	}
 
 	printf(failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");
