@@ -24,11 +24,13 @@
 #include "game/state/shared/aequipment.h"
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
+#include "game/state/shared/projectile.h"
 #include "game/state/tilemap/collision.h"
 #include "game/state/tilemap/tilemap.h"
 #include "game/state/tilemap/tileobject_battlemappart.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include "game/state/tilemap/tileobject_shadow.h"
+#include <algorithm>
 #include <cstdio>
 #include <glm/glm.hpp>
 #include <list>
@@ -683,6 +685,22 @@ bool runSidestep(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	// alien, the original keeps a target it had while it holds its spot close by (0x67b60)
 	ai->currentTarget = alienRef;
 	ai->spotPasses = 3;
+	// The line from the spot is from the unit's height, so it doesn't step out while it's still
+	// changing stance (the stance it's leaving could give a line it won't have)
+	auto settled = agent->target_body_state;
+	agent->target_body_state = settled == BodyState::Kneeling ? BodyState::Standing
+	                                                          : BodyState::Kneeling;
+	ai->runPassNow();
+	ai->think(*state, *agent, false);
+	check(ai->peekState == UnitAIBehavior::PeekState::None,
+	      "it doesn't step out while it's changing stance");
+	agent->target_body_state = settled;
+	ai->runPassNow();
+	auto decision = std::get<0>(ai->think(*state, *agent, false));
+	check(ai->peekState == UnitAIBehavior::PeekState::Peeking && decision.movement &&
+	          decision.movement->targetLocation == peek,
+	      "once it has its stance it does");
+	ai->peekState = UnitAIBehavior::PeekState::None;
 	bool stepped = false, fired = false;
 	for (int i = 0; i < 8 * 6; i++)
 	{
@@ -1378,6 +1396,314 @@ bool runUfo(const UString &typeId, int scenario)
 	check(!agent->aiStanceSet, "a new stance mode drops the AI's stance");
 	return true;
 }
+// A whole UFO battle left to the AI, every unit on the map, watched for oddities: units turning
+// or changing stance back and forth, stepping back and forth between two tiles, and computer
+// turns that never end. Run by hand: SOAK=rt or SOAK=tb, SOAK_SECONDS (game seconds, or turns
+// in turn-based play), SOAK_BEHAVIOR=0/1/2 for the agents, SOAK_SEED, UFO_TYPE
+struct SoakUnit
+{
+	UString name;
+	bool player = false;
+	Vec2<int> facing, prevFacing;
+	uint64_t facingAt = 0;
+	BodyState body = BodyState::Standing, prevBody = BodyState::Standing;
+	uint64_t bodyAt = 0;
+	Vec3<int> pos, prevPos;
+	uint64_t posAt = 0;
+	int idleTurns = 0, idleTurnBacks = 0, rounds = 0;
+	int turns = 0, turnBacks = 0, bodyChanges = 0, bodyBacks = 0, steps = 0, stepBacks = 0,
+	    shots = 0;
+	bool firing = false, died = false;
+};
+
+void soakWatch(GameState &state, Battle &battle, std::map<UString, SoakUnit> &watch)
+{
+	auto now = state.gameTime.getTicks();
+	const uint64_t soon = 2 * TICKS_PER_SECOND;
+	// Rounds fired: each new projectile counts for its firer
+	static std::set<Projectile *> seen;
+	std::set<Projectile *> live;
+	for (auto &p : battle.projectiles)
+	{
+		live.insert(p.get());
+		if (!seen.count(p.get()) && p->firerUnit)
+		{
+			auto it = watch.find(p->firerUnit.id);
+			if (it != watch.end())
+			{
+				it->second.rounds++;
+			}
+		}
+	}
+	seen = live;
+	for (auto &e : battle.units)
+	{
+		auto &u = *e.second;
+		auto it = watch.find(e.first);
+		if (it == watch.end())
+		{
+			continue;
+		}
+		auto &w = it->second;
+		if (w.died || u.retreated)
+		{
+			continue;
+		}
+		if (!u.isConscious())
+		{
+			w.died = true;
+			continue;
+		}
+		if (u.facing != w.facing)
+		{
+			w.turns++;
+			bool back = u.facing == w.prevFacing && now - w.facingAt < soon;
+			if (back)
+			{
+				w.turnBacks++;
+			}
+			if (!u.isMoving() && (Vec3<int>)u.position == w.pos)
+			{
+				w.idleTurns++;
+				w.idleTurnBacks += back ? 1 : 0;
+			}
+			w.prevFacing = w.facing;
+			w.facing = u.facing;
+			w.facingAt = now;
+		}
+		if (u.current_body_state != w.body &&
+		    u.current_body_state == u.target_body_state)
+		{
+			w.bodyChanges++;
+			if (u.current_body_state == w.prevBody && now - w.bodyAt < soon)
+			{
+				w.bodyBacks++;
+			}
+			w.prevBody = w.body;
+			w.body = u.current_body_state;
+			w.bodyAt = now;
+		}
+		Vec3<int> pos = u.position;
+		if (pos != w.pos)
+		{
+			w.steps++;
+			if (pos == w.prevPos && now - w.posAt < 2 * soon)
+			{
+				w.stepBacks++;
+			}
+			w.prevPos = w.pos;
+			w.pos = pos;
+			w.posAt = now;
+		}
+		bool firing = u.isAttacking();
+		if (firing && !w.firing)
+		{
+			w.shots++;
+		}
+		w.firing = firing;
+		const char *trace = getenv("SOAK_TRACE");
+		if (trace && e.first == trace)
+		{
+			UnitAIBehavior *ai = nullptr;
+			for (auto &a : u.aiList.aiList)
+			{
+				if (a->type == UnitAI::Type::Behavior)
+				{
+					ai = (UnitAIBehavior *)a.get();
+				}
+			}
+			printf("    %.1fs at %d,%d,%d facing %d,%d body %s target %s missions %d firing %d "
+			       "sees %d cover %d peek %d spot %d,%d,%d set %d hold %d\n",
+			       (double)now / TICKS_PER_SECOND, pos.x, pos.y, pos.z, u.facing.x, u.facing.y,
+			       stanceName(u.current_body_state),
+			       ai && ai->currentTarget ? ai->currentTarget.id.c_str() : "-",
+			       (int)u.missions.size(), (int)firing, (int)u.visibleEnemies.size(),
+			       ai ? (int)ai->coverState : -1, ai ? (int)ai->peekState : -1, u.aiSpot.x,
+			       u.aiSpot.y, u.aiSpot.z, (int)u.aiSpotSet, ai ? ai->spotPasses : -1);
+			if (u.targetUnit)
+			{
+				auto tu = u.targetUnit.getSp();
+				auto right = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+				printf("      attacking %s: can attack %d, line %d, right %s can fire %d, cover "
+				       "%d\n",
+				       u.targetUnit.id.c_str(), (int)u.canAttackUnit(state, tu),
+				       (int)u.hasLineToUnit(tu), right ? right->type->id.c_str() : "-",
+				       right ? (int)right->canFire(state, tu->position) : -1,
+				       UnitAIBehavior::coverHeight(u));
+			}
+		}
+	}
+}
+
+bool soakSideUp(Battle &battle, StateRef<Organisation> org)
+{
+	for (auto &e : battle.units)
+	{
+		if (e.second->owner == org && e.second->isConscious() && !e.second->retreated)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool runSoak(const UString &typeId, bool turnBased)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return true;
+	}
+	if (getenv("SOAK_SEED"))
+	{
+		state->rng.seed(strtoull(getenv("SOAK_SEED"), nullptr, 10));
+	}
+	StateRef<VehicleType> type{state.get(), typeId};
+	auto ufo = state->current_city->placeVehicle(*state, type, state->getAliens(),
+	                                             Vec3<float>{50.5f, 50.5f, 2.5f});
+	StateRef<Vehicle> ufoRef{state.get(), ufo};
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, playerCraft,
+	                    ufoRef);
+	if (!state->current_battle)
+	{
+		return false;
+	}
+	auto battle = state->current_battle;
+	battle->setMode(turnBased ? Battle::Mode::TurnBased : Battle::Mode::RealTime);
+	Battle::enterBattle(*state);
+	auto behaviour = getenv("SOAK_BEHAVIOR") ? atoi(getenv("SOAK_BEHAVIOR")) : 1;
+	std::map<UString, SoakUnit> watch;
+	int players = 0, aliens = 0;
+	for (auto &e : battle->units)
+	{
+		auto &u = *e.second;
+		SoakUnit w;
+		w.name = u.agent->type->id;
+		w.player = u.owner == state->getPlayer();
+		w.facing = w.prevFacing = u.facing;
+		w.body = w.prevBody = u.current_body_state;
+		w.pos = w.prevPos = u.position;
+		// To compare with OpenApoc's own AI alone
+		if (getenv("SOAK_NO_BEHAVIOR"))
+		{
+			auto &l = u.aiList.aiList;
+			l.erase(std::remove_if(l.begin(), l.end(), [](const sp<UnitAI> &a)
+			                       { return a->type == UnitAI::Type::Behavior; }),
+			        l.end());
+		}
+		if (w.player)
+		{
+			u.behavior_mode = (BattleUnit::BehaviorMode)behaviour;
+			players++;
+		}
+		else if (u.owner == state->getAliens())
+		{
+			aliens++;
+		}
+		watch[e.first] = w;
+	}
+	printf("UFO %s, %s: %d agents (behaviour %d), %d aliens\n", typeId.c_str(),
+	       turnBased ? "turn-based" : "real time", players, behaviour, aliens);
+	int length = getenv("SOAK_SECONDS") ? atoi(getenv("SOAK_SECONDS")) : (turnBased ? 6 : 180);
+	auto player = state->getPlayer();
+	auto alienOrg = state->getAliens();
+	if (!turnBased)
+	{
+		for (int i = 0; i < length * 8; i++)
+		{
+			state->update(TICKS_PER_SECOND / 8);
+			soakWatch(*state, *battle, watch);
+			if (!soakSideUp(*battle, player) || !soakSideUp(*battle, alienOrg))
+			{
+				printf("    a side is down after %d s\n", i / 8);
+				break;
+			}
+		}
+	}
+	else
+	{
+		// Rounds: the player's side does nothing and ends its turn after 2 seconds; the other
+		// sides must end theirs within 5 minutes
+		int round = 0;
+		uint64_t turnStart = state->gameTime.getTicks();
+		auto lastOrg = battle->currentActiveOrganisation;
+		while (round < length)
+		{
+			state->update(TICKS_PER_SECOND / 8);
+			soakWatch(*state, *battle, watch);
+			auto now = state->gameTime.getTicks();
+			if (battle->currentActiveOrganisation != lastOrg)
+			{
+				printf("    turn %d: %s took %llu s\n", battle->currentTurn, lastOrg.id.c_str(),
+				       (unsigned long long)((now - turnStart) / TICKS_PER_SECOND));
+				if (battle->currentActiveOrganisation == player)
+				{
+					round++;
+				}
+				lastOrg = battle->currentActiveOrganisation;
+				turnStart = now;
+			}
+			if (!soakSideUp(*battle, player) || !soakSideUp(*battle, alienOrg))
+			{
+				printf("    a side is down in round %d\n", round);
+				break;
+			}
+			if (battle->currentActiveOrganisation == player)
+			{
+				if (now - turnStart > 2 * TICKS_PER_SECOND && battle->interruptUnits.empty())
+				{
+					battle->endTurn(*state);
+				}
+			}
+			else if (now - turnStart > 300 * TICKS_PER_SECOND)
+			{
+				check(false, "the computer's turn ends within 5 minutes");
+				printf("    stuck on %s's turn\n", battle->currentActiveOrganisation.id.c_str());
+				break;
+			}
+		}
+	}
+	int shots[2] = {0, 0}, deaths[2] = {0, 0}, turns[2] = {0, 0}, moved[2] = {0, 0};
+	for (auto &e : watch)
+	{
+		auto &w = e.second;
+		int side = w.player ? 0 : 1;
+		shots[side] += w.rounds;
+		deaths[side] += w.died ? 1 : 0;
+		turns[side] += w.turns;
+		moved[side] += w.steps > 0 ? 1 : 0;
+		if (w.idleTurnBacks >= 3 || w.bodyBacks >= 3 || w.stepBacks >= 3)
+		{
+			printf("    %s %s: %d turns (%d standing still, %d of them back within 2 s), %d "
+			       "stance changes (%d back), %d steps (%d back), %d rounds fired\n",
+			       e.first.c_str(), w.name.c_str(), w.turns, w.idleTurns, w.idleTurnBacks,
+			       w.bodyChanges, w.bodyBacks, w.steps, w.stepBacks, w.rounds);
+		}
+	}
+	printf("    agents: %d rounds, %d down, %d turns, %d moved; others: %d rounds, %d down, %d "
+	       "turns, %d moved\n",
+	       shots[0], deaths[0], turns[0], moved[0], shots[1], deaths[1], turns[1], moved[1]);
+	return true;
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -1406,6 +1732,21 @@ int main(int argc, char **argv)
 				ufoTypes.push_back(t.first);
 			}
 		}
+	}
+	if (getenv("SOAK"))
+	{
+		bool tb = std::string(getenv("SOAK")) == "tb";
+		for (auto &t : ufoTypes)
+		{
+			const char *only = getenv("UFO_TYPE");
+			if (only && t != only)
+			{
+				continue;
+			}
+			runSoak(t, tb);
+		}
+		printf("%d failures\n", failures);
+		return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 	}
 	const char *names[] = {"normal: duck and pop", "evasive: fall back to a spot",
 	                       "aggressive: go after the target", "normal: step out for a shot",

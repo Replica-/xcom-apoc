@@ -52,6 +52,8 @@ class UnitAIBehavior : public UnitAI
 	static constexpr int ALERT_PASSES = 3;
 	// Passes left in which the unit holds its spot (+0x2a6 set by 0x66fd0: 4 - behaviour)
 	int spotPasses = 0;
+	// Lets the next think run a pass at once, for the tests
+	void runPassNow() { nextPassTicks = 0; }
 	// Ticks between passes: 18 of the original's
 	static constexpr uint64_t PASS_TICKS = 18 * TICKS_MULTIPLIER;
 	// Ticks between spot searches for a unit: the original searches for one unit a tick, every

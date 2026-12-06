@@ -906,6 +906,8 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 	auto now = state.gameTime.getTicks();
 	bool obeying = now < u.aiObeyUntil;
 	bool moving = hasGotoMission(u);
+	// Kneeling, standing up or lying down: the unit's height isn't settled yet
+	bool changingStance = u.current_body_state != u.target_body_state;
 	Vec3<int> pos = u.position;
 	auto lineHere = [&]() {
 		return target && u.hasLineFromPosition(u.getMuzzleLocation(), aimPoint(*target));
@@ -916,8 +918,9 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 	{
 		if (moving)
 		{
-			// Stop as soon as there's a line
-			if (!obeying && lineHere())
+			// Stop as soon as there's a line, once off the spot: standing up to walk can give
+			// it a line from the spot that it loses when it kneels there again
+			if (!obeying && pos != peekFrom && lineHere())
 			{
 				return moveTo(u, AIMovement::Type::Stop, pos);
 			}
@@ -928,7 +931,12 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		{
 			target = pickTarget(state, u);
 		}
-		// Back to the spot, at a run, when there's nothing to shoot from here
+		// Back to the spot, at a run, when there's nothing to shoot from here. The line is from
+		// the unit's height (0x69f48 takes +0xce), so wait until it has its stance
+		if (changingStance)
+		{
+			return nullptr;
+		}
 		if (!target || !armed || obeying || !lineHere())
 		{
 			peekState = PeekState::Returning;
@@ -996,9 +1004,10 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 			}
 		}
 		// No line from the spot: step out to a tile next to it that has one (0x69c30, in real
-		// time only: 0x66251 skips it in turn-based play)
+		// time only: 0x66251 skips it in turn-based play). Both lines are from the unit's height
+		// (0x6a5fb), so not while it's still changing stance
 		Vec3<int> peek;
-		if (state.current_battle->mode == Battle::Mode::RealTime &&
+		if (state.current_battle->mode == Battle::Mode::RealTime && !changingStance &&
 		    coverState == CoverState::Idle && target && armed && nextToCover(u, pos) &&
 		    !lineHere() && findPeekTile(state, u, *target, peek))
 		{
