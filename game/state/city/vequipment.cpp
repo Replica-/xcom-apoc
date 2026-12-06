@@ -67,7 +67,15 @@ bool VEquipment::fire(GameState &state, Vec3<float> targetPosition, Vec3<float> 
 		LogWarning("Trying to fire weapon with no ammo");
 		return false;
 	}
-	this->reloadTime = type->fire_delay;
+	// The original reloads for half the delay plus 0 to the whole delay, counted in city updates
+	// of 2 x TICKS_MULTIPLIER ticks (UFO2P.EXE 0x5a321)
+	{
+		const int count = 2 * TICKS_MULTIPLIER;
+		const int delay = type->fire_delay / count;
+		this->reloadTime = delay > 0
+		                       ? (delay / 2 + randBoundsInclusive(state.rng, 0, delay)) * count
+		                       : type->fire_delay;
+	}
 	this->weaponState = WeaponState::Reloading;
 
 	number_of_shots = std::min(this->type->burst, this->ammo);
@@ -104,11 +112,10 @@ bool VEquipment::fire(GameState &state, Vec3<float> targetPosition, Vec3<float> 
 	auto fromScaled = vehicleMuzzle * VELOCITY_SCALE_CITY;
 	auto toScaled = targetPosition * VELOCITY_SCALE_CITY;
 
+	const int spread = owner->getShotSpread(*type, targetVehicle && targetVehicle->isCloaked());
 	for (int shot_number = 0; shot_number < number_of_shots; shot_number++)
 	{
-		City::accuracyAlgorithmCity(state, fromScaled, toScaled,
-		                            type->accuracy + owner->getAccuracy(),
-		                            targetVehicle && targetVehicle->isCloaked());
+		City::accuracyAlgorithmCity(state, fromScaled, toScaled, spread);
 
 		Vec3<float> velocity = toScaled - fromScaled;
 		velocity = glm::normalize(velocity);

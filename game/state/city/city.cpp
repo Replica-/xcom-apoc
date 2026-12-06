@@ -963,19 +963,11 @@ template <> const UString &StateObject<City>::getId(const GameState &state, cons
 }
 
 void City::accuracyAlgorithmCity(GameState &state, Vec3<float> firePosition, Vec3<float> &target,
-                                 int accuracy, bool cloaked)
+                                 int spread)
 {
-	float dispersion = 100 - accuracy;
-	// Introduce minimal dispersion?
-	dispersion = std::max(0.0f, dispersion);
-
-	if (cloaked)
-	{
-		dispersion *= dispersion;
-		float cloakDispersion = 2000.0f / (glm::length(firePosition - target) + 3.0f);
-		dispersion += cloakDispersion * cloakDispersion;
-		dispersion = sqrtf(dispersion);
-	}
+	// UFO2P.EXE 0x5bed0: the miss is Gaussian, scaled by the distance x spread / 1000, and a
+	// third of it goes up or down
+	float dispersion = std::max(0, spread);
 
 	auto delta = (target - firePosition) * dispersion / 1000.0f;
 	if (delta.x == 0.0f && delta.y == 0.0f && delta.z == 0.0f)

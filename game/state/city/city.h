@@ -170,8 +170,9 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 	void groupMove(GameState &state, std::list<StateRef<Vehicle>> &selectedVehicles,
 	               Vec3<int> targetLocation, bool useTeleporter = false);
 
+	// Scatters a shot: spread is the shot's inaccuracy (Vehicle::getShotSpread)
 	static void accuracyAlgorithmCity(GameState &state, Vec3<float> firePosition,
-	                                  Vec3<float> &target, int accuracy, bool cloaked);
+	                                  Vec3<float> &target, int spread);
 
 	// Following members are not serialized, but rather are set in initCity method
 	std::list<StateRef<Building>> spaceports;

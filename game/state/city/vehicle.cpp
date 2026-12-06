@@ -33,6 +33,7 @@
 #include "game/state/tilemap/tileobject_shadow.h"
 #include "game/state/tilemap/tileobject_vehicle.h"
 #include "library/sp.h"
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <glm/glm.hpp>
@@ -2501,32 +2502,47 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 						// If we don't fire at buildings then try to fire at enemy (if ordered to)
 						auto firingRange = getFiringRange();
 						sp<TileObjectVehicle> enemy;
+						// X-COM's craft keep an ordered target while it is hostile, or always in
+						// the standard and aggressive modes (0x58930); otherwise the craft picks
+						// its own
 						if (!missions.empty() &&
 						    missions.front().type == VehicleMission::MissionType::AttackVehicle &&
-						    tileObject->getDistanceTo(missions.front().targetVehicle->tileObject) <=
+						    missions.front().targetVehicle->tileObject &&
+						    (owner != state.getPlayer() ||
+						     keepsOrderedTarget(
+						         attackMode,
+						         owner->isRelatedTo(missions.front().targetVehicle->owner) ==
+						             Organisation::Relation::Hostile)) &&
+						    weaponDistance(
+						        tileObject->getCenter(),
+						        missions.front().targetVehicle->tileObject->getCenter()) <
 						        firingRange)
 						{
 							enemy = missions.front().targetVehicle->tileObject;
 							if (enemy)
 							{
-								attackTarget(state, enemy);
+								attackTargetWithAll(state, enemy);
 							}
 						}
 						else
 						{
-							// No orders. Must think ourselves. Find what we can fire at.
-							enemy = findClosestEnemy(state, tileObject, arc);
+							// No orders: pick a target as the original does (UFO2P.EXE 0x58930)
+							enemy = findBestTarget(state);
 							if (enemy)
 							{
-								// Try to attack. Attack won't happen if enemy is out of range.
-								attackTarget(state, enemy);
+								// Each ready weapon in range and arc fires at it (0x59b70)
+								attackTargetWithAll(state, enemy);
 							}
 							// Search for closest target to face towards (if not already rotating
 							// for some reason)
 							if (IsIdle && this->angularVelocity == 0.0f)
 							{
-								// If not moving anywhere then search for closest target around.
-								enemy = findClosestEnemy(state, tileObject, {8, 8});
+								// If not moving anywhere then turn to our target, or the closest
+								// enemy around
+								if (!enemy)
+								{
+									enemy = findClosestEnemy(state, tileObject, {8, 8});
+								}
 								if (enemy)
 								{
 									// Determine target position.
@@ -3094,6 +3110,142 @@ sp<TileObjectVehicle> Vehicle::findClosestEnemy(GameState &state, sp<TileObjectV
 	return closestEnemy;
 }
 
+int Vehicle::targetSearchRange(AttackMode mode)
+{
+	// Half the table's value is in tiles: the original compares 2 x max(dx, dy) + min(dx, dy),
+	// about twice the distance, with 2 x the table (0x5cdc0, 0x58b57)
+	switch (mode)
+	{
+		case AttackMode::Evasive:
+			return 5;
+		case AttackMode::Defensive:
+			return 8;
+		case AttackMode::Standard:
+			return 15;
+		case AttackMode::Aggressive:
+			return 40;
+	}
+	return 15;
+}
+
+float Vehicle::weaponDistance(Vec3<float> from, Vec3<float> to)
+{
+	auto gap = glm::abs((to - from) * VELOCITY_SCALE_CITY);
+	return std::max({gap.x, gap.y, gap.z});
+}
+
+Vec3<float> Vehicle::leadTarget(Vec3<float> target, Vec3<float> targetVelocity, float distance,
+                                int projectileSpeed)
+{
+	if (projectileSpeed <= 0)
+	{
+		return target;
+	}
+	int updates = (int)distance / projectileSpeed;
+	// A city update is 2 x TICKS_MULTIPLIER ticks; velocity moves a vehicle
+	// velocity * ticks / TICK_SCALE voxels
+	float ticks = (float)(updates * 2 * TICKS_MULTIPLIER);
+	return target + targetVelocity * ticks / (float)TICK_SCALE / VELOCITY_SCALE_CITY;
+}
+
+bool Vehicle::keepsOrderedTarget(AttackMode mode, bool targetHostile)
+{
+	return targetHostile || mode == AttackMode::Standard || mode == AttackMode::Aggressive;
+}
+
+int Vehicle::targetScore(Vec3<float> from, Vec3<float> to, bool targetsUs,
+                         const std::vector<int> &theirWeaponDamage, int ourJamming)
+{
+	// Nearer is better, by the largest gap, a tile being 32 across and 16 high (0x58bc0)
+	const int dx = (int)std::abs((to.x - from.x) * 32.0f);
+	const int dy = (int)std::abs((to.y - from.y) * 32.0f);
+	const int dz = (int)std::abs((to.z - from.z) * 16.0f);
+	int score = -std::max({dx, dy, dz});
+	// A craft attacking us comes first
+	if (targetsUs)
+	{
+		score += 200;
+	}
+	// Then the most dangerous: each of its weapons, by its damage less our missile jamming
+	for (int damage : theirWeaponDamage)
+	{
+		score += (damage - ourJamming) * 10;
+	}
+	return score;
+}
+
+sp<TileObjectVehicle> Vehicle::findBestTarget(GameState &state)
+{
+	// Evasive craft never pick a target of their own; the others look within their mode's range
+	// (0x12d8be: the first byte of each mode's entry)
+	if (attackMode == AttackMode::Evasive || !tileObject)
+	{
+		return nullptr;
+	}
+	const int range = targetSearchRange(attackMode);
+	int ourJamming = 0;
+	for (auto &eq : equipment)
+	{
+		if (eq->type->type == EquipmentSlotType::VehicleGeneral)
+		{
+			ourJamming += eq->type->missile_jamming;
+		}
+	}
+	sp<TileObjectVehicle> best;
+	int bestScore = 0;
+	for (auto &pair : state.vehicles)
+	{
+		auto other = pair.second;
+		if (other.get() == this || other->city != city || !other->tileObject)
+		{
+			continue;
+		}
+		if (other->crashed || other->falling || other->sliding)
+		{
+			continue;
+		}
+		// Kept from OpenApoc: the player's craft don't pick unarmed civilian traffic
+		if (other->type->aggressiveness == 0 && owner == state.getPlayer())
+		{
+			continue;
+		}
+		// Any armed craft fires at an Overspawn, whatever its owner's relations (0x59b70)
+		const bool overspawn = other->type->eatsScenery && other->owner != owner;
+		if (!overspawn && owner->isRelatedTo(other->owner) != Organisation::Relation::Hostile)
+		{
+			continue;
+		}
+		const int tx = std::abs((int)other->position.x - (int)position.x);
+		const int ty = std::abs((int)other->position.y - (int)position.y);
+		if (2 * std::max(tx, ty) + std::min(tx, ty) > 2 * range)
+		{
+			continue;
+		}
+		bool targetsUs = false;
+		if (!other->missions.empty() &&
+		    other->missions.front().type == VehicleMission::MissionType::AttackVehicle &&
+		    other->missions.front().targetVehicle.get() == this)
+		{
+			targetsUs = true;
+		}
+		std::vector<int> damage;
+		for (auto &eq : other->equipment)
+		{
+			if (eq->type->type == EquipmentSlotType::VehicleWeapon)
+			{
+				damage.push_back(eq->type->damage);
+			}
+		}
+		const int score = targetScore(position, other->position, targetsUs, damage, ourJamming);
+		if (!best || score > bestScore)
+		{
+			best = other->tileObject;
+			bestScore = score;
+		}
+	}
+	return best;
+}
+
 sp<TileObjectProjectile> Vehicle::findClosestHostileMissile(GameState &state,
                                                             sp<TileObjectVehicle> vehicleTile,
                                                             Vec2<int> arc)
@@ -3247,6 +3399,22 @@ bool Vehicle::attackTarget(GameState &state, sp<TileObjectVehicle> enemyTile)
 	return false;
 }
 
+bool Vehicle::attackTargetWithAll(GameState &state, sp<TileObjectVehicle> enemyTile)
+{
+	// Every weapon that can fires in the same update (0x59b70 goes through all 3 slots); each
+	// shot puts that weapon to reloading, so this ends
+	bool fired = false;
+	for (size_t i = 0; i < equipment.size(); i++)
+	{
+		if (!attackTarget(state, enemyTile))
+		{
+			break;
+		}
+		fired = true;
+	}
+	return fired;
+}
+
 bool Vehicle::attackTarget(GameState &state, sp<TileObjectProjectile> projectileTile)
 {
 	auto target = projectileTile->getPosition();
@@ -3295,9 +3463,15 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 
 	sp<VEquipment> firingWeapon;
 
+	// The original counts a weapon's wait in city updates, 2 x TICKS_MULTIPLIER ticks each
+	static constexpr int RETRY_COUNT_TICKS = 2 * TICKS_MULTIPLIER;
 	auto firePosition = getMuzzleLocation();
 	auto distanceVoxels = this->tileObject->getDistanceTo(target);
-	bool outsideArc = false;
+	// At a craft the original measures the largest gap and fires only under the range (0x59e20)
+	if (enemyTile)
+	{
+		distanceVoxels = weaponDistance(this->tileObject->getCenter(), target);
+	}
 
 	for (auto &eq : this->equipment)
 	{
@@ -3323,7 +3497,7 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			continue;
 		}
 		// Out of range
-		if (distanceVoxels > eq->getRange())
+		if (enemyTile ? distanceVoxels >= eq->getRange() : distanceVoxels > eq->getRange())
 		{
 			continue;
 		}
@@ -3344,17 +3518,16 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 			                    ? 0.5f
 			                    : (banking == VehicleType::Banking::Descending ? -0.5f : 0.0f)},
 			    glm::normalize(Vec2<float>{vecToTargetXY, vecToTarget.z}));
+			// Every weapon, guided ones too, fires only within its arc (UFO2P.EXE 0x5b900). At
+			// a craft, a weapon outside its arc waits 5 city updates before it tries again.
 			if (angleXY > (float)arc.x * (float)M_PI / 8.0f ||
 			    angleZ > (float)arc.y * (float)M_PI / 8.0f)
 			{
-				if (eq->type->guided)
+				if (enemyTile)
 				{
-					outsideArc = true;
+					eq->setReloadTime(5 * RETRY_COUNT_TICKS);
 				}
-				else
-				{
-					continue;
-				}
+				continue;
 			}
 		}
 		firingWeapon = eq;
@@ -3371,6 +3544,13 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 	if (!checkLOF)
 	{
 		attepmpt = 2;
+	}
+	else if (enemyTile)
+	{
+		// At a craft, aim where it will be after distance / projectile speed updates, along its
+		// current movement (0x59e20)
+		attepmpt = 0;
+		target = leadTarget(target, targetVelocity, distanceVoxels, firingWeapon->type->speed);
 	}
 	else if (targetVelocity.x != 0.0f || targetVelocity.y != 0.0f || targetVelocity.z != 0.0f)
 	{
@@ -3421,17 +3601,12 @@ sp<VEquipment> Vehicle::getFirstFiringWeapon(GameState &state [[maybe_unused]], 
 	}
 	if (hitSomethingBad)
 	{
+		// At a craft, a blocked line of fire waits 3 city updates (UFO2P.EXE 0x5a577)
+		if (enemyTile)
+		{
+			firingWeapon->setReloadTime(3 * RETRY_COUNT_TICKS);
+		}
 		return nullptr;
-	}
-
-	// Fire guided weapons that are outside their firing arc in front of us
-	if (outsideArc)
-	{
-		auto facing = type->directionToVector(direction);
-		facing.z += banking == VehicleType::Banking::Ascending
-		                ? 0.5f
-		                : (banking == VehicleType::Banking::Descending ? -0.5f : 0.0f);
-		target = position + facing * 5.0f;
 	}
 
 	return firingWeapon;
@@ -3866,6 +4041,43 @@ int Vehicle::getAccuracy() const
 {
 	auto et = getEquipmentTypes();
 	return this->type->getAccuracy(et.begin(), et.end());
+}
+
+int Vehicle::getShotSpread(int inaccuracy, float speed, float topSpeed, bool targetCloaked,
+                           int accuracy, bool modulesNarrowSpread)
+{
+	int spread = inaccuracy;
+	// Slow or stopped craft aim better, fast ones worse
+	if (speed < topSpeed * 3.0f / 5.0f)
+	{
+		spread = spread * (speed == 0.0f ? 75 : 85) / 100;
+	}
+	if (speed > topSpeed * 2.0f / 3.0f)
+	{
+		spread = spread * 115 / 100;
+	}
+	if (targetCloaked)
+	{
+		spread *= 7;
+	}
+	// The original stores 100 - accuracy and scales the spread by (100 - that), so its
+	// modules widen the spread and a craft without one never misses (0x5bea5).
+	if (modulesNarrowSpread)
+	{
+		spread = spread * (100 - accuracy) / 100;
+	}
+	else if (accuracy != 100)
+	{
+		spread = spread * accuracy / 100;
+	}
+	return std::max(0, spread);
+}
+
+int Vehicle::getShotSpread(const VEquipmentType &weapon, bool targetCloaked) const
+{
+	return getShotSpread(100 - weapon.accuracy, glm::length(velocity), getSpeed(), targetCloaked,
+	                     getAccuracy(),
+	                     config().getBool("OpenApoc.NewFeature.TargetingModulesNarrowSpread"));
 }
 
 // FIXME: Check int/float speed conversions

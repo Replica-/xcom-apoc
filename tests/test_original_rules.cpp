@@ -33,6 +33,7 @@
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <iostream>
@@ -1174,8 +1175,15 @@ void testVehiclePurchase(GameState &state)
 	// UFO2P.EXE 0x127804, 0x127874 and 0x127914
 	check(megapol->vehicleBudgetPercent == 55, "Megapol spends 55% of its money on vehicles");
 	check(sirius->vehicleBudgetPercent == 30, "the Cult of Sirius spends 30%");
-	check(megapol->vehicleShoppingList.size() == 19 && sirius->vehicleShoppingList.size() == 19,
-	      "the game picks from 19 entries of a shopping list");
+	check(megapol->vehicleShoppingList.size() == 20 && sirius->vehicleShoppingList.size() == 20,
+	      "the game picks from all 20 entries of a shopping list (random(19) is inclusive)");
+	{
+		StateRef<VehicleType> hawk = {&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"};
+		auto count = [&](StateRef<Organisation> o)
+		{ return std::count(o->vehicleShoppingList.begin(), o->vehicleShoppingList.end(), hawk); };
+		check(count(sirius) == 5 && count(megapol) == 3,
+		      "Hawks are 5 of 20 for most, 3 of 20 for Megapol");
+	}
 	check(megapol->vehicleBuyLimit[griffon] == 1 && megapol->vehicleBuyLimit[policeCar] == 15,
 	      "Megapol may own 1 Griffon and 15 police cars");
 	check(megapol->vehiclePark.count(policeCar) == 0,
@@ -1206,10 +1214,11 @@ void testVehiclePurchase(GameState &state)
 	spent = megapol->buyCombatVehicles(state);
 	check(spent > 0 && spent <= 550000, "at most the share is spent");
 	check(megapol->balance == 1000000 - spent, "only what is bought is taken from the funds");
+	// The limit is on the stock at home (0x170ec0): craft out in the city don't count
 	std::map<StateRef<VehicleType>, int> owned;
 	for (auto &v : state.vehicles)
 	{
-		if (v.second->owner == megapol)
+		if (v.second->owner == megapol && v.second->currentBuilding)
 		{
 			owned[v.second->type]++;
 		}
@@ -1664,6 +1673,92 @@ void testFramePacer()
 	      format("speed 1 at 60 fps: {} to {} ticks a frame", least, most));
 }
 
+// City combat (UFO2P.EXE 0x5bcb0 modules, 0x5bda0 spread)
+void testVehicleAccuracy(GameState &state)
+{
+	std::cout << "Craft accuracy:\n";
+	// Targeting modules: the Nth best divided by N
+	std::vector<sp<VEquipmentType>> modules;
+	for (auto &pair : state.vehicle_equipment)
+	{
+		if (pair.second->type == EquipmentSlotType::VehicleGeneral &&
+		    pair.second->accuracy_modifier > 0)
+		{
+			modules.push_back(pair.second);
+		}
+	}
+	std::sort(modules.begin(), modules.end(),
+	          [](const sp<VEquipmentType> &a, const sp<VEquipmentType> &b)
+	          { return a->accuracy_modifier < b->accuracy_modifier; });
+	check(!modules.empty(), format("{} kinds of targeting module", modules.size()));
+	if (!modules.empty())
+	{
+		auto best = modules.front();
+		const int one = 100 - best->accuracy_modifier;
+		auto anyType = state.vehicle_types.begin()->second;
+		std::vector<sp<VEquipmentType>> fitted = {best};
+		check(anyType->getAccuracy(fitted.begin(), fitted.end()) == one,
+		      format("one {} gives {}%", best->name, one));
+		fitted = {best, best, best};
+		const int three = std::min(100, one + one / 2 + one / 3);
+		check(anyType->getAccuracy(fitted.begin(), fitted.end()) == three,
+		      format("three give {}% (1 + 1/2 + 1/3)", three));
+	}
+	// Spread: the weapon's inaccuracy, x75% stopped, x115% at speed, x7 at a cloaked craft
+	check(Vehicle::getShotSpread(40, 0, 10, false, 0, true) == 30, "stopped: 40 -> 30");
+	check(Vehicle::getShotSpread(40, 5, 10, false, 0, true) == 34, "slow: 40 -> 34");
+	check(Vehicle::getShotSpread(40, 10, 10, false, 0, true) == 46, "full speed: 40 -> 46");
+	check(Vehicle::getShotSpread(40, 10, 10, true, 0, true) == 322, "at a cloaked craft: x7");
+	check(Vehicle::getShotSpread(40, 10, 10, false, 50, true) == 23, "a 50% module halves it");
+	// Vanilla: the original's inverted rule
+	check(Vehicle::getShotSpread(40, 10, 10, false, 0, false) == 0,
+	      "vanilla: no module never misses");
+	check(Vehicle::getShotSpread(40, 10, 10, false, 30, false) == 13,
+	      "vanilla: a 30% module keeps 30% of it");
+}
+
+// Picking a target (UFO2P.EXE 0x58930)
+void testVehicleTargetChoice()
+{
+	std::cout << "Craft target choice:\n";
+	check(Vehicle::targetSearchRange(Vehicle::AttackMode::Defensive) == 8 &&
+	          Vehicle::targetSearchRange(Vehicle::AttackMode::Standard) == 15 &&
+	          Vehicle::targetSearchRange(Vehicle::AttackMode::Aggressive) == 40,
+	      "search ranges 8, 15 and 40 tiles");
+	const Vec3<float> us{10, 10, 5};
+	// 2 tiles away is -64; 3 tiles is -96
+	check(Vehicle::targetScore(us, {12, 10, 5}, false, {}, 0) == -64, "2 tiles away scores -64");
+	check(Vehicle::targetScore(us, {10, 10, 7}, false, {}, 0) == -32,
+	      "2 levels up counts 16 a level");
+	check(Vehicle::targetScore(us, {13, 10, 5}, true, {}, 0) == 104,
+	      "a craft attacking us gets 200");
+	check(Vehicle::targetScore(us, {13, 10, 5}, false, {20, 20}, 5) == 204,
+	      "each weapon adds 10 x (damage - our jamming)");
+
+	// Weapon range and aim-ahead at a craft (0x59e20)
+	check(Vehicle::weaponDistance(us, {12, 11, 5}) == 64.0f &&
+	          Vehicle::weaponDistance(us, {10, 10, 8}) == 48.0f,
+	      "weapon distance is the largest gap, 32 a tile and 16 a level");
+	{
+		// 1 voxel a tick east: a city update (2 x TICKS_MULTIPLIER ticks) moves it 8 voxels
+		Vec3<float> velocity = {(float)TICK_SCALE, 0.0f, 0.0f};
+		float perUpdate = 2.0f * TICKS_MULTIPLIER / 32.0f;
+		auto led = Vehicle::leadTarget(us, velocity, 100.0f, 30);
+		check(std::abs(led.x - (10.0f + 3 * perUpdate)) < 0.001f && led.y == 10.0f,
+		      "a shot 100 away at speed 30 leads by 3 updates of movement");
+		check(Vehicle::leadTarget(us, velocity, 29.0f, 30) == us,
+		      "a target closer than one update's flight isn't led");
+	}
+	using AM = Vehicle::AttackMode;
+	check(Vehicle::keepsOrderedTarget(AM::Standard, false) &&
+	          Vehicle::keepsOrderedTarget(AM::Aggressive, false),
+	      "standard and aggressive craft keep an ordered target that isn't hostile");
+	check(!Vehicle::keepsOrderedTarget(AM::Defensive, false) &&
+	          !Vehicle::keepsOrderedTarget(AM::Evasive, false) &&
+	          Vehicle::keepsOrderedTarget(AM::Defensive, true),
+	      "defensive and evasive craft drop it unless it is hostile");
+}
+
 int main(int argc, char **argv)
 {
 	config().addPositionalArgument("common", "Common gamestate to load");
@@ -1694,6 +1789,8 @@ int main(int argc, char **argv)
 	state->fillPlayerStartingProperty();
 
 	testFramePacer();
+	testVehicleAccuracy(*state);
+	testVehicleTargetChoice();
 	testTrainingDaily(*state);
 	testInjuredDontTrain(*state);
 	testHealing(*state);

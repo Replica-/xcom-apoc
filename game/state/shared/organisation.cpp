@@ -918,10 +918,13 @@ int Organisation::buyCombatVehicles(GameState &state)
 	int64_t budget = (int64_t)balance * percent / 100;
 	const int64_t startingBudget = budget;
 
+	// The limit counts only the craft in stock at home: the original keeps a count per type
+	// that a launch takes one from and a return puts one back (0x170ec0; 0x5c616, 0x5f583), so
+	// craft out in the city don't count
 	std::map<StateRef<VehicleType>, int> owned;
 	for (auto &v : state.vehicles)
 	{
-		if (v.second->owner.id == id)
+		if (v.second->owner.id == id && v.second->currentBuilding)
 		{
 			owned[v.second->type]++;
 		}

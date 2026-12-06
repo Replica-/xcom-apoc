@@ -175,16 +175,17 @@ void InitialGameStateExtractor::extractOrganisations(GameState &state) const
 			// Combat vehicles are bought each day (UFO2P.EXE 0x967e0). The value in this table is
 			// the share of its money the organisation spends (0x127804), not a fleet size.
 			o->vehicleBudgetPercent = vdata.vehiclePark;
-			// Shopping lists at 0x127874: the game picks from the first 19 entries of each
+			// Shopping lists at 0x127874, 20 entries each: the game picks with random(19), which
+			// is 0 to 19 inclusive (0x5cd00), so all 20 count
 			static const std::vector<std::pair<UString, int>> normalList = {
 			    {"VEHICLETYPE_PHOENIX_HOVERCAR", 7},
 			    {"VEHICLETYPE_HOVERBIKE", 3},
 			    {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 5},
-			    {"VEHICLETYPE_HAWK_AIR_WARRIOR", 4}};
+			    {"VEHICLETYPE_HAWK_AIR_WARRIOR", 5}};
 			static const std::vector<std::pair<UString, int>> megapolList = {
 			    {"VEHICLETYPE_POLICE_HOVERCAR", 6},      {"VEHICLETYPE_GRIFFON_AFV", 1},
 			    {"VEHICLETYPE_POLICE_CAR", 5},           {"VEHICLETYPE_GRIFFON_AFV", 2},
-			    {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 3}, {"VEHICLETYPE_HAWK_AIR_WARRIOR", 2}};
+			    {"VEHICLETYPE_VALKYRIE_INTERCEPTOR", 3}, {"VEHICLETYPE_HAWK_AIR_WARRIOR", 3}};
 			// How many of each type an organisation may own (0x127914)
 			static const std::map<UString, int> buyLimit = {
 			    {"VEHICLETYPE_POLICE_HOVERCAR", 15},  {"VEHICLETYPE_PHOENIX_HOVERCAR", 7},

@@ -9,6 +9,7 @@
 #include "library/strings.h"
 #include "library/vec.h"
 #include <list>
+#include <vector>
 
 // Uncomment to allow projectiles to shoot down friendly projectiles
 // #define DEBUG_ALLOW_PROJECTILE_ON_PROJECTILE_FRIENDLY_FIRE
@@ -300,6 +301,22 @@ class Vehicle : public StateObject<Vehicle>,
 	bool handleCollision(GameState &state, Collision &c, bool &soundHandled);
 	sp<TileObjectVehicle> findClosestEnemy(GameState &state, sp<TileObjectVehicle> vehicleTile,
 	                                       Vec2<int> arc = {8, 8});
+	// The craft a craft picks to attack when it has no orders (UFO2P.EXE 0x58930)
+	sp<TileObjectVehicle> findBestTarget(GameState &state);
+	// The search radius of each attack mode, in tiles (0x12d94c), and a target's score
+	static int targetSearchRange(AttackMode mode);
+	static int targetScore(Vec3<float> from, Vec3<float> to, bool targetsUs,
+	                       const std::vector<int> &theirWeaponDamage, int ourJamming);
+	// The original's weapon distance to a craft: the largest of the x, y and z gaps, in voxels
+	// (32 a tile across, 16 a level) (UFO2P.EXE 0x59e20). A weapon fires only under its range.
+	static float weaponDistance(Vec3<float> from, Vec3<float> to);
+	// Where a shot at a craft aims: the target moves on for distance / projectile speed city
+	// updates, rounded down (0x59e20). Velocity is in OpenApoc's units.
+	static Vec3<float> leadTarget(Vec3<float> target, Vec3<float> targetVelocity, float distance,
+	                              int projectileSpeed);
+	// Whether a craft keeps an attack order on this target (0x58930): always in the standard and
+	// aggressive modes, otherwise only while the target is hostile
+	static bool keepsOrderedTarget(AttackMode mode, bool targetHostile);
 	sp<TileObjectProjectile> findClosestHostileMissile(GameState &state,
 	                                                   sp<TileObjectVehicle> vehicleTile,
 	                                                   Vec2<int> arc = {8, 8});
@@ -308,6 +325,8 @@ class Vehicle : public StateObject<Vehicle>,
 	bool fireAtBuilding(GameState &state, Vec2<int> arc = {8, 8});
 	void fireWeaponsManual(GameState &state, Vec2<int> arc = {8, 8});
 	bool attackTarget(GameState &state, sp<TileObjectVehicle> enemyTile);
+	// Fires every ready weapon that can reach the craft
+	bool attackTargetWithAll(GameState &state, sp<TileObjectVehicle> enemyTile);
 	bool attackTarget(GameState &state, sp<TileObjectProjectile> enemyTile);
 	bool attackTarget(GameState &state, Vec3<float> target);
 	sp<VEquipment> getFirstFiringWeapon(GameState &state, Vec3<float> &target,
@@ -344,6 +363,11 @@ class Vehicle : public StateObject<Vehicle>,
 	// This is the 'sum' of all armors?
 	int getArmor() const;
 	int getAccuracy() const;
+	// The spread of a shot (UFO2P.EXE 0x5bda0), for City::accuracyAlgorithmCity. inaccuracy is
+	// the weapon's (100 - its accuracy), accuracy the craft's from its targeting modules.
+	static int getShotSpread(int inaccuracy, float speed, float topSpeed, bool targetCloaked,
+	                         int accuracy, bool modulesNarrowSpread);
+	int getShotSpread(const VEquipmentType &weapon, bool targetCloaked) const;
 	int getTopSpeed() const;
 	int getAcceleration() const;
 	int getWeight() const;

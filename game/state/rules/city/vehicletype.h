@@ -142,14 +142,15 @@ class VehicleType : public StateObject<VehicleType>
 			++first;
 		}
 
+		// The original (UFO2P.EXE 0x5bcb0) divides the Nth best module by N, rounding each down
 		int moduleEfficiency = 1;
 		while (!accModifiers.empty())
 		{
 			accuracy += accModifiers.top() / moduleEfficiency;
 			accModifiers.pop();
-			moduleEfficiency *= 2;
+			moduleEfficiency++;
 		}
-		return accuracy;
+		return std::min(accuracy, 100);
 	}
 	template <class IterT> int getTopSpeed(IterT first, IterT last) const
 	{

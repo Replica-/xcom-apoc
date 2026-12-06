@@ -82,10 +82,10 @@ Counts are approximate. The types are:
   - Not a difference: aliens jump straight to their target building with no travel time (#697). The original's hourly move (UFO2P.EXE 0x6f970–0x6f992) subtracts the group from one building's counts and adds it to the other's, for all 14 alien types at once. There is no travel.
   - Fixed: too many illegal flyers in the mid and late game (#1714). Organisation missions now follow the original's tables, with at most 10 pending in the city and at most 2 craft per illegal flyer mission (see section 4, "Organisation missions and illegal flyers").
 - **Organisations:**
-  - Partly fixed: they don't buy or sell vehicles, manage budgets, send illegal flyers based on relations, or retreat damaged craft (#264, #1000, #1053).
+  - Mostly fixed: upstream said they don't buy or sell vehicles, manage budgets, send illegal flyers based on relations, or retreat damaged craft (#264, #1000, #1053).
     - They now buy combat vehicles each hour from their own money, as in the original (see section 4, "Organisation vehicle purchases").
     - Their missions, illegal flyers included, follow the original's tables (see section 4, "Organisation missions and illegal flyers").
-    - Selling vehicles isn't done.
+    - Selling vehicles: the original never sells them. Its purchases only count craft in stock at home toward a type's limit, which OpenApoc now does too.
     - Retreating craft: the original's retreat on damage (UFO2P.EXE 0x586c0, run when a craft is hit) only acts on craft with a home base, so X-COM's. A hit that leaves the craft below its threshold, but above its crash level, sends it home with "Vehicle returning to base as damaged", unless it has a target. Ordering an attack lowers the threshold to just under the current constitution (0x4ddfa, 0x536e8).
       - The threshold (0x5db20) is the type's base constitution times its attack mode's share from table 0x12d950: 75% evasive, 50% defensive, 25% standard (the default), 15% aggressive. Civilian types start evasive. Modes 4–6 (33%, 30%, 10%) are used by scripted craft.
       - OpenApoc had the message (`VehicleEscaping`) but never sent it, and damaged craft fought on. Now `Vehicle::checkDamagedRetreat` runs on each hit. The lowered threshold after an attack order isn't kept; a craft that has a target never retreats, which comes to the same thing.
@@ -111,7 +111,7 @@ Counts are approximate. The types are:
     - OpenApoc has its own repair instead (`City::repairScenery`, with construction vehicles and the `OpenApoc.Mod.SceneryRepairCostFactor` and `MaxTileRepair` settings). It's left as it is.
 - **Vehicles:**
   - (M) Ground traffic has no lanes, overtaking or collisions (#785).
-  - (D) Vehicle firing and target leading differ (#152, #153).
+  - Partly fixed: vehicle firing and target leading differ (#152, #153). Accuracy, targeting modules, reload times, firing arcs, range, aim-ahead and target choice now follow the original; see "City combat" in section 4. #153's remaining item, the brainsucker's jump, is in battle.
   - (M) Defence array lasers and plasma don't work (#1088). Fixed for craft with more than one weapon.
     - A headless harness, `tests/test_point_defence.cpp`, puts a Hawk 12 tiles from an alien craft that fires one guided missile at it. With only a Laser or Plasma Defence Array fitted, the array fired at the missile as soon as it came in range (about 4 and 5¼ tiles, its range of 128 and 168) and shot it down, so the Hawk took no damage.
     - With a Lancer laser gun fitted after the array, the array never fired and the missile hit. `Vehicle::update` set its "has a point defence weapon" flag from each active weapon in turn, so only the last weapon in the list counted. Any active point defence weapon now counts, and the same case shoots the missile down.
@@ -902,6 +902,52 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 - **OpenApoc's `ufo_growth_lists.xml` matches the table row for row** (`UFO_GROWTH_n` is row n − 1, and `UFO_GROWTH_DEFAULT` is row 15) and the caps. Not changed.
 - **Not settled:** at a new game the original zeroes the counts and sets the week counter to 1 (0x6cfe7), and the weekly routine increments it before growing. So the first growth there uses row 1. OpenApoc grows row 0 (9 probes, 9 scouts) at the start instead. Whether start-up data fills the counts in the original hasn't been checked, so this is left as it is.
 
+### City combat (0x59b70 weapons, 0x59e20 firing at a craft, 0x5bda0 accuracy)
+
+- **Each update** (0x59b70), a craft goes through its 3 weapon slots. A slot fires if it has ammunition (or needs none), its counter (+0x120) is 0 and it isn't damaged. A point defence weapon fires only at its missile (0x5b2c0). Others fire at the craft's building target or its craft target; with both, it's 50/50 (`random(100) < 50`, 0 to 100 inclusive). Weapon 14 never fires at buildings.
+- **Firing at a craft** (0x59e20):
+  - Distance is the largest of the x, y and z gaps, from the middle of each craft's height. The weapon fires only when that is under its range.
+  - It aims where the target will be after distance / projectile speed: along its road path for a ground vehicle, along its facing and climb for a flyer.
+  - Line of fire (0x538b0): if blocked, the slot waits 3 updates.
+  - Firing arc (0x5b900, also used for buildings, missiles and the path at 0x5afcc): the alien side ignores arcs. For others, the angle from the craft's facing in 16ths of a turn must be within arc 1, and the climb class (4 is level) within arc 2. If not, the slot waits 5 updates. This applies to guided weapons too.
+  - After a shot the slot waits `delay / 2 + random(delay)` updates (0x5a321) and uses one round. The target remembers who shot at it.
+  - The counter drops once per city update (0x57790), 2/36 of a second; see "Game speed".
+- **Spread** (0x5bda0), the weapon's inaccuracy (weapon table +6):
+  - × 75% if the craft is stopped, × 85% below 3/5 of its top speed, × 115% above 2/3 of it.
+  - × 7 if the target is cloaked.
+  - Targeting modules (0x5bcb0): each general item with an accuracy value counts `100 − value` (10% to 50%). The best counts in full, the second half, the third a third, and so on, each rounded down. The game stores 100 minus the total, and the vehicle screen shows the total as Accuracy (0x7665b).
+  - Then, if that stored value isn't 0, the spread × (100 − stored) / 100, which is × Accuracy %. **This is backwards:** a craft with no module never misses, and more modules mean more spread. UFOpaedia's note that craft with many stacked modules "fire wild shots" at a cloaked Escort fits this.
+- **Scatter** (0x5bed0): the aim point moves by a Gaussian amount, distance × spread / 1000, across the line of fire, a third of it vertically. OpenApoc's `City::accuracyAlgorithmCity` already did this.
+- **Before:**
+  - OpenApoc's spread was the inaccuracy minus the module total, with its own cloak rule and no speed factors.
+  - Modules stacked by halves (1, 1/2, 1/4).
+  - The reload was always the full delay.
+  - A guided weapon outside its arc fired straight ahead.
+  - Every failed check tried again the next tick.
+- **Now:**
+  - `Vehicle::getShotSpread` applies the speed factors and the cloak.
+  - Modules stack by 1/N and cap at 100%. By default, they scale the spread by (100 − Accuracy)%, so they help as the Ufopaedia says. The option `TargetingModulesNarrowSpread` (City tab, on by default, off in vanilla mode) switches to the original's backwards rule.
+  - The reload is randomised as above.
+  - No weapon fires outside its arc.
+  - At a craft, a slot waits 5 updates after an arc failure and 3 after a blocked line.
+- **Choosing a craft target** (0x58930):
+  - An X-COM craft with an attack order keeps its target while it is alive and hostile, or always in the standard or aggressive mode.
+  - Otherwise, a craft whose attack mode auto-acquires (profile table 0x12d8be, byte 0; 0x94 bytes a mode) looks at every hostile craft (relation ≤ −50, 0x92270) within `2 × range` by 0x5cdc0's distance, `2 × max + min` of the tile gaps. Ranges: evasive 5 (never fires, no search), defensive 8, standard 15 (the default for new craft, 0x5d7d8), aggressive 40; UFOs use mode 6, 15.
+  - Each candidate scores minus its distance (the largest gap, 32 units a tile across, 16 a level), plus 200 if it is targeting this craft, plus 10 × (damage − this craft's missile jamming) for each of its weapons. The highest wins.
+  - A mode that doesn't auto-acquire only hits back at the craft that last shot it (+0x134), within range.
+  - 0x5c880's exclusion for organisation 9's craft isn't ported.
+- **Aim-ahead** (0x59e20): `t = distance / projectile speed` updates, rounded down. A flyer's aim point moves on by its facing step (table 0xd7580) × t × speed / 4 across and its climb × t × speed / 8 up; a ground vehicle's along the road segment it is on. With t = 0 there's no lead.
+- **Now:**
+  - `Vehicle::findBestTarget` picks the target this way, for craft with no attack order. Each update the craft fires every ready slot (`attackTargetWithAll`), not only the first.
+  - At a craft, range is the largest gap (`Vehicle::weaponDistance`), and a weapon fires only under its range. `Vehicle::leadTarget` moves the aim point by the target's current velocity over the original's t updates. Before, OpenApoc used the straight-line distance and solved for the exact intercept.
+  - An X-COM craft in the evasive or defensive mode stops firing at an ordered target that isn't hostile and picks its own (`Vehicle::keepsOrderedTarget`).
+- **Not changed:**
+  - The lead uses the target's velocity, which for a ground vehicle points along its current path, rather than the road segment table.
+  - OpenApoc checks the firing arc against the target before the lead; the original checks it after.
+  - Missiles (point defence) and buildings keep OpenApoc's own range and lead; their routines weren't traced.
+  - When the ordered target is out of range, OpenApoc's craft still fire at others meanwhile, and other organisations' craft keep their orders.
+  - Not checked in the running game.
+
 ### UFO launches and the mass attack (0x6d3f0 timer, 0x6d000 choice, 0x709d0 mass attack)
 
 - **Timer:** while X-COM are in the city, a countdown runs to the next UFO mission. At a new game it is 10 hours plus up to 2 (0x6cfb6); after each launch it is 24 hours, plus up to 2820 minutes, plus up to 3600 seconds, so 24 to 72 hours (0x6d439). OpenApoc's first launch matched; the later delay was 24 to 96 hours and now follows the original.
@@ -963,12 +1009,14 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 - **When:** the hour counter (0xd4d68) reaches the call at 0x11c24 every hour, which runs 0x4aab0 and so the purchases. A new game runs them twice (0xba3da).
 - **Budget:** every organisation from 2 to 26 spends a share of its balance on vehicles. The share is its own percentage (0x127804) plus 2 for each organisation (bar the aliens and itself, X-COM included) it is at relation ≤ −50 with.
   - Megapol 55, the Cult of Sirius 30, Marsec 10, Psyke, Diablo and Osiron 60, S.E.L.F. and the Mutant Alliance 20, and 2–6 for most others.
-- **Purchases:** it makes 50 random picks from the first 19 entries of a shopping list (0x127874).
-  - Most organisations: 7 Phoenix Hovercars, 3 Hoverbikes, 5 Valkyries, 4 Hawks.
-  - Megapol: 6 Police Hovercars, 5 Police Cars, 3 Griffons, 3 Valkyries, 2 Hawks.
-  - It buys a vehicle if the price fits in the remaining budget and it owns fewer of that type than the type's limit (0x127914): 15 Police Hovercars, 15 Police Cars, 7 Phoenix, 4 Hoverbikes, 4 Valkyries, 2 Hawks, 1 Griffon. Unspent money goes back.
+- **Purchases:** it makes 50 random picks, `random(19)`, which is 0 to 19 inclusive, so all 20 entries of a shopping list (0x127874).
+  - Most organisations: 7 Phoenix Hovercars, 3 Hoverbikes, 5 Valkyries, 5 Hawks.
+  - Megapol: 6 Police Hovercars, 5 Police Cars, 3 Griffons, 3 Valkyries, 3 Hawks.
+  - It buys a vehicle if the price fits in the remaining budget and its stock of that type is under the type's limit (0x127914): 15 Police Hovercars, 15 Police Cars, 7 Phoenix, 4 Hoverbikes, 4 Valkyries, 2 Hawks, 1 Griffon. Unspent money goes back.
+  - The stock (0x170ec0, 0x44 bytes an organisation) is what is at home: a launch takes one off (0x5c616, 0x92f85) and a craft coming home puts it back (0x5f583). Craft out in the city don't count toward the limit.
+  - Nothing ever sells vehicles.
 - **Strength:** the organisation's strength (field +0x12) is then the sum, over its vehicles in the city and its stock, of each type's strength value (0x12862a).
-- **OpenApoc now matches.** Before, its extractor read the budget table as a "vehicle park" class and gave each organisation a made-up fleet (up to 24 Phoenix Hovercars and 15 Hawks for the gangs), topped up every day for free. Now combat vehicles are bought each hour from the organisation's own money, at economy prices. Service vehicles (construction, rescue, civilian cars) and Transtellar's taxis and liners are still topped up daily. Organisation strength isn't modelled.
+- **OpenApoc now matches.** Before, its extractor read the budget table as a "vehicle park" class and gave each organisation a made-up fleet (up to 24 Phoenix Hovercars and 15 Hawks for the gangs), topped up every day for free. Now combat vehicles are bought each hour from the organisation's own money, at economy prices. Service vehicles (construction, rescue, civilian cars) and Transtellar's taxis and liners are still topped up daily. Organisation strength isn't modelled. Earlier the port read 19 entries of the list (missing a Hawk) and counted craft out in the city toward the limit; both now follow the original.
 
 ### Organisation missions and illegal flyers (0x92550 scheduling, 0x92970 running)
 

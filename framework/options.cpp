@@ -141,6 +141,7 @@ void dumpOptionsToLog()
 	dumpOption(optionSceneryRepairCostFactor);
 	dumpOption(optionLoadSameAmmo);
 	dumpOption(optionAIUsesWholeInventory);
+	dumpOption(optionTargetingModulesNarrowSpread);
 	dumpOption(optionShowCurrentDimensionVehicles);
 	dumpOption(optionShowNonXCOMVehiclesPrefix);
 	dumpOption(isoOnlyFollow);
@@ -454,6 +455,11 @@ ConfigOptionBool optionLoadSameAmmo("OpenApoc.NewFeature", "LoadSameAmmo",
 ConfigOptionBool optionAIUsesWholeInventory(
     "OpenApoc.NewFeature", "AIUsesWholeInventory",
     tr("Enemy AI uses weapons and grenades from its whole inventory"), true);
+// The original scales a craft's spread by its accuracy, so targeting modules widen it and a craft
+// without one never misses (UFO2P.EXE 0x5bea5)
+ConfigOptionBool optionTargetingModulesNarrowSpread(
+    "OpenApoc.NewFeature", "TargetingModulesNarrowSpread",
+    tr("Craft targeting modules narrow the spread of shots (the original widens it)"), true);
 ConfigOptionBool optionShowCurrentDimensionVehicles(
     "OpenApoc.NewFeature", "ShowCurrentDimensionVehicles",
     tr("Show vehicles in current dimension (or entering / leaving)"), true);
