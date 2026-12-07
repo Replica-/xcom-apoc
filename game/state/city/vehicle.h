@@ -272,6 +272,21 @@ class Vehicle : public StateObject<Vehicle>,
 	// The craft this one last picked to fire at with no orders (+0x158, 0x58930; not saved).
 	// UFOs keep their distance from it, and the craft counts as chased.
 	wp<Vehicle> fireTarget;
+	// The turn a flying craft makes on its current step (not saved): the direction it last moved
+	// across in and the one this step goes in, in eighths of a turn clockwise from north, or -1
+	// for a step that goes only up or down; and where the step started. The original faces a
+	// craft the step's way at once (UFO2P.EXE 0x3a762) and shows the turn in banked pictures over
+	// the first part of the step (0x3a6d0, 0x380a5, table 0xd6b80), slowing it on a sharp turn
+	// (0x39cda).
+	int turnFrom = -1;
+	int turnTo = -1;
+	Vec3<float> stepStart = {0.0f, 0.0f, 0.0f};
+	// The part of the step's turn the craft is in (the step's progress in 40ths of 384, as the
+	// original counts it), or -1 when it shows no turn picture
+	int turnSlice() const;
+	// The speed a craft is held to on this part of its turn: the turn's slowdown over its weight,
+	// at least 1 (0x39cda), or 0 for none
+	float turnSpeedCap() const;
 	// The speed a flying craft should go at (0x596a0): by the distance to the craft it is
 	// attacking or following, full speed when chased or retreating, otherwise two thirds of full
 	float flyingAimSpeed(GameState &state) const;

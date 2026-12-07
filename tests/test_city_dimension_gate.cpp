@@ -641,6 +641,104 @@ static bool test_road_acceleration(sp<GameState> state)
 	return ok;
 }
 
+// A craft turning onto a step faces the step's way at once (UFO2P.EXE 0x3a762), shows the
+// original's banked turn pictures over the first part of the step (table 0xd6b80), then flies
+// flat, and on a quarter turn is held to 25000 over its weight (0x39cda)
+static bool test_flying_turn(sp<GameState> state)
+{
+	LogInfo("Testing a flying craft's turn...");
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	StateRef<VehicleType> craftType{state.get(), UString("VEHICLETYPE_VALKYRIE_INTERCEPTOR")};
+	if (!city || !city->map || !craftType)
+	{
+		LogError("No city or no Valkyrie Interceptor");
+		return false;
+	}
+	const Vec3<float> start = Vec3<float>{20.5f, 30.5f, 8.5f};
+	// Facing north, sent east
+	auto craft = city->placeVehicle(*state, craftType, state->getPlayer(), start, 0.0f);
+	if (!craft || !craft->tileObject)
+	{
+		LogError("Couldn't place a Valkyrie");
+		return false;
+	}
+	craft->setMission(*state, VehicleMission::gotoLocation(*state, *craft, {32, 30, 8}));
+	for (int i = 0; i < 400 && craft->position == start; i++)
+	{
+		craft->update(*state, 1);
+	}
+	bool ok = true;
+	if (craft->position == start)
+	{
+		LogError("The Valkyrie didn't set off");
+		craft->die(*state, true);
+		return false;
+	}
+	if (std::abs(craft->facing - (float)M_PI * 0.5f) > 0.001f || craft->turnFrom != 0 ||
+	    craft->turnTo != 2)
+	{
+		LogError("Expected the Valkyrie to face east at once, turning from north (0) to east (2), "
+		         "got facing {0}, turn {1} to {2}",
+		         craft->facing, craft->turnFrom, craft->turnTo);
+		ok = false;
+	}
+	const float cap = std::max(25000 / craft->getWeight(), 1);
+	// The pictures of the turn, right-banked from north round to east (27 to 31), then flat east
+	const std::vector<VehicleType::Direction> wanted = {
+	    VehicleType::Direction::N, VehicleType::Direction::NNE, VehicleType::Direction::NE,
+	    VehicleType::Direction::NEE, VehicleType::Direction::E};
+	std::vector<VehicleType::Direction> seen;
+	const Vec3<float> firstGoal = craft->goalPosition;
+	while (craft->goalPosition == firstGoal && craft->position != firstGoal)
+	{
+		if (craft->turnSlice() >= 0)
+		{
+			if (craft->banking != VehicleType::Banking::Right)
+			{
+				LogError("Expected the Valkyrie to bank right on its turn");
+				ok = false;
+				break;
+			}
+			if (seen.empty() || seen.back() != craft->direction)
+			{
+				seen.push_back(craft->direction);
+			}
+			if (craft->currentSpeed > cap + 0.001f)
+			{
+				LogError("Expected the Valkyrie held to {0} on its turn, got {1}", cap,
+				         craft->currentSpeed);
+				ok = false;
+				break;
+			}
+		}
+		// After it, flat, or climbing or descending if the step changes level
+		else if (craft->banking == VehicleType::Banking::Right ||
+		         craft->banking == VehicleType::Banking::Left ||
+		         craft->direction != VehicleType::Direction::E)
+		{
+			LogError("Expected the Valkyrie unbanked and facing east after its turn, got banking {0} "
+			         "direction {1} at {2} after {3} pictures",
+			         (int)craft->banking, (int)craft->direction, craft->position, seen.size());
+			ok = false;
+			break;
+		}
+		craft->update(*state, 1);
+	}
+	if (seen != wanted)
+	{
+		LogError("Expected the Valkyrie to show 5 turn pictures from north to east, saw {0}",
+		         seen.size());
+		ok = false;
+	}
+	if (ok)
+	{
+		LogInfo("Valkyrie turned from north to east in {0} pictures, held to speed {1}",
+		        seen.size(), cap);
+	}
+	craft->die(*state, true);
+	return ok;
+}
+
 // A flying craft moves a straight step of a tile in 128 / speed of the original's 36ths of a second,
 // and a diagonal step in half as long again (UFO2P.EXE 0x39d4f)
 static bool test_flying_pace(sp<GameState> state)
@@ -1160,6 +1258,11 @@ int main(int argc, char **argv)
 	if (!test_flying_pace(state))
 	{
 		LogError("Flying pace test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_flying_turn(state))
+	{
+		LogError("Flying turn test failed");
 		return EXIT_FAILURE;
 	}
 

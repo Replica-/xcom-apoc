@@ -17,6 +17,7 @@
 #include "game/state/city/city.h"
 #include "game/state/city/scenery.h"
 #include "game/state/city/vehicle.h"
+#include "game/state/city/vehiclemission.h"
 #include "game/state/gamestate.h"
 #include "game/state/gametime.h"
 #include "game/state/rules/city/scenerytiletype.h"
@@ -85,6 +86,11 @@ class ShotStage : public Stage
 				continue;
 			}
 			used.insert(v.first);
+			if (getenv("TURN"))
+			{
+				placeTurningCraft(p);
+				return;
+			}
 			if (getenv("BIG_UFO") && !bigUfo)
 			{
 				placeCrashedUfos(p);
@@ -167,8 +173,34 @@ class ShotStage : public Stage
 		       tile.y, tile.z);
 	}
 
+	// With TURN set, a Valkyrie Interceptor 4 levels above the road, facing north and sent east,
+	// to see its turn pictures; the camera follows it
+	sp<Vehicle> turningCraft;
+	void placeTurningCraft(Vec3<int> tile)
+	{
+		if (!turningCraft)
+		{
+			auto &city = *state->current_city;
+			tile.z += 4;
+			turningCraft = city.placeVehicle(
+			    *state, {state.get(), "VEHICLETYPE_VALKYRIE_INTERCEPTOR"}, state->getPlayer(),
+			    Vec3<float>(tile) + Vec3<float>{0.5f, 0.5f, 0.5f}, 0.0f);
+			turningCraft->setMission(*state, VehicleMission::gotoLocation(
+			                                     *state, *turningCraft, tile + Vec3<int>{6, 0, 0}));
+		}
+		view->setScreenCenterTile(turningCraft->position);
+	}
+
 	void listCars()
 	{
+		if (turningCraft)
+		{
+			auto &c = *turningCraft;
+			printf("  valkyrie at {%.2f,%.2f,%.2f} facing %.2f turn %d->%d slice %d banking %d "
+			       "direction %d speed %.1f\n",
+			       c.position.x, c.position.y, c.position.z, c.facing, c.turnFrom, c.turnTo,
+			       c.turnSlice(), (int)c.banking, (int)c.direction, c.currentSpeed);
+		}
 		for (auto &v : state->vehicles)
 		{
 			auto &veh = *v.second;

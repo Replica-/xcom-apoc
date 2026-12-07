@@ -107,7 +107,117 @@ float flyingSpeedOf(Vec3<float> velocity)
 	return flyingSteps(velocity / VELOCITY_SCALE_CITY) * FLYING_STEP_PROGRESS *
 	       TICKS_MULTIPLIER / (float)TICK_SCALE;
 }
+
+// The original's turn pictures for flying craft (UFO2P.EXE 0xd6b80). For each turn from one of
+// the 8 directions to another (row from × 8 + to, clockwise from north), the picture shown in
+// each 40 units of the step's 384 of progress, -1 once the turn is over, and last the slowdown:
+// on the turn the craft's speed is held to it over the craft's weight (0x39cda). Pictures 24 to
+// 39 bank right and 40 to 55 bank left, 16 directions each, in the order the extractor loads
+// them (24 faces west-north-west, 27 north; 40 west-south-west, 51 north).
+constexpr int CRAFT_TURNS[64][10] = {
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},      {27, 27, 28, 28, 29, 29, -1, -1, -1, 0},
+    {27, 28, 29, 30, 31, 31, -1, -1, -1, 25000},  {27, 28, 29, 30, 31, 32, 33, -1, -1, 15000},
+    {27, 28, 29, 30, 31, 32, 33, 34, 35, 15000},  {51, 52, 53, 54, 55, 40, 41, -1, -1, 15000},
+    {51, 52, 53, 54, 55, 55, -1, -1, -1, 25000},  {51, 51, 52, 52, 53, 53, -1, -1, -1, 0},
+    {49, 49, 50, 50, 51, 51, -1, -1, -1, 0},      {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},
+    {29, 29, 30, 30, 31, 31, -1, -1, -1, 0},      {29, 30, 31, 32, 33, 33, -1, -1, -1, 25000},
+    {29, 30, 31, 32, 33, 34, 35, -1, -1, 15000},  {29, 30, 31, 32, 33, 34, 35, 36, 37, 15000},
+    {49, 50, 51, 52, 53, 54, 55, -1, -1, 15000},  {49, 50, 52, 52, 53, 53, -1, -1, -1, 25000},
+    {47, 48, 49, 50, 51, 51, -1, -1, -1, 25000},  {47, 47, 48, 48, 49, 49, -1, -1, -1, 0},
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},      {31, 31, 32, 32, 33, 33, -1, -1, -1, 0},
+    {31, 32, 33, 34, 35, 35, -1, -1, -1, 25000},  {31, 32, 33, 34, 35, 36, 37, -1, -1, 15000},
+    {31, 32, 33, 34, 35, 36, 37, 38, 39, 15000},  {47, 48, 49, 50, 51, 52, 53, -1, -1, 15000},
+    {45, 46, 47, 48, 49, 50, 51, -1, -1, 15000},  {45, 46, 47, 48, 49, 49, -1, -1, -1, 25000},
+    {45, 45, 46, 46, 47, 47, -1, -1, -1, 0},      {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},
+    {33, 33, 34, 34, 35, 35, -1, -1, -1, 0},      {33, 34, 35, 36, 37, 37, -1, -1, -1, 25000},
+    {33, 34, 35, 36, 37, 38, 39, -1, -1, 15000},  {33, 34, 35, 36, 37, 38, 39, 24, 25, 15000},
+    {35, 36, 37, 38, 39, 24, 25, 26, 27, 15000},  {43, 44, 45, 46, 47, 48, 49, -1, -1, 15000},
+    {43, 44, 45, 46, 47, 47, -1, -1, -1, 25000},  {43, 43, 44, 44, 45, 45, -1, -1, -1, 0},
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},      {35, 35, 36, 36, 37, 37, -1, -1, -1, 0},
+    {35, 36, 37, 38, 39, 39, -1, -1, -1, 25000},  {35, 36, 37, 38, 39, 24, 25, -1, -1, 15000},
+    {37, 38, 39, 24, 25, 26, 27, -1, -1, 15000},  {37, 38, 39, 24, 25, 26, 27, 28, 29, 15000},
+    {41, 42, 43, 44, 45, 46, 47, -1, -1, 15000},  {41, 42, 43, 44, 45, 45, -1, -1, -1, 25000},
+    {41, 41, 42, 42, 43, 43, -1, -1, -1, 0},      {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},
+    {37, 37, 38, 38, 39, 39, -1, -1, -1, 0},      {37, 38, 39, 24, 25, 25, -1, -1, -1, 25000},
+    {39, 24, 25, 26, 27, 27, -1, -1, -1, 25000},  {39, 24, 25, 26, 27, 28, 29, -1, -1, 15000},
+    {39, 24, 25, 26, 27, 28, 29, 30, 31, 15000},  {55, 40, 41, 42, 43, 44, 45, -1, -1, 15000},
+    {55, 40, 41, 42, 43, 43, -1, -1, -1, 25000},  {55, 55, 40, 40, 41, 41, -1, -1, -1, 0},
+    {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},      {39, 39, 24, 24, 25, 25, -1, -1, -1, 0},
+    {25, 25, 26, 26, 27, 27, -1, -1, -1, 0},      {25, 26, 27, 28, 29, 29, -1, -1, -1, 25000},
+    {25, 26, 27, 28, 29, 30, 31, -1, -1, 15000},  {25, 26, 27, 28, 29, 30, 31, 32, 33, 15000},
+    {53, 54, 55, 40, 41, 42, 43, -1, -1, 15000},  {53, 54, 55, 40, 41, 41, -1, -1, -1, 25000},
+    {53, 53, 54, 54, 55, 55, -1, -1, -1, 0},      {-1, -1, -1, -1, -1, -1, -1, -1, -1, 0},
+};
+constexpr int CRAFT_TURN_SLOWDOWN = 9;
+// A step is 384 units of progress, and a turn picture lasts 40 of them; past 360 there are none
+constexpr float TURN_STEP_PROGRESS = 384.0f;
+constexpr int TURN_SLICE_PROGRESS = 40;
+constexpr int TURN_PROGRESS_END = 360;
+
+// The banked pictures' directions, as the extractor loads them from picture 24 (right) and 40
+// (left) on
+const VehicleType::Direction TURN_DIRECTIONS_RIGHT[16] = {
+    VehicleType::Direction::NWW, VehicleType::Direction::NW,  VehicleType::Direction::NNW,
+    VehicleType::Direction::N,   VehicleType::Direction::NNE, VehicleType::Direction::NE,
+    VehicleType::Direction::NEE, VehicleType::Direction::E,   VehicleType::Direction::SEE,
+    VehicleType::Direction::SE,  VehicleType::Direction::SSE, VehicleType::Direction::S,
+    VehicleType::Direction::SSW, VehicleType::Direction::SW,  VehicleType::Direction::SWW,
+    VehicleType::Direction::W};
+const VehicleType::Direction TURN_DIRECTIONS_LEFT[16] = {
+    VehicleType::Direction::SWW, VehicleType::Direction::SW,  VehicleType::Direction::SSW,
+    VehicleType::Direction::S,   VehicleType::Direction::SSE, VehicleType::Direction::SE,
+    VehicleType::Direction::SEE, VehicleType::Direction::E,   VehicleType::Direction::NEE,
+    VehicleType::Direction::NE,  VehicleType::Direction::NNE, VehicleType::Direction::N,
+    VehicleType::Direction::NNW, VehicleType::Direction::NW,  VehicleType::Direction::NWW,
+    VehicleType::Direction::W};
+const VehicleType::Direction EIGHT_DIRECTIONS[8] = {
+    VehicleType::Direction::N, VehicleType::Direction::NE, VehicleType::Direction::E,
+    VehicleType::Direction::SE, VehicleType::Direction::S, VehicleType::Direction::SW,
+    VehicleType::Direction::W, VehicleType::Direction::NW};
+
+// The nearest of the 8 directions to a facing, clockwise from north
+int eighthOf(float facing)
+{
+	return static_cast<int>(std::lround(facing / (M_PI / 4.0))) & 7;
+}
 } // namespace
+
+int Vehicle::turnSlice() const
+{
+	if (turnFrom < 0 || turnTo < 0 || type->isGround())
+	{
+		return -1;
+	}
+	const float length = glm::length(goalPosition - stepStart);
+	if (length <= 0.0f)
+	{
+		return -1;
+	}
+	const float done = 1.0f - std::min(glm::length(goalPosition - position) / length, 1.0f);
+	const int progress = static_cast<int>(done * TURN_STEP_PROGRESS);
+	if (progress >= TURN_PROGRESS_END)
+	{
+		return -1;
+	}
+	const int slice = progress / TURN_SLICE_PROGRESS;
+	return CRAFT_TURNS[turnFrom * 8 + turnTo][slice] >= 0 ? slice : -1;
+}
+
+float Vehicle::turnSpeedCap() const
+{
+	// Only craft with directional pictures, not UFOs (the type's first word, 0x1285ec)
+	if (type->type != VehicleType::Type::Flying || turnSlice() < 0)
+	{
+		return 0.0f;
+	}
+	const int slowdown = CRAFT_TURNS[turnFrom * 8 + turnTo][CRAFT_TURN_SLOWDOWN];
+	const int weight = getWeight();
+	if (slowdown == 0 || weight <= 0)
+	{
+		return 0.0f;
+	}
+	return static_cast<float>(std::max(slowdown / weight, 1));
+}
 
 template <> const UString &StateObject<Vehicle>::getPrefix()
 {
@@ -474,6 +584,12 @@ class FlyingVehicleMover : public VehicleMover
 			{
 				vehicle.changeSpeed(vehicle.aimSpeed, ticks);
 			}
+			// On a sharp turn it is held to the turn's speed for its weight (0x39cda)
+			const float turnCap = vehicle.turnSpeedCap();
+			if (turnCap > 0.0f && vehicle.currentSpeed > turnCap)
+			{
+				vehicle.currentSpeed = turnCap;
+			}
 			if (vehicle.position != vehicle.goalPosition)
 			{
 				if (before <= 0.0f || glm::length(vehicle.velocity) <= 0.0f)
@@ -616,15 +732,31 @@ class FlyingVehicleMover : public VehicleMover
 					}
 					Vec3<float> vectorToGoal =
 					    (vehicle.goalPosition - vehicle.position) * VELOCITY_SCALE_CITY;
-					vehicle.velocity = flyingVelocity(vehicle.goalPosition - vehicle.position,
-					                                  vehicle.currentSpeed);
 					Vec2<float> targetFacingVector = {vectorToGoal.x, vectorToGoal.y};
-					// New facing as well?
+					// The original faces the craft the step's way at once (0x3a762), and shows
+					// the turn from the way it last went across in pictures (0x3a6d0); a step
+					// only up or down keeps its facing and shows none
+					vehicle.stepStart = vehicle.position;
+					vehicle.turnFrom = -1;
+					vehicle.turnTo = -1;
 					if (targetFacingVector.x != 0.0f || targetFacingVector.y != 0.0f)
 					{
 						targetFacingVector = glm::normalize(targetFacingVector);
 						vehicle.goalFacing = xyToFacing(targetFacingVector);
+						vehicle.turnFrom = eighthOf(vehicle.facing);
+						vehicle.turnTo = eighthOf(vehicle.goalFacing);
+						vehicle.facing = vehicle.goalFacing;
+						vehicle.ticksToTurn = 0;
+						vehicle.angularVelocity = 0.0f;
+						// On a sharp turn it starts the step no faster than the turn allows
+						const float turnCap = vehicle.turnSpeedCap();
+						if (turnCap > 0.0f && vehicle.currentSpeed > turnCap)
+						{
+							vehicle.currentSpeed = turnCap;
+						}
 					}
+					vehicle.velocity = flyingVelocity(vehicle.goalPosition - vehicle.position,
+					                                  vehicle.currentSpeed);
 				}
 				// If new position requires new facing or we acquired new facing only
 				if (vehicle.facing != vehicle.goalFacing)
@@ -3432,6 +3564,45 @@ void Vehicle::updateCargo(GameState &state)
 
 void Vehicle::updateSprite(GameState &state [[maybe_unused]])
 {
+	// A craft turning on a step shows the original's turn pictures (0x380a5, table 0xd6b80), and
+	// its shadow turns with it (0x381f0); the Space Liner, which has none, doesn't (0x3819b)
+	const int slice = type->type == VehicleType::Type::Flying ? turnSlice() : -1;
+	if (slice >= 0)
+	{
+		const auto &turn = CRAFT_TURNS[turnFrom * 8 + turnTo];
+		const int picture = turn[slice];
+		const auto turnBanking =
+		    picture < 40 ? VehicleType::Banking::Right : VehicleType::Banking::Left;
+		const auto turnDirection = picture < 40 ? TURN_DIRECTIONS_RIGHT[picture - 24]
+		                                        : TURN_DIRECTIONS_LEFT[picture - 40];
+		auto sprites = type->directional_sprites.find(turnBanking);
+		if (sprites != type->directional_sprites.end() &&
+		    sprites->second.find(turnDirection) != sprites->second.end())
+		{
+			banking = turnBanking;
+			direction = turnDirection;
+			// The shadow faces the way between the two that the turn has come to, by the
+			// shorter way round (clockwise for a half turn), rounded to the nearer
+			int last = 8;
+			while (last > 1 && turn[last] < 0)
+			{
+				last--;
+			}
+			const int share = std::min(slice * 100 / last, 100);
+			const int clockwise = (turnTo - turnFrom + 8) & 7;
+			const int way = clockwise > 4 ? clockwise - 8 : clockwise;
+			const int moved = std::abs(way) * share;
+			const int eighths = moved / 100 + (moved % 100 > 50 ? 1 : 0);
+			const int shadow = (turnFrom + (way < 0 ? -eighths : eighths) + 8) & 7;
+			shadowDirection = EIGHT_DIRECTIONS[shadow];
+			if (type->directional_shadow_sprites.find(shadowDirection) ==
+			    type->directional_shadow_sprites.end())
+			{
+				shadowDirection = VehicleType::getDirectionSmall(facing);
+			}
+			return;
+		}
+	}
 	// Set banking
 	if (ticksToTurn > 0 && angularVelocity > 0.0f)
 	{
