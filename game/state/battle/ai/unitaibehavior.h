@@ -185,5 +185,20 @@ class UnitAIBehavior : public UnitAI
 	static bool lineFrom(const BattleUnit &u, Vec3<int> tile, const BattleUnit &target);
 	// A wall on the tile's edges or a feature taller than 5 next to it (0x67930)
 	static bool nextToCover(BattleUnit &u, Vec3<int> tile);
+	// Whether the unit gets to the tile by always stepping to the neighbour nearest it (0x217e0)
+	static bool reachableStraight(BattleUnit &u, Vec3<int> tile);
+
+	// Escaping fire and gas (0x69420, 0x69580)
+	// The strongest hazard in a tile that harms the unit, on the original's scale (0x49e10):
+	// smoke density / 12, alien or stun gas density / 3, fire half its strength
+	static int hazardLevel(const BattleUnit &u, Vec3<int> tile);
+	// A clear tile to run to: OpenApoc's stand-in for the original's linked route nodes
+	static bool findEscapeTile(GameState &state, BattleUnit &u, Vec3<int> &tile);
+	// Furthest ring of tiles searched for one
+	static constexpr int ESCAPE_RANGE = 6;
+	// Starts or follows an escape; the move, if one starts
+	sp<AIMovement> escapeHazard(GameState &state, BattleUnit &u);
+	// The unit is escaping (+0x28b): it doesn't step out, and goes back if it has stepped out
+	bool escaping = false;
 };
 } // namespace OpenApoc

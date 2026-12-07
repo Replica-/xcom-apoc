@@ -12,6 +12,7 @@
 #include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
+#include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunitmission.h"
@@ -21,6 +22,7 @@
 #include "game/state/gamestate.h"
 #include "game/state/rules/agenttype.h"
 #include "game/state/rules/battle/battlemap.h"
+#include "game/state/rules/battle/damage.h"
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/aequipment.h"
 #include "game/state/shared/agent.h"
@@ -514,6 +516,109 @@ bool runFaceThreat(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 					          agent->movement_mode == MovementMode::Walking,
 					      "and one to kneel sets kneeling");
 					agent->setKneelingMode(KneelingMode::None);
+					return true;
+				}
+			}
+		}
+	}
+	printf("    no place to test here\n");
+	return false;
+}
+
+// Fire and gas (0x69420, 0x69580): an idle unit standing in a hazard stronger than 2 runs to a
+// clear tile and stays there. Small turns (0x6de40, 0x6df30): a turn of one step out of eight
+// isn't made by a prone unit, or towards a target that is prone or large
+bool runHazards(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	auto ai = behaviorAI(*agent);
+	if (!ai)
+	{
+		check(false, "the agent has a behaviour AI");
+		return true;
+	}
+	agent->aiList.aiList.clear();
+	agent->aiList.aiList.push_back(ai);
+	agent->agent->modified_stats.health = 10000;
+	agent->agent->current_stats.health = 10000;
+	StateRef<DamageType> fire{state.get(), "DAMAGETYPE_INCENDIARY"};
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	for (int z = 0; z < map.size.z; z++)
+	{
+		for (int y = 0; y < map.size.y; y++)
+		{
+			for (int x = 0; x < map.size.x; x++)
+			{
+				Vec3<int> p{x, y, z};
+				if (!freeTile(*battle, p))
+				{
+					continue;
+				}
+				for (auto d : dirs)
+				{
+					// The alien one step round from where the agent faces
+					Vec2<int> side{d.x - d.y, d.y + d.x};
+					Vec3<int> at = p + Vec3<int>{side.x * 3, side.y * 3, 0};
+					Vec3<int> escape;
+					if (!freeTile(*battle, at))
+					{
+						continue;
+					}
+					place(*state, *battle, agent, p, d);
+					place(*state, *battle, alien, at, d);
+					if (!UnitAIBehavior::findEscapeTile(*state, *agent, escape))
+					{
+						continue;
+					}
+					printf("    agent at %d,%d,%d facing %d,%d, alien at %d,%d,%d\n", p.x, p.y, p.z,
+					       d.x, d.y, at.x, at.y, at.z);
+
+					// Small turns
+					check(ai->faceThreat(*state, *agent, alien) != nullptr,
+					      "an idle unit turns one step to a standing target");
+					alien->current_body_state = BodyState::Prone;
+					check(!ai->faceThreat(*state, *agent, alien),
+					      "but not to a prone one, which takes up two tiles (0x6deb0)");
+					alien->current_body_state = BodyState::Standing;
+					agent->current_body_state = BodyState::Prone;
+					check(!ai->faceThreat(*state, *agent, alien),
+					      "and not while it lies prone itself (0x6de40)");
+					agent->current_body_state = BodyState::Standing;
+					// The alien out of the way for the rest
+					takeOff(alien);
+
+					// Fire under the agent
+					auto h = battle->placeHazard(*state, state->getAliens(), {}, fire, p,
+					                             fire->hazardType->getLifetime(*state), 1, 1,
+					                             false);
+					if (!h)
+					{
+						check(false, "fire is placed under the agent");
+						return true;
+					}
+					check(UnitAIBehavior::hazardLevel(*agent, p) > 2,
+					      "fire is a hazard stronger than 2 (0x49e10)");
+					ai->runPassNow();
+					bool left = false;
+					for (int i = 0; i < 8 * 6 && !left; i++)
+					{
+						state->update(TICKS_PER_SECOND / 8);
+						left = (Vec3<int>)agent->position != p && agent->isStatic() &&
+						       agent->missions.empty();
+					}
+					Vec3<int> now = agent->position;
+					printf("    agent now at %d,%d,%d\n", now.x, now.y, now.z);
+					check(left, "an agent standing in fire runs off it");
+					check(UnitAIBehavior::hazardLevel(*agent, now) == 0,
+					      "to a tile clear of hazards");
+					check(agent->orderedPosition == now,
+					      "which becomes where it was sent, so it stays there");
+					for (int i = 0; i < 8; i++)
+					{
+						state->update(TICKS_PER_SECOND / 8);
+					}
+					check(!ai->escaping, "and the escape is over");
+					check((Vec3<int>)agent->position == now, "it doesn't go back into the fire");
 					return true;
 				}
 			}
@@ -1328,6 +1433,10 @@ bool runUfo(const UString &typeId, int scenario)
 	{
 		return runPsi(state, battle, agent, alien);
 	}
+	if (scenario == 9)
+	{
+		return runHazards(state, battle, agent, alien);
+	}
 	if (scenario == 6)
 	{
 		return runTurnBased(state, battle, agent, alien);
@@ -1952,8 +2061,9 @@ int main(int argc, char **argv)
 	                       "sight: range and cone", "line of fire: a part of the body in reach",
 	                       "turn-based: the computer's units on their turn",
 	                       "facing: an idle unit turns to the threat",
-	                       "psi: the computer's units attack with a Mind Bender"};
-	const int scenarios = 9;
+	                       "psi: the computer's units attack with a Mind Bender",
+	                       "hazards: escaping fire, and small turns not made"};
+	const int scenarios = 10;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

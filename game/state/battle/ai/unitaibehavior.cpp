@@ -3,14 +3,19 @@
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaihelper.h"
 #include "game/state/battle/battle.h"
+#include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battleunitmission.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/battle/battlemapparttype.h"
+#include "game/state/rules/aequipmenttype.h"
+#include "game/state/rules/battle/damage.h"
 #include "game/state/shared/aequipment.h"
+#include "game/state/shared/agent.h"
 #include "game/state/shared/organisation.h"
 #include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_battlehazard.h"
 #include "game/state/tilemap/tileobject_battlemappart.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include <cfloat>
@@ -95,6 +100,15 @@ bool harmful(const StateRef<BattleUnit> &e)
 {
 	return e && e->isConscious() && !e->retreated && !e->destroyed &&
 	       e->getAIType() != AIType::None && e->getAIType() != AIType::Civilian;
+}
+
+// Whether two facings are one of the eight compass points apart
+bool oneStepTurn(Vec2<int> from, Vec2<int> to)
+{
+	auto point = [](Vec2<int> f)
+	{ return static_cast<int>(std::lround(std::atan2(f.x, -f.y) / (M_PI / 4))) & 7; };
+	int d = std::abs(point(from) - point(to));
+	return d == 1 || d == 7;
 }
 
 // Whether the enemy faces the place: the direction to it is within 3 of the 16 compass points of
@@ -549,7 +563,13 @@ bool UnitAIBehavior::spotCandidate(GameState &state, BattleUnit &u, Vec3<int> c)
 			return false;
 		}
 	}
+	return reachableStraight(u, c);
+}
+
+bool UnitAIBehavior::reachableStraight(BattleUnit &u, Vec3<int> c)
+{
 	// Reachable by heading straight for it, a tile at a time (0x217e0)
+	auto &map = u.tileObject->map;
 	BattleUnitTileHelper helper{map, u};
 	Vec3<int> p = u.position;
 	int best = distance3D(p, c);
@@ -937,7 +957,8 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		{
 			return nullptr;
 		}
-		if (!target || !armed || obeying || !lineHere())
+		// It also goes back when it's been hit (+0x286) or is escaping a hazard (+0x28b)
+		if (!target || !armed || obeying || !lineHere() || hitSet || escaping)
 		{
 			peekState = PeekState::Returning;
 			if (pos != peekFrom)
@@ -1007,7 +1028,7 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		// time only: 0x66251 skips it in turn-based play). Both lines are from the unit's height
 		// (0x6a5fb), so not while it's still changing stance
 		Vec3<int> peek;
-		if (state.current_battle->mode == Battle::Mode::RealTime && !changingStance &&
+		if (state.current_battle->mode == Battle::Mode::RealTime && !changingStance && !escaping &&
 		    coverState == CoverState::Idle && target && armed && nextToCover(u, pos) &&
 		    !lineHere() && findPeekTile(state, u, *target, peek))
 		{
@@ -1047,6 +1068,178 @@ sp<AIMovement> UnitAIBehavior::thinkNormal(GameState &state, BattleUnit &u,
 		return moveTo(u, AIMovement::Type::TakeCover, u.aiSpot);
 	}
 	return nullptr;
+}
+
+namespace
+{
+// Whether a kind of hazard harms the unit (0x49ec0): its body takes damage from it, and so does
+// a piece of the armour it wears, if it wears any
+bool hazardHarms(const BattleUnit &u, const DamageType &type)
+{
+	auto takes = [&](const StateRef<DamageModifier> &m)
+	{
+		auto it = type.modifiers.find(m);
+		return it == type.modifiers.end() || it->second > 0;
+	};
+	if (!takes(u.agent->type->damage_modifier))
+	{
+		return false;
+	}
+	bool worn = false;
+	for (auto part : {BodyPart::Body, BodyPart::Legs, BodyPart::Helmet, BodyPart::LeftArm,
+	                  BodyPart::RightArm})
+	{
+		auto a = u.agent->getArmor(part);
+		if (!a)
+		{
+			continue;
+		}
+		worn = true;
+		if (takes(a->type->damage_modifier))
+		{
+			return true;
+		}
+	}
+	return !worn;
+}
+} // namespace
+
+int UnitAIBehavior::hazardLevel(const BattleUnit &u, Vec3<int> c)
+{
+	auto &map = u.tileObject->map;
+	if (!map.isTileInBounds(c))
+	{
+		return 0;
+	}
+	int level = 0;
+	for (auto &o : map.getTile(c)->ownedObjects)
+	{
+		if (o->getType() != TileObject::Type::Hazard)
+		{
+			continue;
+		}
+		auto h = std::static_pointer_cast<TileObjectBattleHazard>(o)->getHazard();
+		if (!h || !h->damageType || !hazardHarms(u, *h->damageType))
+		{
+			continue;
+		}
+		// 0x49e10: smoke counts its density / 12, alien and stun gas density / 3, and fire half
+		// its strength from the curve at 0x293050. OpenApoc's fire doesn't follow that curve,
+		// which is 6 or more for all but the first and last moments of a fire, so it's taken at
+		// its peak
+		int l;
+		switch (h->damageType->effectType)
+		{
+			case DamageType::EffectType::Fire:
+				l = BattleUnit::BURNING_FROM_FIRE / 2;
+				break;
+			case DamageType::EffectType::Smoke:
+				l = std::max(h->power, 0) / 12;
+				break;
+			default:
+				l = std::max(h->power, 0) / 3;
+				break;
+		}
+		level = std::max(level, l);
+	}
+	return level;
+}
+
+bool UnitAIBehavior::findEscapeTile(GameState &state, BattleUnit &u, Vec3<int> &tile)
+{
+	// The original picks one of the route nodes linked to the unit's own, starting at a random
+	// one, whose place is clear of every hazard that harms the unit (0x69580). OpenApoc keeps no
+	// route nodes, so the nearest ring of tiles round the unit on its level with a free, clear
+	// tile it can walk straight to stands in for them, and one of those is picked at random
+	auto &map = u.tileObject->map;
+	Vec3<int> pos = u.position;
+	for (int r = 1; r <= ESCAPE_RANGE; r++)
+	{
+		std::vector<Vec3<int>> found;
+		for (int dx = -r; dx <= r; dx++)
+		{
+			for (int dy = -r; dy <= r; dy++)
+			{
+				if (std::max(std::abs(dx), std::abs(dy)) != r)
+				{
+					continue;
+				}
+				Vec3<int> c = pos + Vec3<int>{dx, dy, 0};
+				if (!map.isTileInBounds(c))
+				{
+					continue;
+				}
+				auto t = map.getTile(c);
+				if (!t->getCanStand(u.isLarge()) ||
+				    !t->getPassable(u.isLarge(), u.agent->type->bodyType->maxHeight) ||
+				    t->getUnitIfPresent(true, false, false, u.tileObject) ||
+				    hazardLevel(u, c) > 0 || !reachableStraight(u, c))
+				{
+					continue;
+				}
+				found.push_back(c);
+			}
+		}
+		if (!found.empty())
+		{
+			tile = found[randBoundsExclusive(state.rng, 0, (int)found.size())];
+			return true;
+		}
+	}
+	return false;
+}
+
+sp<AIMovement> UnitAIBehavior::escapeHazard(GameState &state, BattleUnit &u)
+{
+	Vec3<int> pos = u.position;
+	sp<AIMovement> movement;
+	// Standing still in a hazard stronger than 2 that harms it, the unit makes for a clear place
+	// (0x69420, 0x69580). That becomes where it was sent (+0xd2), so it stays there, and +0x28b
+	// is set while it goes
+	auto start = [&]()
+	{
+		Vec3<int> to;
+		if (!findEscapeTile(state, u, to))
+		{
+			return;
+		}
+		u.orderedPosition = to;
+		u.aiDisplaced = false;
+		escaping = true;
+		// A unit stepping out only changes where it's going: the sidestep takes it back first
+		if (peekState != PeekState::None)
+		{
+			return;
+		}
+		u.aiRunning = true;
+		// The hold, the sidestep and the duck end (0x69715)
+		if (spotPasses > 0)
+		{
+			spotPasses = 0;
+			coverState = CoverState::Idle;
+		}
+		movement = moveTo(u, AIMovement::Type::TakeCover, to);
+	};
+	if (!hasGotoMission(u) && u.isStatic() && hazardLevel(u, pos) > 2)
+	{
+		start();
+	}
+	// On the way (0x69492): the escape is over once where the unit is going is clear. If it's
+	// standing where it was sent and that is in a hazard, it makes for another place
+	if (escaping && !movement)
+	{
+		Vec3<int> goal = pos;
+		hasGotoMission(u, &goal);
+		if (hazardLevel(u, goal) == 0)
+		{
+			escaping = false;
+		}
+		else if (pos == u.orderedPosition && hazardLevel(u, pos) > 2)
+		{
+			start();
+		}
+	}
+	return movement;
 }
 
 void UnitAIBehavior::notifyHit(Vec3<int> position)
@@ -1179,9 +1372,32 @@ sp<AIMovement> UnitAIBehavior::faceThreat(GameState &state, BattleUnit &u,
 	{
 		return nullptr;
 	}
-	if (BattleUnitMission::getFacing(u, place) == u.facing)
+	auto wanted = BattleUnitMission::getFacing(u, place);
+	if (wanted == u.facing)
 	{
 		return nullptr;
+	}
+	// A turn of one step out of eight, started from standing still, is called off (0x65eaf,
+	// 0x6df30: the goal facing +0xf2 is put back to the facing +0xee, and in turn-based play the
+	// TU it took is given back) when the unit lies prone (0x6de40: +0x21c = 2), or when its target
+	// takes up two tiles on an axis (0x6deb0: +0xc0 or +0xc2 = 2, a large or prone unit), unless
+	// it was ordered to attack another enemy that is up and that its side sees
+	if (u.goalFacing == u.facing && oneStepTurn(u.facing, wanted))
+	{
+		if (u.current_body_state == BodyState::Prone)
+		{
+			return nullptr;
+		}
+		auto &battle = *state.current_battle;
+		auto sides = battle.visibleEnemies.find(u.owner);
+		bool ordered = u.focusUnit && u.focusUnit->isConscious() && !u.focusUnit->destroyed &&
+		               u.focusUnit != target && sides != battle.visibleEnemies.end() &&
+		               sides->second.count(u.focusUnit) > 0;
+		if (!ordered && target && target->isConscious() &&
+		    (target->isLarge() || target->current_body_state == BodyState::Prone))
+		{
+			return nullptr;
+		}
 	}
 	return UnitAIHelper::getTurnMovement(state, u, place);
 }
@@ -1227,6 +1443,13 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 			u.orderedPosition = goal;
 		}
 		u.aiMoveOrdered = false;
+		escaping = false;
+	}
+	// First, a unit standing in fire or gas makes for a clear place (0x65d8a calls 0x69420)
+	if (auto m = escapeHazard(state, u))
+	{
+		lastPosition = pos;
+		return std::make_tuple(AIDecision(nullptr, m), false);
 	}
 	// Moving off starts the cover routine over (0x66e10 clears the duck state)
 	if (pos != lastPosition)
