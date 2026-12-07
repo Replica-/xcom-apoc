@@ -175,6 +175,17 @@ void GameState::initState()
 		current_battle->initBattle(*this);
 	}
 
+	// Data extracted before road vehicles took the original's full image anchor (16, 16) still
+	// has three quarters of it, which draws them 4 pixels down, onto the kerb
+	for (auto &t : this->vehicle_types)
+	{
+		auto &type = *t.second;
+		if (type.type == VehicleType::Type::Road && type.image_offset == Vec2<float>{16.0f, 12.0f})
+		{
+			type.image_offset = {16.0f, 16.0f};
+		}
+	}
+
 	for (auto &c : this->cities)
 	{
 		auto &city = c.second;

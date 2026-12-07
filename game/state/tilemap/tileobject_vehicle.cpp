@@ -84,19 +84,24 @@ void TileObjectVehicle::drawStatic(Renderer &r, sp<Vehicle> vehicle, TileTransfo
 				LogError("No image found for vehicle");
 				return;
 			}
+			auto imageOffset = vehicle->type->image_offset;
+			// The original's road routes run 2 pixels (2/16 of a level) above the road surface
+			// (UFO2P.EXE 0xd6a00), and it draws height a pixel per sixteenth of a level
+			if (vehicle->type->type == VehicleType::Type::Road)
+			{
+				imageOffset.y += 2.0f;
+			}
 			if (vehicle->isCloaked())
 			{
-				r.drawTinted(closestImage, screenPosition - vehicle->type->image_offset,
-				             COLOUR_TRANSPARENT);
+				r.drawTinted(closestImage, screenPosition - imageOffset, COLOUR_TRANSPARENT);
 			}
 			else if (vehicle->stunTicksRemaining > 0)
 			{
-				r.drawTinted(closestImage, screenPosition - vehicle->type->image_offset,
-				             COLOUR_STUNNED);
+				r.drawTinted(closestImage, screenPosition - imageOffset, COLOUR_STUNNED);
 			}
 			else
 			{
-				r.draw(closestImage, screenPosition - vehicle->type->image_offset);
+				r.draw(closestImage, screenPosition - imageOffset);
 			}
 			break;
 		}
@@ -244,6 +249,21 @@ Vec3<float> TileObjectVehicle::getPosition() const
 		return {0, 0, 0};
 	}
 	return v->getPosition() + drawnOffset;
+}
+
+Vec3<float> TileObjectVehicle::getCenterOffset() const
+{
+	// The original keeps a flying craft at the middle of its footprint and the floor of its
+	// lowest level, counted from the tile it is in (UFO2P.EXE 0x30edb: tile * 32 + size * 16
+	// across, level * 16 up). A craft in OpenApoc flies at the middle of its tile, which is that
+	// for a craft one tile in size; a larger one (the Alien Battleship and Mothership) fills the
+	// tiles from its own up, not half a tile round it, so it rests on the ground when crashed
+	auto v = this->vehicle.lock();
+	if (!v || v->type->isGround())
+	{
+		return {0.0f, 0.0f, 0.0f};
+	}
+	return bounds_div_2 - Vec3<float>{0.5f, 0.5f, 0.5f};
 }
 
 void TileObjectVehicle::setPosition(Vec3<float> newPosition)

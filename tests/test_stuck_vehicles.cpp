@@ -137,6 +137,51 @@ int main(int argc, char **argv)
 		fflush(stdout);
 	}
 
+	if (traceName == "offsets")
+	{
+		// How far each road car is drawn from where it logically is (the middle of the road).
+		// On a straight road that is the lane, 4.5/32 of a tile; only curves take it further.
+		int samples = 0, far = 0;
+		std::map<int, int> histogram;
+		for (unsigned t = 0; t < TICKS_PER_SECOND * 30; t++)
+		{
+			state->update(1);
+			if (t % 4)
+			{
+				continue;
+			}
+			for (auto &v : state->vehicles)
+			{
+				auto &veh = *v.second;
+				if (veh.city != state->current_city || !veh.tileObject || veh.currentBuilding ||
+				    veh.type->type != VehicleType::Type::Road)
+				{
+					continue;
+				}
+				auto drawn = veh.tileObject->getPosition();
+				float d = glm::length(Vec2<float>{drawn.x - veh.position.x, drawn.y - veh.position.y});
+				samples++;
+				histogram[(int)(d * 20)]++;
+				if (d > 0.3f && far++ < 40)
+				{
+					auto tile = state->current_city->map->getTile(veh.position);
+					auto s = tile->presentScenery;
+					printf("far %.2f: %s at {%.2f,%.2f,%.2f} drawn {%.2f,%.2f} goal {%.2f,%.2f} "
+					       "facing %.2f road facing %.2f entry %d road tile {%d,%d,%d} %s\n",
+					       d, veh.name.c_str(), veh.position.x, veh.position.y, veh.position.z,
+					       drawn.x, drawn.y, veh.goalPosition.x, veh.goalPosition.y, veh.facing,
+					       veh.roadFacing, veh.roadEntrySide, veh.roadTile.x, veh.roadTile.y,
+					       veh.roadTile.z, s ? s->type.id.c_str() : "no scenery");
+				}
+			}
+		}
+		printf("%d samples, %d further than 0.3 of a tile\n", samples, far);
+		for (auto &h : histogram)
+		{
+			printf("  %.2f-%.2f: %d\n", h.first / 20.0f, (h.first + 1) / 20.0f, h.second);
+		}
+		return EXIT_SUCCESS;
+	}
 	if (!traceName.empty())
 	{
 		sp<Vehicle> traced;

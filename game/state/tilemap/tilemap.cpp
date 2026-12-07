@@ -97,12 +97,12 @@ void TileMap::addObjectToMap(GameState &state, sp<Vehicle> vehicle)
 	if (vehicle->type->directional_shadow_sprites.size() > 0)
 	{
 		sp<TileObjectShadow> shadow(new TileObjectShadow(*this, vehicle));
-		shadow->setPosition(vehicle->getPosition());
+		shadow->setPosition(obj->getCenter());
 		vehicle->shadowObject = shadow;
 	}
 	if (vehicle->crashed && !vehicle->carriedByVehicle)
 	{
-		sp<Doodad> smoke = mksp<Doodad>(vehicle->position + SMOKE_DOODAD_SHIFT,
+		sp<Doodad> smoke = mksp<Doodad>(obj->getCenter() + SMOKE_DOODAD_SHIFT,
 		                                StateRef<DoodadType>{&state, "DOODAD_13_SMOKE_FUME"});
 		addObjectToMap(smoke);
 		vehicle->smokeDoodad = smoke;

@@ -158,6 +158,9 @@ void InitialGameStateExtractor::extractVehicles(GameState &state) const
 		if (v.movement_type == 0)
 		{
 			vehicle->type = VehicleType::Type::Road;
+			// Road vehicles are anchored at the full image position, as the original draws them
+			// (UFO2P.EXE 0x30fc3): three quarters of it puts them 4 pixels down, onto the kerb
+			vehicle->image_offset = {v.image_position_1, v.image_position_2};
 			int image_offset = 0;
 			std::vector<VehicleType::Direction> directions = {
 			    VehicleType::Direction::N,  VehicleType::Direction::NE, VehicleType::Direction::E,

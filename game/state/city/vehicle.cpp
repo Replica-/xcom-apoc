@@ -2446,7 +2446,8 @@ void Vehicle::setCrashed(GameState &state, bool crashed)
 	}
 	if (crashed)
 	{
-		sp<Doodad> smoke = mksp<Doodad>(position + SMOKE_DOODAD_SHIFT,
+		const auto from = tileObject ? tileObject->getCenter() : position;
+		sp<Doodad> smoke = mksp<Doodad>(from + SMOKE_DOODAD_SHIFT,
 		                                StateRef<DoodadType>{&state, "DOODAD_13_SMOKE_FUME"});
 		city->map->addObjectToMap(smoke);
 		smokeDoodad = smoke;
@@ -3054,11 +3055,14 @@ bool Vehicle::canDefend() const
 
 Vec3<float> Vehicle::getMuzzleLocation() const
 {
-	return type->isGround()
-	           ? Vec3<float>(position.x, position.y, position.z + (float)type->height / 16.0f)
-	           : Vec3<float>(position.x, position.y,
-	                         position.z - tileObject->getVoxelOffset().z +
-	                             (float)type->height / 16.0f);
+	if (type->isGround())
+	{
+		return Vec3<float>(position.x, position.y, position.z + (float)type->height / 16.0f);
+	}
+	// From the craft's box, which for a large craft is off its position
+	const auto centre = tileObject->getCenter();
+	return Vec3<float>(centre.x, centre.y,
+	                   centre.z - tileObject->getVoxelOffset().z + (float)type->height / 16.0f);
 }
 
 void Vehicle::update(GameState &state, unsigned int ticks)
@@ -4436,11 +4440,13 @@ void Vehicle::setPosition(const Vec3<float> &pos)
 	}
 	if (this->shadowObject)
 	{
-		this->shadowObject->setPosition(drawn);
+		// Under the middle of the craft's box, which for a large craft is off its position
+		this->shadowObject->setPosition(this->tileObject ? this->tileObject->getCenter() : drawn);
 	}
 	if (this->smokeDoodad)
 	{
-		this->smokeDoodad->setPosition(pos + SMOKE_DOODAD_SHIFT);
+		this->smokeDoodad->setPosition(
+		    (this->tileObject ? this->tileObject->getCenter() : pos) + SMOKE_DOODAD_SHIFT);
 	}
 }
 

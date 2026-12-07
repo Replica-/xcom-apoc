@@ -258,7 +258,8 @@ Framework::Framework(const UString programName, bool createWindow)
 		displayInitialise();
 		enableSDLDialogLogger(p->window);
 	}
-	audioInitialise(!createWindow);
+	// A hidden window (for test harnesses) plays no sound either
+	audioInitialise(!createWindow || getenv("OPENAPOC_HIDDEN_WINDOW") != nullptr);
 }
 
 Framework::~Framework()
@@ -808,6 +809,12 @@ void Framework::displayInitialise()
 		mode = ScreenMode::Windowed;
 	}
 
+	// For test harnesses that render and save screenshots without showing a window
+	if (getenv("OPENAPOC_HIDDEN_WINDOW"))
+	{
+		display_flags |= SDL_WINDOW_HIDDEN;
+		mode = ScreenMode::Windowed;
+	}
 	if (mode == ScreenMode::FullScreen)
 		display_flags |= SDL_WINDOW_FULLSCREEN;
 	else if (mode == ScreenMode::Borderless)
