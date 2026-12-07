@@ -41,7 +41,7 @@ class RoadRoutes
 	}
 
 	// The side of tile 'from' that tile 'to' is on; -1 if 'to' isn't a neighbour on one of
-	// the four sides at the same level
+	// the four sides, at the same level or one up or down (a road up or down a hill)
 	static int sideOf(Vec3<int> from, Vec3<int> to);
 	// The neighbour of 'tile' on 'side'
 	static Vec3<int> neighbour(Vec3<int> tile, int side);

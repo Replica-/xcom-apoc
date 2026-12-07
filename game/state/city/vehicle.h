@@ -257,6 +257,32 @@ class Vehicle : public StateObject<Vehicle>,
 	// The original's speed limit for the vehicle's road route here or on the next tile (0x34049),
 	// or 0 for none
 	int roadSpeedLimit() const;
+	// A road vehicle's or flying craft's current speed, in getSpeed()'s units (not saved). It
+	// speeds up and slows down towards the speed it should go at, as in the original (0x34220 on
+	// roads, 0x39bb3 in the air), and is 0 when the vehicle stands.
+	float currentSpeed = 0.0f;
+	// The speed the vehicle should go at now (+0x102), which currentSpeed moves towards (not
+	// saved). Craft chasing this one match it.
+	float aimSpeed = 0.0f;
+	// The speed a flying craft that was fired on picked for its current step, or 0 (0x3d638)
+	float underFireSpeed = 0.0f;
+	// Ticks left of the mark a shot fired at this vehicle leaves: 35 updates (0x5a319, counted
+	// down at 0x57870; not saved)
+	unsigned ticksFiredOn = 0;
+	// The craft this one last picked to fire at with no orders (+0x158, 0x58930; not saved).
+	// UFOs keep their distance from it, and the craft counts as chased.
+	wp<Vehicle> fireTarget;
+	// The speed a flying craft should go at (0x596a0): by the distance to the craft it is
+	// attacking or following, full speed when chased or retreating, otherwise two thirds of full
+	float flyingAimSpeed(GameState &state) const;
+	// For a new step: a craft fired on recently, unless aggressive, picks two thirds of full speed
+	// plus up to another third (0x3d5b9)
+	void pickStepSpeed(GameState &state);
+	// How much a vehicle's speed changes in 2 updates: its engine's power over its weight, 1 to 10
+	// (0x773aa), or its type's without an engine; the same for speeding up and slowing down
+	int speedChange() const;
+	// Moves currentSpeed towards 'target' as the original does over 'ticks'
+	void changeSpeed(float target, unsigned ticks);
 	// Where the vehicle is drawn when it is at 'pos', and with which facing (below 0 to keep its
 	// own): along the original's route across a flat road tile, or in its lane otherwise
 	Vec3<float> roadDrawPosition(Vec3<float> pos, float &drawFacing) const;

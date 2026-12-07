@@ -112,6 +112,12 @@ bool VEquipment::fire(GameState &state, Vec3<float> targetPosition, Vec3<float> 
 	auto fromScaled = vehicleMuzzle * VELOCITY_SCALE_CITY;
 	auto toScaled = targetPosition * VELOCITY_SCALE_CITY;
 
+	// The craft fired at is marked for 35 updates, and flies at a varying speed meanwhile
+	// (UFO2P.EXE 0x5a319)
+	if (targetVehicle)
+	{
+		targetVehicle->ticksFiredOn = 35 * 2 * TICKS_MULTIPLIER;
+	}
 	const int spread = owner->getShotSpread(*type, targetVehicle && targetVehicle->isCloaked());
 	for (int shot_number = 0; shot_number < number_of_shots; shot_number++)
 	{

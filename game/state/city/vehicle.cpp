@@ -71,6 +71,42 @@ float facingDistance(float f1, float f2)
 	}
 	return result;
 }
+
+// The original moves a flying craft a step of its path at a time (UFO2P.EXE 0x39960): one tile
+// across, one level up or down, or both, in 384 units of progress. Each frame adds speed × 3 ×
+// the game speed setting, or speed × 2 on a diagonal step (0x39d4f), and a frame moves the game on
+// by the setting in 36ths of a second. So a straight step takes 128 / speed 36ths of a second, and
+// a diagonal one half as long again.
+static constexpr float FLYING_STEP_PROGRESS = 128.0f;
+// At the same speed, a straight step is this many times quicker than OpenApoc's old pace (2.25)
+static constexpr float FLYING_PACE =
+    TICK_SCALE * VELOCITY_SCALE_CITY_X / (FLYING_STEP_PROGRESS * TICKS_MULTIPLIER);
+
+// How many straight steps' time a move (in tiles and levels) takes
+float flyingSteps(Vec3<float> move)
+{
+	const Vec3<float> size = glm::abs(move);
+	return std::max(std::max(size.x, size.y), size.z) + 0.5f * std::min(size.x, size.y);
+}
+
+// The velocity that makes the move at the original's pace for this speed
+Vec3<float> flyingVelocity(Vec3<float> move, float speed)
+{
+	const float steps = flyingSteps(move);
+	if (steps <= 0.0f || speed <= 0.0f)
+	{
+		return {0.0f, 0.0f, 0.0f};
+	}
+	const float ticks = steps * FLYING_STEP_PROGRESS * TICKS_MULTIPLIER / speed;
+	return move * VELOCITY_SCALE_CITY * (float)TICK_SCALE / ticks;
+}
+
+// The speed a flying craft's velocity stands for (the reverse of flyingVelocity)
+float flyingSpeedOf(Vec3<float> velocity)
+{
+	return flyingSteps(velocity / VELOCITY_SCALE_CITY) * FLYING_STEP_PROGRESS *
+	       TICKS_MULTIPLIER / (float)TICK_SCALE;
+}
 } // namespace
 
 template <> const UString &StateObject<Vehicle>::getPrefix()
@@ -416,12 +452,41 @@ class FlyingVehicleMover : public VehicleMover
 		unsigned lastTicksToTurn = 0;
 		unsigned lastTicksToMove = 0;
 
-		// This is amount of ticks (on average) per 1 tile travelled
-		// a units travels 4 speed per second in tiles, where 4 is ticks_per_sec/tick_scale
-		// so this = ticks_per_sec / (speed * ticks_per_sec / tick_scale / city_scale )
-		// which simplifies to 1 / (speed / tick_scale / city_scale)
-		// or to tick_scale * city_scale / speed
-		int ticksPerTile = TICK_SCALE * VELOCITY_SCALE_CITY.x / vehicle.getSpeed();
+		// The mark of a shot fired at it wears off (0x57870)
+		vehicle.ticksFiredOn = vehicle.ticksFiredOn > ticks ? vehicle.ticksFiredOn - ticks : 0;
+		// The speed it should go at: the speed picked for this step under fire, or by its target
+		// and attack mode (0x596a0)
+		vehicle.aimSpeed = vehicle.underFireSpeed > 0.0f ? vehicle.underFireSpeed
+		                                                 : vehicle.flyingAimSpeed(state);
+
+		// Ticks a straight step of a tile takes at the original's pace (0x39960)
+		int ticksPerTile = FLYING_STEP_PROGRESS * TICKS_MULTIPLIER / vehicle.aimSpeed;
+
+		// The speed moves towards that by the craft's acceleration (0x39bb3, as on roads), and the
+		// velocity for this step with it
+		{
+			const float before = vehicle.currentSpeed;
+			if (state.skipTurboCalculations)
+			{
+				vehicle.currentSpeed = vehicle.aimSpeed;
+			}
+			else
+			{
+				vehicle.changeSpeed(vehicle.aimSpeed, ticks);
+			}
+			if (vehicle.position != vehicle.goalPosition)
+			{
+				if (before <= 0.0f || glm::length(vehicle.velocity) <= 0.0f)
+				{
+					vehicle.velocity = flyingVelocity(vehicle.goalPosition - vehicle.position,
+					                                  vehicle.currentSpeed);
+				}
+				else
+				{
+					vehicle.velocity *= vehicle.currentSpeed / before;
+				}
+			}
+		}
 
 		// Flag whether we need to update banking and direction
 		bool updateSprite = false;
@@ -507,6 +572,7 @@ class FlyingVehicleMover : public VehicleMover
 				// Get new goal from mission
 				if (!vehicle.getNewGoal(state, turboTiles))
 				{
+					// Arrived: it hovers, keeping its speed for its next move, as in the original
 					if (!vehicle.tileObject)
 					{
 						return;
@@ -534,13 +600,24 @@ class FlyingVehicleMover : public VehicleMover
 					updateSprite = true;
 					ticksToMove -= ticksPerTile * turboTilesMoved;
 				}
-				float speed = vehicle.getSpeed();
 				// New position goal acquired, set velocity and angles
 				if (vehicle.position != vehicle.goalPosition)
 				{
+					// Under fire, each step picks its speed (0x3d5b9)
+					vehicle.pickStepSpeed(state);
+					if (vehicle.underFireSpeed > 0.0f)
+					{
+						vehicle.aimSpeed = vehicle.underFireSpeed;
+					}
+					// From standing it sets off at 2 (0x4df5f)
+					if (vehicle.currentSpeed <= 0.0f)
+					{
+						vehicle.currentSpeed = std::min(2.0f, vehicle.aimSpeed);
+					}
 					Vec3<float> vectorToGoal =
 					    (vehicle.goalPosition - vehicle.position) * VELOCITY_SCALE_CITY;
-					vehicle.velocity = glm::normalize(vectorToGoal) * speed;
+					vehicle.velocity = flyingVelocity(vehicle.goalPosition - vehicle.position,
+					                                  vehicle.currentSpeed);
 					Vec2<float> targetFacingVector = {vectorToGoal.x, vectorToGoal.y};
 					// New facing as well?
 					if (targetFacingVector.x != 0.0f || targetFacingVector.y != 0.0f)
@@ -569,7 +646,8 @@ class FlyingVehicleMover : public VehicleMover
 					vehicle.ticksToTurn = floorf(d / vehicle.angularVelocity);
 
 					// Here we just slow down velocity if we're moving too quickly
-					if (vehicle.position != vehicle.goalPosition)
+					if (vehicle.position != vehicle.goalPosition &&
+					    glm::length(vehicle.velocity) > 0.0f)
 					{
 						Vec3<float> vectorToGoal =
 						    (vehicle.goalPosition - vehicle.position) * VELOCITY_SCALE_CITY;
@@ -580,8 +658,9 @@ class FlyingVehicleMover : public VehicleMover
 						             2.0f);
 						if (ticksToMove < vehicle.ticksToTurn)
 						{
-							vehicle.velocity *=
-							    std::abs(vehicle.angularVelocity) * TURNING_SLOW_DOWN_CORRECTION;
+							// The turning speed is FLYING_PACE times what this was made for
+							vehicle.velocity *= std::abs(vehicle.angularVelocity) *
+							                    TURNING_SLOW_DOWN_CORRECTION / FLYING_PACE;
 						}
 					}
 				}
@@ -598,6 +677,14 @@ class FlyingVehicleMover : public VehicleMover
 // The original's road routes run 4.5 / 32 of a tile right of the tile's centre line
 // (UFO2P.EXE 0xd50a0: northbound at x = 20, southbound at x = 11 of 32)
 static constexpr float ROAD_LANE_OFFSET = 4.5f / 32.0f;
+// The original moves a road vehicle along its route by its speed each 36th of a second, with 128
+// to a tile (UFO2P.EXE 0x33d74: by speed × the game speed setting each frame; 0x33d96), so
+// speed / (128 × TICKS_MULTIPLIER) tiles a tick. A velocity moves a vehicle velocity /
+// (TICK_SCALE × VELOCITY_SCALE_CITY_X) tiles a tick, so a road vehicle's velocity is its speed
+// times this (2.25).
+static constexpr float ROAD_TILE_PROGRESS = 128.0f;
+static constexpr float ROAD_VELOCITY_SCALE =
+    TICK_SCALE * VELOCITY_SCALE_CITY_X / (ROAD_TILE_PROGRESS * TICKS_MULTIPLIER);
 // A vehicle held up for 60 updates turns round, where it can (0x329d0)
 static constexpr unsigned TRAFFIC_STALL_TICKS = 60 * 2 * TICKS_MULTIPLIER;
 
@@ -715,6 +802,21 @@ Vec3<int> tileOf(Vec3<float> pos)
 	return {(int)floorf(pos.x), (int)floorf(pos.y), (int)floorf(pos.z)};
 }
 
+// The road tile a road vehicle at 'pos' is on. Coming up a hill it is still below the level of
+// the road it has driven onto until it reaches the tile's middle.
+Vec3<int> roadTileOf(TileMap &map, Vec3<float> pos)
+{
+	const Vec3<int> tile = tileOf(pos);
+	const Vec3<int> above = tile + Vec3<int>{0, 0, 1};
+	if (!isRoadTile(map, tile) && isRoadTile(map, above))
+	{
+		return above;
+	}
+	return tile;
+}
+
+bool sameColumn(Vec3<int> a, Vec3<int> b) { return a.x == b.x && a.y == b.y; }
+
 const Vec3<int> NO_TILE = {-1, -1, -1};
 } // namespace
 
@@ -725,18 +827,19 @@ std::vector<Vec3<int>> Vehicle::roadTilesAhead(size_t count) const
 	{
 		return tiles;
 	}
-	tiles.push_back(tileOf(position));
+	auto &map = *city->map;
+	tiles.push_back(roadTileOf(map, position));
 	auto add = [&tiles, count](Vec3<int> tile)
 	{
-		if (tiles.size() < count && tile != tiles.back())
+		if (tiles.size() < count && !sameColumn(tile, tiles.back()))
 		{
 			tiles.push_back(tile);
 		}
 	};
-	add(tileOf(goalPosition));
+	add(roadTileOf(map, goalPosition));
 	for (auto &waypoint : goalWaypoints)
 	{
-		add(tileOf(waypoint));
+		add(roadTileOf(map, waypoint));
 	}
 	if (!missions.empty())
 	{
@@ -766,7 +869,7 @@ int Vehicle::roadExitSide(Vec3<int> tile, int entrySide, Vec3<int> next) const
 int Vehicle::roadSpeedLimit() const
 {
 	auto routes = RoadRoutes::get();
-	if (!routes || roadEntrySide < 0 || goalPosition.z != position.z)
+	if (!routes || roadEntrySide < 0)
 	{
 		return 0;
 	}
@@ -809,18 +912,177 @@ int Vehicle::roadSpeedLimit() const
 	return routes->route(nextEntry, nextExit).turnSpeed;
 }
 
+int Vehicle::speedChange() const
+{
+	// The first engine fitted gives the power (UFO2P.EXE 0x77334). The weight is the vehicle's
+	// and its equipment's (0x772a7), as getWeight() counts it.
+	const int weight = getWeight();
+	for (auto &e : equipment)
+	{
+		if (e->type->type == EquipmentSlotType::VehicleEngine)
+		{
+			const int acceleration = weight > 0 ? e->type->power / weight : 0;
+			return std::min(std::max(acceleration, 1), 10);
+		}
+	}
+	// Without an engine (UFOs), the vehicle keeps its type's acceleration
+	return std::max(1, static_cast<int>(type->acceleration));
+}
+
+void Vehicle::changeSpeed(float target, unsigned ticks)
+{
+	// Each 36th of a second the speed moves by half the acceleration towards the speed it should
+	// go at, without passing it (0x34220: by acceleration × setting / 2 a frame, while the frame
+	// moves the game on by the setting in 36ths of a second)
+	const float change =
+	    speedChange() * static_cast<float>(ticks) / (2.0f * TICKS_MULTIPLIER);
+	if (currentSpeed < target)
+	{
+		currentSpeed = std::min(currentSpeed + change, target);
+	}
+	else
+	{
+		currentSpeed = std::max(currentSpeed - change, target);
+	}
+}
+
+// The craft a vehicle is attacking or following, if its first mission is to
+static sp<Vehicle> pursuedVehicle(const Vehicle &v)
+{
+	if (v.missions.empty())
+	{
+		return nullptr;
+	}
+	const auto &mission = v.missions.front();
+	if ((mission.type == VehicleMission::MissionType::AttackVehicle ||
+	     mission.type == VehicleMission::MissionType::FollowVehicle) &&
+	    mission.targetVehicle)
+	{
+		return mission.targetVehicle.getSp();
+	}
+	return nullptr;
+}
+
+float Vehicle::flyingAimSpeed(GameState &state) const
+{
+	const int full = static_cast<int>(getSpeed());
+	int aim = 0;
+	// A craft attacking or following another (+0xcf = 1, or a UFO's own target, which only its
+	// mode, 6, follows: profile table 0x12d8be +0x47) keeps at its attack mode's distance for the
+	// target's type (+0x02 by type). Evasive 20 tiles, defensive 12, standard 8, aggressive 4,
+	// UFOs 5.
+	auto target = pursuedVehicle(*this);
+	if (!target && type->type == VehicleType::Type::UFO)
+	{
+		target = fireTarget.lock();
+	}
+	if (target && target->city == city && target->tileObject && !target->crashed)
+	{
+		int keep = 8;
+		if (type->type == VehicleType::Type::UFO)
+		{
+			keep = 5;
+		}
+		else
+		{
+			switch (attackMode)
+			{
+				case AttackMode::Evasive:
+					keep = 20;
+					break;
+				case AttackMode::Defensive:
+					keep = 12;
+					break;
+				case AttackMode::Standard:
+					keep = 8;
+					break;
+				case AttackMode::Aggressive:
+					keep = 4;
+					break;
+			}
+		}
+		// The largest gap in tiles and levels (0x5ce00)
+		const Vec3<int> a = position;
+		const Vec3<int> b = target->position;
+		const int distance =
+		    std::max({std::abs(a.x - b.x), std::abs(a.y - b.y), std::abs(a.z - b.z)});
+		const int margin = (keep >= 3 ? 1 : 0) + 1;
+		const int targetAim = static_cast<int>(target->aimSpeed);
+		if (distance > keep + keep / 2 || distance < keep - margin)
+		{
+			aim = full;
+		}
+		else if (distance > keep + margin)
+		{
+			aim = targetAim + 1;
+		}
+		else
+		{
+			aim = targetAim;
+		}
+	}
+	else
+	{
+		// Chased by a UFO attacking it, with no target of its own: full speed. Otherwise two
+		// thirds of full speed.
+		bool chased = false;
+		for (auto &pair : state.vehicles)
+		{
+			auto &other = pair.second;
+			if (other.get() == this || other->city != city || !other->tileObject ||
+			    other->type->type != VehicleType::Type::UFO || other->crashed)
+			{
+				continue;
+			}
+			if (pursuedVehicle(*other).get() == this || other->fireTarget.lock().get() == this)
+			{
+				chased = true;
+				break;
+			}
+		}
+		aim = chased ? full : full * 2 / 3;
+	}
+	// A damaged craft below its retreat threshold, but not crashing, goes at full speed (+0x16a,
+	// set at 0x58721)
+	if (health < getRetreatThreshold() && health >= type->crash_health)
+	{
+		aim = full;
+	}
+	return static_cast<float>(std::min(std::max(aim, 1), std::max(full, 1)));
+}
+
+void Vehicle::pickStepSpeed(GameState &state)
+{
+	// Not while crashing, and not in the aggressive mode, whose profile has no types marked
+	// (0x12d928 +0x6a)
+	const int full = static_cast<int>(getSpeed());
+	if (ticksFiredOn > 0 && attackMode != AttackMode::Aggressive &&
+	    health >= type->crash_health && full > 0)
+	{
+		underFireSpeed = static_cast<float>(
+		    std::min(full * 2 / 3 + randBoundsInclusive(state.rng, 0, full / 3), full));
+	}
+	else
+	{
+		underFireSpeed = 0.0f;
+	}
+}
+
 Vec3<float> Vehicle::roadDrawPosition(Vec3<float> pos, float &drawFacing) const
 {
 	drawFacing = -1.0f;
 	auto routes = RoadRoutes::get();
-	if (!routes || !drivesRoadRoutes(*this) || roadEntrySide < 0 || goalPosition.z != pos.z)
+	if (!routes || !drivesRoadRoutes(*this) || roadEntrySide < 0)
 	{
 		return pos + laneOffset();
 	}
-	const Vec3<int> tile = tileOf(pos);
-	const Vec3<int> goalTile = tileOf(goalPosition);
+	// On a hill the original's routes are the straights at the same place across the tile, only
+	// climbing (UFO2P.EXE 0xd6a00 entries 16 to 47), as OpenApoc's own height already does
+	const Vec3<int> tile = roadTileOf(*city->map, pos);
+	const Vec3<int> goalTile = roadTileOf(*city->map, goalPosition);
+	const bool goalHere = sameColumn(goalTile, tile);
 	if (tile != roadTile || !isRoadTile(*city->map, tile) ||
-	    (goalTile != tile && RoadRoutes::sideOf(tile, goalTile) < 0))
+	    (!goalHere && RoadRoutes::sideOf(tile, goalTile) < 0))
 	{
 		return pos + laneOffset();
 	}
@@ -832,10 +1094,34 @@ Vec3<float> Vehicle::roadDrawPosition(Vec3<float> pos, float &drawFacing) const
 	}
 	// How far along the tile the vehicle is: it goes from the edge it came in by, through the
 	// middle (where its moves begin and end) to the edge it leaves by
-	const float toGoal =
-	    glm::length(Vec2<float>{goalPosition.x - pos.x, goalPosition.y - pos.y});
-	const float remaining = goalTile == tile ? toGoal + 0.5f : toGoal - 0.5f;
-	const auto point = routes->route(roadEntrySide, exitSide).at(1.0f - remaining);
+	float done = 0.0f;
+	if (exitSide != roadEntrySide)
+	{
+		auto fromEdge = [&pos, &tile](int side)
+		{
+			switch (side)
+			{
+				case 0:
+					return pos.y - tile.y;
+				case 1:
+					return tile.x + 1.0f - pos.x;
+				case 2:
+					return tile.y + 1.0f - pos.y;
+				default:
+					return pos.x - tile.x;
+			}
+		};
+		const float fromEntry = fromEdge(roadEntrySide);
+		done = fromEntry < 0.5f ? fromEntry : 1.0f - fromEdge(exitSide);
+	}
+	else
+	{
+		// Turning round: to the middle and back out
+		const float toGoal =
+		    glm::length(Vec2<float>{goalPosition.x - pos.x, goalPosition.y - pos.y});
+		done = 1.0f - (goalHere ? toGoal + 0.5f : toGoal - 0.5f);
+	}
+	const auto point = routes->route(roadEntrySide, exitSide).at(done);
 	drawFacing = point.facing;
 	return {tile.x + point.offset.x, tile.y + point.offset.y, pos.z};
 }
@@ -848,9 +1134,11 @@ bool Vehicle::turnRoundInTraffic(GameState &state [[maybe_unused]])
 	{
 		return false;
 	}
-	// Only on a straight road, not at a junction or on a bend (0x32a58, 0x32a62)
+	// Only on a straight road, not at a junction or on a bend (0x32a58, 0x32a62), and not on a hill,
+	// which has no route for turning round (0xd6a00)
 	bool junction = true;
-	if (!isRoadTile(*city->map, roadTile, &junction) || junction)
+	if (!isRoadTile(*city->map, roadTile, &junction) || junction ||
+	    city->map->getTile(roadTile)->presentScenery->type->isHill)
 	{
 		return false;
 	}
@@ -951,8 +1239,9 @@ class GroundVehicleMover : public VehicleMover
 		// a units travels 4 speed per second in tiles, where 4 is ticks_per_sec/tick_scale
 		// so this = ticks_per_sec / (speed * ticks_per_sec / tick_scale / city_scale )
 		// which simplifies to 1 / (speed / tick_scale / city_scale)
-		// or to tick_scale * city_scale / speed
-		int ticksPerTile = TICK_SCALE * VELOCITY_SCALE_CITY.x / vehicle.getSpeed();
+		// or to tick_scale * city_scale / speed. A road vehicle goes the original's pace.
+		int ticksPerTile =
+		    TICK_SCALE * VELOCITY_SCALE_CITY.x / (vehicle.getSpeed() * ROAD_VELOCITY_SCALE);
 
 		unsigned lastTicksToMove = 0;
 
@@ -975,6 +1264,8 @@ class GroundVehicleMover : public VehicleMover
 
 		// Flag whether we need to update banking and direction
 		bool updateSprite = false;
+		// Whether the road speed has been changed for this update yet
+		bool speedChanged = false;
 		// Move until we become idle or run out of ticks
 		while (ticksToMove != lastTicksToMove)
 		{
@@ -1000,12 +1291,15 @@ class GroundVehicleMover : public VehicleMover
 				}
 				else if (vehicle.trafficStallTicks < TRAFFIC_STALL_TICKS)
 				{
+					// It stops where it is, and later starts off again from standing (0x326ec)
 					vehicle.trafficStallTicks += ticksToMove;
+					vehicle.currentSpeed = 0.0f;
 					break;
 				}
 				else if (RoadRoutes::get())
 				{
 					vehicle.trafficStallTicks = 0;
+					vehicle.currentSpeed = 0.0f;
 					if (!vehicle.turnRoundInTraffic(state))
 					{
 						break;
@@ -1014,17 +1308,32 @@ class GroundVehicleMover : public VehicleMover
 				}
 			}
 
-			// On a road it slows down for turns (0x34049)
+			// It speeds up to its engine's speed, and on a road slows down for turns (0x34049),
+			// changing speed by its acceleration (0x34220). This happens once an update.
 			if (ticksToMove > 0 && vehicle.goalPosition != vehicle.position)
 			{
 				const float fullSpeed = vehicle.getSpeed();
 				const int limit = vehicle.roadSpeedLimit();
-				const float speed =
+				const float target =
 				    limit > 0 && (float)limit < fullSpeed ? (float)limit : fullSpeed;
-				const float current = glm::length(vehicle.velocity);
-				if (current > 0.0f && speed > 0.0f)
+				vehicle.aimSpeed = target;
+				if (state.skipTurboCalculations)
 				{
-					vehicle.velocity *= speed / current;
+					vehicle.currentSpeed = target;
+				}
+				else if (!speedChanged)
+				{
+					vehicle.changeSpeed(target, ticks);
+					speedChanged = true;
+				}
+				const float current = glm::length(vehicle.velocity);
+				if (vehicle.currentSpeed <= 0.0f)
+				{
+					break;
+				}
+				if (current > 0.0f)
+				{
+					vehicle.velocity *= vehicle.currentSpeed * ROAD_VELOCITY_SCALE / current;
 				}
 			}
 
@@ -1079,6 +1388,8 @@ class GroundVehicleMover : public VehicleMover
 						{
 							return;
 						}
+						// It has stopped
+						vehicle.currentSpeed = 0.0f;
 						break;
 					}
 					// Turbo movement
@@ -2017,6 +2328,7 @@ void Vehicle::leaveBuilding(GameState &state, Vec3<float> initialPosition, float
 	this->goalPosition = initialPosition;
 	this->facing = initialFacing;
 	this->goalFacing = initialFacing;
+	this->currentSpeed = 0.0f;
 	if (city->map)
 	{
 		city->map->addObjectToMap(state, shared_from_this());
@@ -2659,6 +2971,11 @@ void Vehicle::startFalling(GameState &state, StateRef<Vehicle> attacker)
 	}
 	// Actually start falling
 	falling = true;
+	// A flying craft's velocity is at the original's pace; the fall drifts as it did before
+	if (!type->isGround())
+	{
+		velocity /= FLYING_PACE;
+	}
 	if (angularVelocity == 0.0f)
 	{
 		float vel = getSpeed() * (float)M_PI / (float)TICK_SCALE / VELOCITY_SCALE_CITY.x / 1.5f;
@@ -2893,6 +3210,7 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 						        firingRange)
 						{
 							enemy = missions.front().targetVehicle->tileObject;
+							fireTarget = missions.front().targetVehicle.getSp();
 							if (enemy)
 							{
 								attackTargetWithAll(state, enemy);
@@ -2902,6 +3220,7 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 						{
 							// No orders: pick a target as the original does (UFO2P.EXE 0x58930)
 							enemy = findBestTarget(state);
+							fireTarget = enemy ? wp<Vehicle>(enemy->getVehicle()) : wp<Vehicle>();
 							if (enemy)
 							{
 								// Each ready weapon in range and arc fires at it (0x59b70)
@@ -4072,10 +4391,15 @@ void Vehicle::setPosition(const Vec3<float> &pos)
 	}
 	this->position = pos;
 	// Keep track of the side a road vehicle came onto its tile by
-	const Vec3<int> tile = {(int)floorf(pos.x), (int)floorf(pos.y), (int)floorf(pos.z)};
+	const Vec3<int> tile = city && city->map && type->isGround() ? roadTileOf(*city->map, pos)
+	                                                             : tileOf(pos);
 	if (tile != roadTile)
 	{
-		roadEntrySide = roadTile.x < 0 ? -1 : RoadRoutes::sideOf(tile, roadTile);
+		// Changing level in the same place on a hill keeps the side it came in by
+		if (roadTile.x < 0 || !sameColumn(tile, roadTile))
+		{
+			roadEntrySide = roadTile.x < 0 ? -1 : RoadRoutes::sideOf(tile, roadTile);
+		}
 		roadTile = tile;
 		roadTurnRoundTile = {-1, -1, -1};
 		if (tile != roadAvoidFrom)
@@ -4348,7 +4672,8 @@ float Vehicle::getAngularSpeed() const
 	// FIXME: Proper turning speed
 	// This value was hand-made to look proper on annihilators
 	constexpr float TURNING_MULT = (float)M_PI / (float)TICK_SCALE / VELOCITY_SCALE_CITY_X / 1.5f;
-	return getSpeed() * TURNING_MULT;
+	// Flying craft move at the original's pace, and turn as much in a tile as they did before
+	return getSpeed() * TURNING_MULT * (type->isGround() ? 1.0f : FLYING_PACE);
 }
 
 int Vehicle::getMaxConstitution() const
@@ -4605,7 +4930,18 @@ int Vehicle::getShotSpread(int inaccuracy, float speed, float topSpeed, bool tar
 
 int Vehicle::getShotSpread(const VEquipmentType &weapon, bool targetCloaked) const
 {
-	return getShotSpread(100 - weapon.accuracy, glm::length(velocity), getSpeed(), targetCloaked,
+	// Road vehicles and flying craft move at the original's pace, so their velocity isn't their
+	// speed
+	float speed = glm::length(velocity);
+	if (!type->isGround())
+	{
+		speed = flyingSpeedOf(velocity);
+	}
+	else if (!type->eatsScenery)
+	{
+		speed /= ROAD_VELOCITY_SCALE;
+	}
+	return getShotSpread(100 - weapon.accuracy, speed, getSpeed(), targetCloaked,
 	                     getAccuracy(),
 	                     config().getBool("OpenApoc.NewFeature.TargetingModulesNarrowSpread"));
 }

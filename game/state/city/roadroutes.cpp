@@ -4,6 +4,7 @@
 #include "framework/logger.h"
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 namespace OpenApoc
@@ -149,11 +150,11 @@ bool RoadRoutes::read(const char *data, size_t size, size_t pointsOffset)
 
 int RoadRoutes::sideOf(Vec3<int> from, Vec3<int> to)
 {
-	if (from.z != to.z)
+	if (std::abs(from.z - to.z) > 1)
 	{
 		return -1;
 	}
-	const Vec3<int> step = to - from;
+	const Vec3<int> step = {to.x - from.x, to.y - from.y, 0};
 	if (step == Vec3<int>{0, -1, 0})
 	{
 		return 0;

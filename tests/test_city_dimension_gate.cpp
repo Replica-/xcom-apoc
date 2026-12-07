@@ -13,6 +13,8 @@
 #include "game/state/city/vehiclemission.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/city/vehicletype.h"
+#include "game/state/city/vequipment.h"
+#include "game/state/rules/city/vequipmenttype.h"
 #include <iostream>
 
 using namespace OpenApoc;
@@ -489,6 +491,434 @@ static bool test_road_routes(sp<GameState> state)
 	return ok;
 }
 
+// A straight north-south road at least 'length' tiles long going north from the tile returned,
+// all at one level
+static Vec3<int> findStraightRoad(StateRef<City> city, int length)
+{
+	auto rest = [&city](Vec3<int> tile) { return city->map->getTile(tile)->getRestingPosition(); };
+	for (auto &s : city->scenery)
+	{
+		auto start = s->initialPosition;
+		bool ok = true;
+		for (int i = 0; i < length && ok; i++)
+		{
+			const Vec3<int> tile = start + Vec3<int>{0, -i, 0};
+			SceneryTileType::RoadType roadType = {};
+			ok = isRoad(city, tile, &roadType) &&
+			     roadType == SceneryTileType::RoadType::StraightBend &&
+			     rest(tile).z == rest(start).z;
+			if (ok)
+			{
+				auto t = city->map->getTile(tile)->presentScenery->type;
+				ok = t->connection.size() >= 4 && t->connection[0] && t->connection[2] &&
+				     !t->connection[1] && !t->connection[3] && !t->isHill;
+			}
+		}
+		if (ok)
+		{
+			return start;
+		}
+	}
+	return {-1, -1, -1};
+}
+
+// Speeding up and slowing down by the vehicle's acceleration (UFO2P.EXE 0x34220, 0x773aa)
+static bool test_road_acceleration(sp<GameState> state)
+{
+	LogInfo("Testing road acceleration...");
+	bool ok = true;
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	StateRef<VehicleType> carType{state.get(), UString("VEHICLETYPE_POLICE_CAR")};
+	StateRef<Organisation> police{state.get(), UString("ORG_MEGAPOL")};
+	auto rest = [&city](Vec3<int> tile) { return city->map->getTile(tile)->getRestingPosition(); };
+
+	const Vec3<int> start = findStraightRoad(city, 6);
+	if (start.x < 0)
+	{
+		LogError("No straight north-south road 6 tiles long found");
+		return false;
+	}
+	auto car = city->placeVehicle(*state, carType, police, rest(start), 0.0f);
+	if (!car)
+	{
+		LogError("Failed to place the car");
+		return false;
+	}
+	int power = 0;
+	for (auto &e : car->equipment)
+	{
+		if (e->type->type == EquipmentSlotType::VehicleEngine)
+		{
+			power = e->type->power;
+			break;
+		}
+	}
+	const int acceleration = car->speedChange();
+	const int expected = std::min(std::max(power / car->getWeight(), 1), 10);
+	const float fullSpeed = car->getSpeed();
+	if (acceleration != expected)
+	{
+		LogError("Expected acceleration {0} (power {1} / weight {2}), got {3}", expected, power,
+		         car->getWeight(), acceleration);
+		ok = false;
+	}
+	// From standing it gains its acceleration each update (2 of the original's 36ths of a
+	// second) until it reaches its engine's speed
+	car->setPosition(rest(start) + Vec3<float>{0.0f, 1.0f, 0.0f});
+	car->setPosition(rest(start));
+	car->goalPosition = car->position;
+	car->currentSpeed = 0.0f;
+	car->setMission(*state, VehicleMission::gotoLocation(*state, *car, start + Vec3<int>{0, -5, 0}));
+	// It starts once it has its way planned
+	for (int i = 0; i < 20 && car->goalPosition == car->position; i++)
+	{
+		car->update(*state, 2 * TICKS_MULTIPLIER);
+	}
+	float last = 0.0f;
+	if (car->currentSpeed > 0.0f)
+	{
+		last = car->currentSpeed;
+		if (std::abs(last - std::min((float)acceleration, fullSpeed)) > 0.001f)
+		{
+			LogError("Expected speed {0} after the first update moving, got {1}",
+			         std::min((float)acceleration, fullSpeed), last);
+			ok = false;
+		}
+	}
+	int updates = 0;
+	for (; updates < 50 && car->currentSpeed < fullSpeed; updates++)
+	{
+		car->update(*state, 2 * TICKS_MULTIPLIER);
+		const float wanted = std::min(last + acceleration, fullSpeed);
+		if (std::abs(car->currentSpeed - wanted) > 0.001f)
+		{
+			LogError("Expected speed {0} after update {1}, got {2}", wanted, updates + 1,
+			         car->currentSpeed);
+			ok = false;
+			break;
+		}
+		last = car->currentSpeed;
+	}
+	if (car->currentSpeed != fullSpeed || car->position.y >= rest(start).y)
+	{
+		LogError("Expected the car to reach speed {0} driving north, got {1} at {2}", fullSpeed,
+		         car->currentSpeed, car->position);
+		ok = false;
+	}
+	else
+	{
+		LogInfo("Reached speed {0} with acceleration {1} in {2} updates", fullSpeed,
+		        acceleration, updates);
+	}
+	// At full speed it goes the original's pace: its speed in 128ths of a tile each 36th of a
+	// second (UFO2P.EXE 0x33d74)
+	{
+		const float startY = car->position.y;
+		const unsigned updateTicks = 2 * TICKS_MULTIPLIER;
+		for (int i = 0; i < 4; i++)
+		{
+			car->update(*state, updateTicks);
+		}
+		const float travelled = startY - car->position.y;
+		const float wanted = fullSpeed * 4.0f * updateTicks / (128.0f * TICKS_MULTIPLIER);
+		if (std::abs(travelled - wanted) > 0.01f)
+		{
+			LogError("Expected the car to go {0} tiles in 4 updates at speed {1}, it went {2}",
+			         wanted, fullSpeed, travelled);
+			ok = false;
+		}
+	}
+	// Slowing down for a lower speed is as gradual
+	car->changeSpeed(0.0f, TICKS_MULTIPLIER);
+	if (std::abs(car->currentSpeed - (fullSpeed - acceleration / 2.0f)) > 0.001f)
+	{
+		LogError("Expected the car to slow by {0} in a 36th of a second, got speed {1}",
+		         acceleration / 2.0f, car->currentSpeed);
+		ok = false;
+	}
+	car->die(*state, true);
+	return ok;
+}
+
+// A flying craft moves a straight step of a tile in 128 / speed of the original's 36ths of a second,
+// and a diagonal step in half as long again (UFO2P.EXE 0x39d4f)
+static bool test_flying_pace(sp<GameState> state)
+{
+	LogInfo("Testing the flying pace...");
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	StateRef<VehicleType> craftType{state.get(), UString("VEHICLETYPE_VALKYRIE_INTERCEPTOR")};
+	if (!city || !city->map || !craftType)
+	{
+		LogError("No city or no Valkyrie Interceptor");
+		return false;
+	}
+	bool ok = true;
+	const unsigned updateTicks = 2 * TICKS_MULTIPLIER;
+	struct Leg
+	{
+		const char *name;
+		Vec3<int> from;
+		Vec3<int> to;
+		float stepTime; // in straight steps' time per tile along x
+	};
+	const Leg legs[] = {{"straight", {20, 30, 8}, {32, 30, 8}, 1.0f},
+	                    {"diagonal", {20, 40, 8}, {32, 52, 8}, 1.5f}};
+	for (auto &leg : legs)
+	{
+		const Vec3<float> start = Vec3<float>{leg.from} + Vec3<float>{0.5f, 0.5f, 0.5f};
+		auto craft = city->placeVehicle(*state, craftType, state->getPlayer(), start,
+		                                leg.stepTime > 1.0f ? (float)M_PI * 0.75f
+		                                                    : (float)M_PI * 0.5f);
+		if (!craft || !craft->tileObject)
+		{
+			LogError("Couldn't place a Valkyrie at {0}", leg.from);
+			return false;
+		}
+		// With no craft to attack or follow, it cruises at two thirds of full speed (0x59a3f)
+		const float speed = static_cast<float>(static_cast<int>(craft->getSpeed()) * 2 / 3);
+		const int acceleration = craft->speedChange();
+		craft->setMission(*state, VehicleMission::gotoLocation(*state, *craft, leg.to));
+		// It plans its way, then speeds up from standing by its acceleration each update, as on
+		// the road (0x39bb3)
+		for (int i = 0; i < 20 && craft->currentSpeed == 0.0f; i++)
+		{
+			craft->update(*state, updateTicks);
+		}
+		float last = craft->currentSpeed;
+		if (std::abs(last - std::min((float)acceleration, speed)) > 0.001f)
+		{
+			LogError("Expected a Valkyrie to start at speed {0}, got {1}",
+			         std::min((float)acceleration, speed), last);
+			ok = false;
+		}
+		for (int i = 0; i < 50 && craft->currentSpeed < speed; i++)
+		{
+			craft->update(*state, updateTicks);
+			const float wanted = std::min(last + acceleration, speed);
+			if (std::abs(craft->currentSpeed - wanted) > 0.001f)
+			{
+				LogError("Expected a Valkyrie's speed to go from {0} to {1}, got {2}", last, wanted,
+				         craft->currentSpeed);
+				ok = false;
+				break;
+			}
+			last = craft->currentSpeed;
+		}
+		if (craft->position.x <= start.x)
+		{
+			LogError("The Valkyrie didn't move east on the {0} leg", leg.name);
+			ok = false;
+		}
+		const float startX = craft->position.x;
+		for (int i = 0; i < 4; i++)
+		{
+			craft->update(*state, updateTicks);
+		}
+		const float travelled = craft->position.x - startX;
+		const float wanted =
+		    speed * 4.0f * updateTicks / (128.0f * TICKS_MULTIPLIER * leg.stepTime);
+		// The mover counts the ticks to a step's end in whole ticks, so it may gain up to a tick's
+		// travel when it passes one
+		const float oneTick = speed / (128.0f * TICKS_MULTIPLIER * leg.stepTime);
+		if (std::abs(travelled - wanted) > oneTick + 0.001f)
+		{
+			LogError("Expected a Valkyrie at speed {0} to go {1} tiles east in 4 updates on a {2} "
+			         "leg, it went {3}",
+			         speed, wanted, leg.name, travelled);
+			ok = false;
+		}
+		else
+		{
+			LogInfo("Valkyrie at speed {0} went {1} tiles east in 4 updates on a {2} leg", speed,
+			        travelled, leg.name);
+		}
+		craft->die(*state, true);
+	}
+
+	// Attacking a craft, it keeps at its attack mode's distance (0x596a0): standard, 8 tiles.
+	// Far off or too close it goes at full speed; just outside the distance at the target's
+	// speed + 1, and at it at the target's speed.
+	{
+		StateRef<VehicleType> ufoType{state.get(), UString("VEHICLETYPE_ALIEN_ASSAULT_SHIP")};
+		auto craft = city->placeVehicle(*state, craftType, state->getPlayer(),
+		                                Vec3<float>{20.5f, 60.5f, 8.5f}, 0.0f);
+		auto ufo = ufoType ? city->placeVehicle(*state, ufoType, state->getAliens(),
+		                                        Vec3<float>{40.5f, 60.5f, 8.5f}, 0.0f)
+		                   : nullptr;
+		if (!craft || !ufo)
+		{
+			LogError("Couldn't place a Valkyrie and an Assault Ship");
+			return false;
+		}
+		craft->attackMode = Vehicle::AttackMode::Standard;
+		craft->setMission(*state, VehicleMission::attackVehicle(*state, *craft,
+		                                                        {state.get(), ufo}));
+		ufo->aimSpeed = 5.0f;
+		const float full = craft->getSpeed();
+		struct Case
+		{
+			float gap;
+			float wanted;
+		};
+		const Case cases[] = {{20.0f, full}, {11.0f, 6.0f}, {9.0f, 5.0f}, {7.0f, 5.0f},
+		                      {5.0f, full}};
+		for (auto &c : cases)
+		{
+			ufo->setPosition(craft->position + Vec3<float>{c.gap, 0.0f, 0.0f});
+			const float aim = craft->flyingAimSpeed(*state);
+			if (aim != c.wanted)
+			{
+				LogError("Expected a Valkyrie {0} tiles from its target to aim for speed {1}, "
+				         "got {2}",
+				         c.gap, c.wanted, aim);
+				ok = false;
+			}
+		}
+		// A UFO keeps 5 tiles from the craft it picked to fire at (+0x158), and that craft, with no
+		// target of its own, counts as chased and goes at full speed
+		{
+			craft->missions.clear();
+			ufo->fireTarget = craft;
+			craft->aimSpeed = 4.0f;
+			const float ufoFull = ufo->getSpeed();
+			ufo->setPosition(craft->position + Vec3<float>{20.0f, 0.0f, 0.0f});
+			if (ufo->flyingAimSpeed(*state) != ufoFull)
+			{
+				LogError("Expected a UFO 20 tiles from its target to aim for full speed {0}, got {1}",
+				         ufoFull, ufo->flyingAimSpeed(*state));
+				ok = false;
+			}
+			ufo->setPosition(craft->position + Vec3<float>{5.0f, 0.0f, 0.0f});
+			if (ufo->flyingAimSpeed(*state) != std::min(4.0f, ufoFull))
+			{
+				LogError("Expected a UFO 5 tiles from its target to match its speed 4, got {0}",
+				         ufo->flyingAimSpeed(*state));
+				ok = false;
+			}
+			if (craft->flyingAimSpeed(*state) != full)
+			{
+				LogError("Expected a Valkyrie chased by a UFO to aim for full speed {0}, got {1}",
+				         full, craft->flyingAimSpeed(*state));
+				ok = false;
+			}
+			ufo->fireTarget.reset();
+			if (craft->flyingAimSpeed(*state) != static_cast<float>(static_cast<int>(full) * 2 / 3))
+			{
+				LogError("Expected a Valkyrie no one chases to aim for {0}, got {1}",
+				         static_cast<int>(full) * 2 / 3, craft->flyingAimSpeed(*state));
+				ok = false;
+			}
+		}
+		// Fired on, each step it picks two thirds of full speed plus up to a third more (0x3d638)
+		craft->ticksFiredOn = 35 * updateTicks;
+		const int fullInt = static_cast<int>(full);
+		for (int i = 0; i < 20; i++)
+		{
+			craft->pickStepSpeed(*state);
+			if (craft->underFireSpeed < fullInt * 2 / 3 || craft->underFireSpeed > full)
+			{
+				LogError("Expected a Valkyrie under fire to pick a speed from {0} to {1}, got {2}",
+				         fullInt * 2 / 3, full, craft->underFireSpeed);
+				ok = false;
+				break;
+			}
+		}
+		craft->die(*state, true);
+		ufo->die(*state, true);
+	}
+	return ok;
+}
+
+// Up a hill and on: the tile after the hill keeps the side the vehicle came in by, and on the
+// hill it is drawn in its lane (the original's hill routes, UFO2P.EXE 0xd6a00 entries 16 to 47)
+static bool test_road_hill(sp<GameState> state)
+{
+	LogInfo("Testing driving up a hill...");
+	bool ok = true;
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	StateRef<VehicleType> carType{state.get(), UString("VEHICLETYPE_POLICE_CAR")};
+	StateRef<Organisation> police{state.get(), UString("ORG_MEGAPOL")};
+	auto rest = [&city](Vec3<int> tile) { return city->map->getTile(tile)->getRestingPosition(); };
+
+	// A hill going up northwards, with road south of it and two tiles of road north of it a
+	// level up
+	Vec3<int> hill = {-1, -1, -1};
+	for (auto &s : city->scenery)
+	{
+		auto t = s->type;
+		if (t->tile_type != SceneryTileType::TileType::Road || t->hill.size() < 4 || !t->hill[0])
+		{
+			continue;
+		}
+		auto pos = s->initialPosition;
+		if (isRoad(city, pos + Vec3<int>{0, 1, 0}, nullptr) &&
+		    isRoad(city, pos + Vec3<int>{0, -1, 1}, nullptr) &&
+		    isRoad(city, pos + Vec3<int>{0, -2, 1}, nullptr))
+		{
+			hill = pos;
+			break;
+		}
+	}
+	if (hill.x < 0)
+	{
+		LogError("No hill going up northwards found");
+		return false;
+	}
+	const Vec3<int> below = hill + Vec3<int>{0, 1, 0};
+	const Vec3<int> top = hill + Vec3<int>{0, -1, 1};
+	auto car = city->placeVehicle(*state, carType, police, rest(below), 0.0f);
+	if (!car)
+	{
+		LogError("Failed to place the car");
+		return false;
+	}
+	car->setPosition(rest(below) + Vec3<float>{0.0f, 1.0f, 0.0f});
+	car->setPosition(rest(below));
+	car->goalPosition = car->position;
+	car->setMission(*state, VehicleMission::gotoLocation(*state, *car, top + Vec3<int>{0, -1, 0}));
+	bool onHill = false, onTop = false;
+	for (int i = 0; i < 400 && ok && car->position.y > top.y + 0.2f; i++)
+	{
+		car->update(*state, 2 * TICKS_MULTIPLIER);
+		const auto drawn = car->tileObject->getPosition();
+		if (car->roadTile == hill)
+		{
+			onHill = true;
+			if (car->roadEntrySide != 2 || std::abs(drawn.x - (hill.x + 20.5f / 32.0f)) > 0.01f)
+			{
+				LogError("Expected the car in the northbound lane up the hill, got side {0} at {1}",
+				         car->roadEntrySide, drawn);
+				ok = false;
+			}
+		}
+		else if (car->roadTile == top)
+		{
+			onTop = true;
+			if (car->roadEntrySide != 2 || car->roadFacing < 0.0f ||
+			    std::abs(drawn.x - (top.x + 20.5f / 32.0f)) > 0.01f)
+			{
+				LogError("Expected the car on its route after the hill, got side {0} at {1} "
+				         "facing {2}",
+				         car->roadEntrySide, drawn, car->roadFacing);
+				ok = false;
+			}
+		}
+		else if (car->position.y < below.y && car->roadTile != below)
+		{
+			LogError("Expected the car on the hill or the road after it, it is at {0} on {1}",
+			         car->position, car->roadTile);
+			ok = false;
+		}
+	}
+	if (!onHill || !onTop)
+	{
+		LogError("Expected the car to drive up the hill and on, it is at {0}", car->position);
+		ok = false;
+	}
+	car->die(*state, true);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -547,6 +977,21 @@ int main(int argc, char **argv)
 	if (!test_road_traffic(state))
 	{
 		LogError("Road traffic test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_road_acceleration(state))
+	{
+		LogError("Road acceleration test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_road_hill(state))
+	{
+		LogError("Road hill test failed");
+		return EXIT_FAILURE;
+	}
+	if (!test_flying_pace(state))
+	{
+		LogError("Flying pace test failed");
 		return EXIT_FAILURE;
 	}
 
