@@ -2124,9 +2124,10 @@ int main(int argc, char **argv)
 		bool tested = false;
 		const char *only = getenv("BUILDING");
 		int tries = 0;
+		int maxTries = getenv("BUILDING_TRIES") ? atoi(getenv("BUILDING_TRIES")) : 20;
 		for (auto &b : buildings)
 		{
-			if ((only && b != only) || (!only && ++tries > 8))
+			if ((only && b != only) || (!only && ++tries > maxTries))
 			{
 				continue;
 			}
