@@ -111,6 +111,8 @@ class City : public StateObject<City>, public std::enable_shared_from_this<City>
 	const RoadSegment &getRoadSegment(const Vec3<int> &position) const;
 	void notifyRoadChange(const Vec3<int> &position, bool intact);
 	void fillRoadSegmentMap(GameState &state);
+	// Relinks roads that saves from before the loop fix keep with one link; returns how many
+	int repairRoadSegments();
 
 	// CityView and CityTileView settings, saved here so that we can return to them
 

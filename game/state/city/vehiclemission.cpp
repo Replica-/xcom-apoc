@@ -2253,6 +2253,15 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 						{
 							continue;
 						}
+						// Pad built over (the Recyclotorium's pads at x 97 have part of the
+						// building just above them) or covered by fallen scenery? Nothing can come
+						// down onto it, and aiming for it only lifts the target into the sky above,
+						// where a craft already there waits for ever
+						if (VehicleTargetHelper::isReachableTarget(v, dest + Vec3<int>{0, 0, 1}) ==
+						    Reachability::BlockedByScenery)
+						{
+							continue;
+						}
 						// Pad occupied? (only on first attempt)
 						if (attempt == 1)
 						{

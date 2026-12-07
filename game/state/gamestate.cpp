@@ -199,6 +199,10 @@ void GameState::initState()
 	{
 		auto &city = c.second;
 		city->initCity(*this);
+		if (!newGame)
+		{
+			city->repairRoadSegments();
+		}
 		if (newGame)
 		{
 			// if (c.first == "CITYMAP_HUMAN")

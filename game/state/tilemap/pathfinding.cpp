@@ -1196,7 +1196,8 @@ std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destinat
 	if (originSeg.length > 1)
 	{
 		auto pathToFront = originSeg.findPath(origin, originSeg.getFirst());
-		if (!pathToFront.empty() && pathToFront.back() == originSeg.getFirst())
+		if (!originSeg.connections.empty() && !pathToFront.empty() &&
+		    pathToFront.back() == originSeg.getFirst())
 		{
 			visitetSegmentsC1[originID] = true;
 			// Check if segment can be entered
@@ -1218,7 +1219,8 @@ std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destinat
 			}
 		}
 		auto pathToBack = originSeg.findPath(origin, originSeg.getLast());
-		if (!pathToBack.empty() && pathToBack.back() == originSeg.getLast())
+		if (originSeg.connections.size() > 1 && !pathToBack.empty() &&
+		    pathToBack.back() == originSeg.getLast())
 		{
 			visitetSegmentsC2[originID] = true;
 			// Check if segment can be entered
@@ -1822,6 +1824,12 @@ void City::fillRoadSegmentMap(GameState &state [[maybe_unused]])
 						// Until we reach an intersection or become one
 						do
 						{
+							// Links this step adds are counted from here. A segment that started
+							// with no links (a road that loops back on itself without a junction)
+							// has one by the second step, so initialConnections would move that
+							// link to the tile split off at the end and leave the loop with one.
+							auto connectionsBefore =
+							    roadSegments[nextSegmentToProcess].connections.size();
 							// Try to connect to every adjacent tile
 							auto currentPosition =
 							    roadSegments[nextSegmentToProcess].tilePosition.back();
@@ -1939,7 +1947,7 @@ void City::fillRoadSegmentMap(GameState &state [[maybe_unused]])
 							// (terminus) and must detach it and break
 							if (roadSegments[nextSegmentToProcess].connections.size() != 2 ||
 							    roadSegments[nextSegmentToProcess].connections.size() ==
-							        initialConnections)
+							        connectionsBefore)
 							{
 								// Only if we're not single tile ourselves
 								if (roadSegments[nextSegmentToProcess].tilePosition.size() > 1)
@@ -1991,7 +1999,7 @@ void City::fillRoadSegmentMap(GameState &state [[maybe_unused]])
 										}
 									}
 									// Transfer all links acquired this time
-									for (int i = initialConnections;
+									for (int i = connectionsBefore;
 									     i < roadSegments[nextSegmentToProcess].connections.size();
 									     i++)
 									{
@@ -2000,7 +2008,7 @@ void City::fillRoadSegmentMap(GameState &state [[maybe_unused]])
 									}
 									// Lose all connection we transferred
 									roadSegments[nextSegmentToProcess].connections.resize(
-									    initialConnections);
+									    connectionsBefore);
 									// Link us to it
 									roadSegments[nextSegmentToProcess].connections.emplace_back(
 									    idx);
@@ -2052,5 +2060,62 @@ void City::fillRoadSegmentMap(GameState &state [[maybe_unused]])
 		roadSegments[i].finalizeStats();
 	}
 	LogWarning("Finished filling road segment map");
+}
+
+int City::repairRoadSegments()
+{
+	// Saves made before the fix in fillRoadSegmentMap keep a road that loops back on itself
+	// with one link, at its last tile's end, so pathfinding read a second link past the end
+	// (#1750). Link a road's first and last tiles to the segments next to them that link to it.
+	auto adjacent = [](const Vec3<int> &a, const Vec3<int> &b)
+	{
+		auto d = glm::abs(a - b);
+		return d.x <= 1 && d.y <= 1 && d.z <= 1;
+	};
+	int repaired = 0;
+	for (int i = 0; i < (int)roadSegments.size(); i++)
+	{
+		auto &seg = roadSegments[i];
+		if (seg.tilePosition.size() < 2 || seg.connections.size() == 2)
+		{
+			continue;
+		}
+		int atFirst = -1;
+		int atLast = -1;
+		for (int j = 0; j < (int)roadSegments.size(); j++)
+		{
+			auto &other = roadSegments[j];
+			if (j == i || other.tilePosition.empty() ||
+			    std::find(other.connections.begin(), other.connections.end(), i) ==
+			        other.connections.end())
+			{
+				continue;
+			}
+			for (auto *end : {&other.tilePosition.front(), &other.tilePosition.back()})
+			{
+				if (atFirst == -1 && adjacent(*end, seg.tilePosition.front()))
+				{
+					atFirst = j;
+				}
+				else if (atLast == -1 && adjacent(*end, seg.tilePosition.back()))
+				{
+					atLast = j;
+				}
+			}
+		}
+		if (atFirst == -1 || atLast == -1)
+		{
+			LogWarning("Road segment {0} has {1} links and no neighbour at each end", i,
+			           seg.connections.size());
+			continue;
+		}
+		seg.connections = {atFirst, atLast};
+		repaired++;
+	}
+	if (repaired)
+	{
+		LogWarning("Repaired {0} road segments", repaired);
+	}
+	return repaired;
 }
 } // namespace OpenApoc

@@ -2032,10 +2032,27 @@ void VehicleMover::updateFalling(GameState &state, unsigned int ticks)
 				// - Ground vehicle fell into a tile which has different resting height and vehicle
 				// height
 				//   (which is something like a tunnel or terminus at base)
+				// - Road vehicle landed on a road it can't drive home from, such as the
+				//   Superhuman city's lower highway, a loop with no ramps (#1750): it would be
+				//   stranded there, so it crashes and can be recovered
+				auto strandedOnRoad = [&]()
+				{
+					if (vehicle.type->type != VehicleType::Type::Road || !vehicle.homeBuilding ||
+					    vehicle.homeBuilding->carEntranceLocation.x < 0 ||
+					    vehicle.homeBuilding->city != vehicle.city)
+					{
+						return false;
+					}
+					auto home = vehicle.homeBuilding->carEntranceLocation;
+					auto path = vehicle.city->findShortestPath(
+					    tile->position, home, GroundVehicleTileHelper{*vehicle.city->map, vehicle});
+					return path.empty() || path.back() != home;
+				};
 				if (!vehicle.type->isGround() || atvMode == SceneryTileType::WalkMode::None ||
 				    (vehicle.type->type == VehicleType::Type::Road &&
 				     presentScenery->type->tile_type != SceneryTileType::TileType::Road) ||
-				    vehicle.position.z != tile->getRestingPosition(false, true).z)
+				    vehicle.position.z != tile->getRestingPosition(false, true).z ||
+				    strandedOnRoad())
 				{
 					vehicle.sliding = true;
 					vehicle.goalWaypoints.clear();

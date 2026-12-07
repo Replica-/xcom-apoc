@@ -1,6 +1,7 @@
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
+#include "game/state/city/building.h"
 #include "game/state/city/city.h"
 #include "game/state/city/roadroutes.h"
 #include "game/state/city/scenery.h"
@@ -919,6 +920,173 @@ static bool test_road_hill(sp<GameState> state)
 	return ok;
 }
 
+// The Superhuman city's lower highway is a loop with no junction and no ramps (#1750). Its road
+// segments used to keep one link, so pathfinding read a second past the end. A road vehicle that
+// falls onto it can't drive home, so it now crashes rather than being stranded there.
+static bool test_road_loop(sp<GameState> state)
+{
+	LogInfo("Testing the closed road loop...");
+	bool ok = true;
+	StateRef<City> city{state.get(), UString("CITYMAP_HUMAN")};
+	auto &segs = city->roadSegments;
+	int bad = 0;
+	for (size_t i = 0; i < segs.size(); i++)
+	{
+		if (segs[i].tilePosition.size() > 1 && segs[i].connections.size() != 2)
+		{
+			LogError("Road segment {0} from {1} has {2} tiles and {3} links", i,
+			         segs[i].tilePosition.front(), segs[i].tilePosition.size(),
+			         segs[i].connections.size());
+			bad++;
+		}
+		for (auto c : segs[i].connections)
+		{
+			if (c < 0 || c >= (int)segs.size())
+			{
+				LogError("Road segment {0} links to {1}, out of range", i, c);
+				bad++;
+			}
+		}
+	}
+	if (bad)
+	{
+		ok = false;
+	}
+
+	// The parts of the road network, by the links between segments either way
+	std::vector<std::vector<int>> links(segs.size());
+	for (size_t i = 0; i < segs.size(); i++)
+	{
+		for (auto c : segs[i].connections)
+		{
+			if (c >= 0 && c < (int)segs.size())
+			{
+				links[i].push_back(c);
+				links[c].push_back((int)i);
+			}
+		}
+	}
+	std::vector<int> part(segs.size(), -1);
+	std::vector<int> partTiles;
+	for (size_t i = 0; i < segs.size(); i++)
+	{
+		if (part[i] != -1 || segs[i].tilePosition.empty())
+		{
+			continue;
+		}
+		int p = (int)partTiles.size();
+		partTiles.push_back(0);
+		std::vector<int> todo = {(int)i};
+		part[i] = p;
+		while (!todo.empty())
+		{
+			int s = todo.back();
+			todo.pop_back();
+			partTiles[p] += (int)segs[s].tilePosition.size();
+			for (auto c : links[s])
+			{
+				if (part[c] == -1)
+				{
+					part[c] = p;
+					todo.push_back(c);
+				}
+			}
+		}
+	}
+	int mainPart = 0;
+	for (int p = 0; p < (int)partTiles.size(); p++)
+	{
+		if (partTiles[p] > partTiles[mainPart])
+		{
+			mainPart = p;
+		}
+	}
+	// A long road cut off from the main network (the upper highway runs just above it), and a road
+	// on the main network. The Griffon is dropped inside the road's own tile.
+	Vec3<int> loopTile = {-1, -1, -1}, mainTile = {-1, -1, -1};
+	int loopParts = 0;
+	for (int p = 0; p < (int)partTiles.size(); p++)
+	{
+		if (p != mainPart && partTiles[p] >= 100)
+		{
+			LogInfo("Road cut off from the rest: {0} tiles", partTiles[p]);
+			loopParts++;
+		}
+	}
+	for (size_t i = 0; i < segs.size(); i++)
+	{
+		if (segs[i].tilePosition.size() < 3)
+		{
+			continue;
+		}
+		auto tile = segs[i].tilePosition[segs[i].tilePosition.size() / 2];
+		if (part[i] == mainPart && mainTile.x < 0)
+		{
+			mainTile = tile;
+		}
+		else if (part[i] != mainPart && partTiles[part[i]] >= 100 && loopTile.x < 0)
+		{
+			loopTile = tile;
+		}
+	}
+	if (loopTile.x < 0 || mainTile.x < 0)
+	{
+		LogError("Expected a long road cut off from the rest, found {0}, and a main road, found {1}",
+		         loopTile, mainTile);
+		return false;
+	}
+	// A home on the main network
+	StateRef<Building> home;
+	for (auto &b : city->buildings)
+	{
+		auto entrance = b->carEntranceLocation;
+		if (entrance.x >= 0 && city->getRoadSegmentID(entrance) >= 0 &&
+		    part[city->getRoadSegmentID(entrance)] == mainPart)
+		{
+			home = b;
+			break;
+		}
+	}
+	if (!home)
+	{
+		LogError("No building with a car entrance on the main road network");
+		return false;
+	}
+
+	StateRef<VehicleType> griffonType{state.get(), UString("VEHICLETYPE_GRIFFON_AFV")};
+	auto drop = [&](Vec3<int> tile)
+	{
+		Vec3<float> pos = {tile.x + 0.5f, tile.y + 0.5f, tile.z + 0.9f};
+		auto v = city->placeVehicle(*state, griffonType, state->getPlayer(), pos, 0.0f);
+		v->homeBuilding = home;
+		v->startFalling(*state);
+		for (int i = 0; i < 400 && v->falling; i++)
+		{
+			v->update(*state, TICKS_MULTIPLIER);
+		}
+		return v;
+	};
+	auto stranded = drop(loopTile);
+	if (stranded->falling || !(stranded->sliding || stranded->crashed))
+	{
+		LogError("Expected a Griffon falling onto the road loop at {0} to crash, falling {1} "
+		         "sliding {2} crashed {3}",
+		         loopTile, stranded->falling, stranded->sliding, stranded->crashed);
+		ok = false;
+	}
+	stranded->die(*state, true);
+	auto fine = drop(mainTile);
+	if (fine->falling || fine->sliding || fine->crashed)
+	{
+		LogError("Expected a Griffon falling onto the main road at {0} to drive on, falling {1} "
+		         "sliding {2} crashed {3}",
+		         mainTile, fine->falling, fine->sliding, fine->crashed);
+		ok = false;
+	}
+	fine->die(*state, true);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	OpenApoc::config().addPositionalArgument("common", "Common gamestate to load");
@@ -992,6 +1160,29 @@ int main(int argc, char **argv)
 	if (!test_flying_pace(state))
 	{
 		LogError("Flying pace test failed");
+		return EXIT_FAILURE;
+	}
+
+	// The Superhuman city, which has the closed road loop
+	auto superhumanName = common_name;
+	auto at = superhumanName.rfind("difficulty0");
+	if (at == UString::npos)
+	{
+		LogError("Expected the difficulty to be difficulty0, got \"{0}\"", common_name);
+		return EXIT_FAILURE;
+	}
+	superhumanName.replace(at, 11, "difficulty4");
+	auto superhuman = OpenApoc::mksp<OpenApoc::GameState>();
+	if (!superhuman->loadGame(superhumanName) || !superhuman->loadGame(gamestate_name))
+	{
+		LogError("Failed to load \"{0}\"", superhumanName);
+		return EXIT_FAILURE;
+	}
+	superhuman->startGame();
+	superhuman->initState();
+	if (!test_road_loop(superhuman))
+	{
+		LogError("Road loop test failed");
 		return EXIT_FAILURE;
 	}
 

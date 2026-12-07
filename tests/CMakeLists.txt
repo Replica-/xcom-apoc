@@ -86,6 +86,13 @@ target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework
 		OpenApoc_GameState)
 target_compile_definitions(${TEST} PRIVATE -DUNIT_TEST)
 
+# Standalone harness for stuck city vehicles and people, run by hand on a save.
+set(TEST test_stuck_vehicles)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework
+		OpenApoc_GameState)
+target_compile_definitions(${TEST} PRIVATE -DUNIT_TEST)
+
 # test_city_dimension_gate requires args (same as test_serialize)
 set(TEST test_city_dimension_gate)
 add_executable(${TEST} ${TEST}.cpp)
