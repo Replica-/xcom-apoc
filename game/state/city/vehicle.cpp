@@ -4101,6 +4101,26 @@ sp<TileObjectVehicle> Vehicle::findBestTarget(GameState &state)
 		{
 			continue;
 		}
+		// An owner that isn't hostile to X-COM passes over a Transtellar craft carrying an X-COM
+		// agent (0x5c880: organisation 9, and an agent record at 0x144918 in a vehicle, +0x7d = 3,
+		// that is this one, +0x7e)
+		if (other->owner->providesTransportationServices &&
+		    owner->isRelatedTo(state.getPlayer()) != Organisation::Relation::Hostile)
+		{
+			bool carriesAgent = false;
+			for (auto &a : other->currentAgents)
+			{
+				if (a->owner == state.getPlayer())
+				{
+					carriesAgent = true;
+					break;
+				}
+			}
+			if (carriesAgent)
+			{
+				continue;
+			}
+		}
 		const int tx = std::abs((int)other->position.x - (int)position.x);
 		const int ty = std::abs((int)other->position.y - (int)position.y);
 		if (2 * std::max(tx, ty) + std::min(tx, ty) > 2 * range)

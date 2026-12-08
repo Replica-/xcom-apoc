@@ -36,6 +36,7 @@
 #include "game/state/rules/city/facilitytype.h"
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/shared/agent.h"
+#include "game/state/tilemap/tileobject_vehicle.h"
 #include "game/state/shared/doodad.h"
 #include "game/state/shared/organisation.h"
 #include <algorithm>
@@ -1843,6 +1844,63 @@ void testVehicleAccuracy(GameState &state)
 	      "vanilla: a 30% module keeps 30% of it");
 }
 
+// UFO2P.EXE 0x5c880: an owner that isn't hostile to X-COM passes over a Transtellar craft
+// carrying an X-COM agent
+void testTaxiNotTargeted(GameState &state)
+{
+	std::cout << "Case: a taxi carrying X-COM agents\n";
+	StateRef<City> human{&state, "CITYMAP_HUMAN"};
+	StateRef<Organisation> transport, shooterOrg;
+	for (auto &o : state.organisations)
+	{
+		StateRef<Organisation> ref{&state, o.first};
+		if (o.second->providesTransportationServices)
+		{
+			transport = ref;
+		}
+		else if (!shooterOrg && ref != state.getPlayer() && ref != state.getAliens() &&
+		         ref != state.getCivilian())
+		{
+			shooterOrg = ref;
+		}
+	}
+	StateRef<Agent> agent;
+	for (auto &a : state.agents)
+	{
+		if (a.second->owner == state.getPlayer())
+		{
+			agent = {&state, a.first};
+			break;
+		}
+	}
+	if (!human || !transport || !shooterOrg || !agent)
+	{
+		check(false, "found a city, Transtellar, another organisation and an X-COM agent");
+		return;
+	}
+	auto savedToTransport = shooterOrg->current_relations[transport];
+	auto savedToPlayer = shooterOrg->current_relations[state.getPlayer()];
+	shooterOrg->current_relations[transport] = -100;
+	shooterOrg->current_relations[state.getPlayer()] = 0;
+	auto shooter = human->placeVehicle(state, {&state, "VEHICLETYPE_POLICE_HOVERCAR"}, shooterOrg,
+	                                   Vec3<float>{30.5f, 30.5f, 6.5f}, 0.0f);
+	auto taxi = human->placeVehicle(state, {&state, "VEHICLETYPE_AIRTAXI"}, transport,
+	                                Vec3<float>{33.5f, 30.5f, 6.5f}, 0.0f);
+	auto picks = [&]()
+	{
+		auto t = shooter->findBestTarget(state);
+		return t && t->getVehicle() == taxi;
+	};
+	check(picks(), "an organisation hostile to Transtellar picks its empty taxi");
+	taxi->currentAgents.insert(agent);
+	check(!picks(), "but not with an X-COM agent aboard, while it isn't hostile to X-COM");
+	shooterOrg->current_relations[state.getPlayer()] = -100;
+	check(picks(), "one hostile to X-COM picks the taxi anyway");
+	taxi->currentAgents.erase(agent);
+	shooterOrg->current_relations[transport] = savedToTransport;
+	shooterOrg->current_relations[state.getPlayer()] = savedToPlayer;
+}
+
 // Picking a target (UFO2P.EXE 0x58930)
 void testVehicleTargetChoice()
 {
@@ -2210,6 +2268,7 @@ int main(int argc, char **argv)
 
 	testFramePacer();
 	testVehicleAccuracy(*state);
+	testTaxiNotTargeted(*state);
 	testVehicleTargetChoice();
 	testPortals(*state);
 	testBuildingRebuild(*state);
