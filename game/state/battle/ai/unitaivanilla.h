@@ -4,6 +4,7 @@
 namespace OpenApoc
 {
 class AEquipment;
+class AEquipmentType;
 }
 
 // #define VANILLA_AI_DEBUG_OUTPUT
@@ -58,6 +59,12 @@ class UnitAIVanilla : public UnitAI
 	// Whether the AI may pick this item to attack with: anything it carries, or with the
 	// AIUsesWholeInventory option off only what it holds, as in the original
 	static bool canPickItem(const AEquipment &e);
+
+	// The original's check before using an explosive (TACP.EXE 0x613d0, 0x7dc50): whether a
+	// blast of the payload at a place would hurt the unit's own side more than its behaviour
+	// setting allows
+	static bool blastUnsafe(GameState &state, const BattleUnit &u,
+	                        const AEquipmentType &payload, Vec3<float> at);
 
   private:
 	AIDecision thinkInternal(GameState &state, BattleUnit &u);

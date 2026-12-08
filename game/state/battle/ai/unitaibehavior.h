@@ -111,7 +111,10 @@ class UnitAIBehavior : public UnitAI
 	// axis between the two units' eyes, 24 a tile across and 40 a level up): (2000 - d)^2 / 1000,
 	// then x 1.2 if it targets this unit, x 1.3 if it's the current target and x 1.75 if the
 	// unit was ordered to attack it, in that order
-	static int targetScore(int distance, bool targetsUnit, bool current, bool ordered);
+	// x 1.3 for the last unit to hit this one and x 1.2 for its remembered threat come after the
+	// first and before the current target, as in the original (0x67eb4, 0x67edd)
+	static int targetScore(int distance, bool targetsUnit, bool current, bool ordered,
+	                       bool hitUnit = false, bool threat = false);
 	// The distance targetScore takes
 	static int targetDistance(const BattleUnit &u, const BattleUnit &e);
 	// Picks the unit's target and keeps it as the current one: the best-scoring enemy its side
@@ -130,7 +133,17 @@ class UnitAIBehavior : public UnitAI
 	uint64_t hitTicks = 0;
 	// How long a hit is faced: the original clears the count every 40 ticks
 	static constexpr uint64_t HIT_TICKS = 40 * TICKS_MULTIPLIER;
-	// The threat to face when there's nothing else (+0x289): where an old hit came from
+	// The last unit to hit this one with a shot (+0x288, set at 0x5db55 from the projectile's
+	// firer; nothing clears it)
+	StateRef<BattleUnit> hitBy;
+	// The remembered threat (+0x289): the last unit to hit this one, copied there when the hit
+	// count is reset and the unit has no target and no threat yet (0x65103), or an enemy that
+	// sees it and that its side sees (0x72a6d, which the sight routine runs on each sighting;
+	// here once a pass). Cleared every 720 ticks (0x6518c)
+	StateRef<BattleUnit> threatUnit;
+	uint64_t threatClearTicks = 0;
+	static constexpr uint64_t THREAT_TICKS = 720 * TICKS_MULTIPLIER;
+	// Where a hit came from, when no unit fired it: the threat's place in that case
 	bool threatSet = false;
 	Vec3<int> threatFrom = {0, 0, 0};
 	// The place an idle, alert unit turns to face (0x668c0), in the original's order: the enemy

@@ -1156,6 +1156,12 @@ void testTargetScore()
 	check(AI::targetScore(480, true, true, true) == 6305, "rounded down after each step");
 	check(AI::targetScore(480, false, false, true) > AI::targetScore(0, false, false, false),
 	      "the enemy the unit was ordered to attack 20 tiles off beats one right by it");
+	// 0x67eb4 and 0x67edd: the last unit to hit it (+0x288) and its remembered threat (+0x289)
+	check(AI::targetScore(480, false, false, false, true, false) == 3003 &&
+	          AI::targetScore(480, false, false, false, false, true) == 2772,
+	      "x 1.3 for the last unit to hit it, x 1.2 for its remembered threat");
+	check(AI::targetScore(480, true, true, true, true, true) == 9833,
+	      "all five in the original's order: 2772, 3603, 4323, 5619, 9833");
 }
 
 void testExplosionSpread()

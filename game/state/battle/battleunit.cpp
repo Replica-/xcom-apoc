@@ -6,6 +6,7 @@
 #include "framework/framework.h"
 #include "framework/sound.h"
 #include "game/state/battle/ai/aitype.h"
+#include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/ai/unitaihelper.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battlehazard.h"
@@ -2298,6 +2299,15 @@ bool BattleUnit::handleCollision(GameState &state, Collision &c)
 			    state, {&state, id}, {&state, id},
 			    projectile->firerUnit->agent->getReactionValue());
 			notifyHit(position - glm::normalize(projectile->velocity) * 1.41f);
+			// The original keeps the firer as the last unit to hit this one (TACP.EXE 0x5db55,
+			// unit +0x288), none if the shot had no firer
+			for (auto &ai : aiList.aiList)
+			{
+				if (ai->type == UnitAI::Type::Behavior)
+				{
+					std::static_pointer_cast<UnitAIBehavior>(ai)->hitBy = projectile->firerUnit;
+				}
+			}
 			if (projectile->firerUnit)
 			{
 				if (projectile->firerUnit->experience.accuracyHits < 40)

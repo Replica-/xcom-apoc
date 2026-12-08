@@ -37,6 +37,55 @@ static const Vec3<int> NONE = {-1, -1, -1};
 // holds (TACP.EXE 0x60e69 and 0x614c0 look only at the hand slots, unit +0x32 and +0x34, and no
 // AI routine puts an item into a hand). OpenApoc's AI uses the whole inventory unless the
 // AIUsesWholeInventory option is off
+// As in the original game (TACP.EXE 0x613d0, 0x7dc50): before using an explosive the unit works
+// out what the blast would do at the target, to every unit of its own side or that it can see.
+// Units it's friendly with (relation above 50) count as friends hit, and a score loses the
+// blast's power there x relation / 100 for each unit (twice for the unit itself). An evasive unit
+// won't hit a friend at all; a normal one only if the score is 20 or more; an aggressive one only
+// if it's 0 or more.
+bool UnitAIVanilla::blastUnsafe(GameState &state, const BattleUnit &u,
+                                const AEquipmentType &payload, Vec3<float> at)
+{
+	const int power = payload.damage;
+	const int rate =
+	    BattleExplosion::getOriginalDepletionRate(power, payload.explosion_depletion_rate);
+	const auto &seen = state.current_battle->visibleUnits[u.owner];
+	int friendsHit = 0;
+	int score = 0;
+	for (auto &t : state.current_battle->units)
+	{
+		if (t.second->isDead())
+		{
+			continue;
+		}
+		StateRef<BattleUnit> tRef = {&state, t.first};
+		if (t.second->owner != u.owner && seen.find(tRef) == seen.end())
+		{
+			continue;
+		}
+		const float distance = glm::distance(t.second->position, at);
+		const int blast = power - (int)((float)rate * distance);
+		if (blast <= 0 ||
+		    payload.damage_type->dealDamage(100, t.second->agent->type->damage_modifier) == 0)
+		{
+			continue;
+		}
+		const int relation = (int)u.owner->getRelationTo(t.second->owner);
+		if (relation > 50)
+		{
+			friendsHit++;
+		}
+		score -= (t.second->id == u.id ? 2 * blast : blast) * relation / 100;
+	}
+	if (friendsHit == 0)
+	{
+		return false;
+	}
+	return u.behavior_mode == BattleUnit::BehaviorMode::Evasive  ? true
+	       : u.behavior_mode == BattleUnit::BehaviorMode::Normal ? score < 20
+	                                                             : score < 0;
+}
+
 bool UnitAIVanilla::canPickItem(const AEquipment &e)
 {
 	return config().getBool("OpenApoc.NewFeature.AIUsesWholeInventory") ||
@@ -267,54 +316,9 @@ UnitAIVanilla::getGrenadeDecision(GameState &state, BattleUnit &u, sp<AEquipment
 	                         MovementState::None, {1, 1})) *
 	             (float)TICKS_PER_FRAME_UNIT / (float)TICKS_PER_SECOND;
 
-	// As in the original game (TACP.EXE 0x613d0, 0x7dc50): before throwing an explosive the unit
-	// works out what the blast would do at the target, to every unit of its own side or that it can
-	// see. Units it's friendly with (relation above 50) count as friends hit, and a score loses
-	// the blast's power there x relation / 100 for each unit (twice for the thrower). An evasive
-	// unit won't hit a friend at all; a normal one only if the score is 20 or more; an aggressive
-	// one only if it's 0 or more.
+	if (blastUnsafe(state, u, *payload, target->position))
 	{
-		const int power = payload->damage;
-		const int rate =
-		    BattleExplosion::getOriginalDepletionRate(power, payload->explosion_depletion_rate);
-		const auto &seen = state.current_battle->visibleUnits[u.owner];
-		int friendsHit = 0;
-		int score = 0;
-		for (auto &t : state.current_battle->units)
-		{
-			if (t.second->isDead())
-			{
-				continue;
-			}
-			StateRef<BattleUnit> tRef = {&state, t.first};
-			if (t.second->owner != u.owner && seen.find(tRef) == seen.end())
-			{
-				continue;
-			}
-			const float distance = glm::distance(t.second->position, target->position);
-			const int blast = power - (int)((float)rate * distance);
-			if (blast <= 0 ||
-			    payload->damage_type->dealDamage(100, t.second->agent->type->damage_modifier) == 0)
-			{
-				continue;
-			}
-			const int relation = (int)u.owner->getRelationTo(t.second->owner);
-			if (relation > 50)
-			{
-				friendsHit++;
-			}
-			score -= (t.second->id == u.id ? 2 * blast : blast) * relation / 100;
-		}
-		if (friendsHit > 0)
-		{
-			const bool unsafe = u.behavior_mode == BattleUnit::BehaviorMode::Evasive  ? true
-			                    : u.behavior_mode == BattleUnit::BehaviorMode::Normal ? score < 20
-			                                                                          : score < 0;
-			if (unsafe)
-			{
-				return NULLTUPLE3;
-			}
-		}
+		return NULLTUPLE3;
 	}
 
 	float damage = 0.0f;

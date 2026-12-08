@@ -2,6 +2,7 @@
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaihelper.h"
+#include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battlemappart.h"
@@ -163,10 +164,21 @@ sp<AIMovement> moveTo(BattleUnit &u, AIMovement::Type type, Vec3<int> where)
 
 UnitAIBehavior::UnitAIBehavior() { type = Type::Behavior; }
 
-int UnitAIBehavior::targetScore(int distance, bool targetsUnit, bool current, bool ordered)
+int UnitAIBehavior::targetScore(int distance, bool targetsUnit, bool current, bool ordered,
+                                bool hitUnit, bool threat)
 {
 	int score = (2000 - distance) * (2000 - distance) / 1000;
 	if (targetsUnit)
+	{
+		score = score * 120 / 100;
+	}
+	// The last unit to hit this one (+0x288, 0x67eb4), then the remembered threat (+0x289,
+	// 0x67edd)
+	if (hitUnit)
+	{
+		score = score * 130 / 100;
+	}
+	if (threat)
 	{
 		score = score * 120 / 100;
 	}
@@ -194,6 +206,26 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 	Vec3<int> pos = u.position;
 	StateRef<BattleUnit> best;
 	int bestScore = 0;
+	// The weapon in the right hand if it can be used, else the left (0x67bb3, 0x614c0). If it
+	// fires something that explodes (the weapon table's word at 0x2b1f18), an enemy its blast
+	// would make unsafe to fire at scores a twentieth (0x67f57 calls 0x613d0)
+	StateRef<AEquipmentType> blast;
+	{
+		auto weapon = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+		if (!weapon || !weapon->canFire(state))
+		{
+			weapon = u.agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
+		}
+		if (weapon && weapon->canFire(state))
+		{
+			auto payload = weapon->getPayloadType();
+			if (payload && payload->damage_type && payload->damage_type->explosive)
+			{
+				blast = payload;
+			}
+		}
+	}
+	bool alien = u.owner == state.getAliens();
 	for (auto &e : sideSees)
 	{
 		// An enemy that is up, that the unit's side sees, within 150 half tiles (0x1f100)
@@ -201,8 +233,19 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 		{
 			continue;
 		}
+		// An alien doesn't pick a unit that has a Brainsucker on its head (0x67d06: unit +0x2e,
+		// set when one latches on)
+		if (alien && e->brainSucker)
+		{
+			continue;
+		}
 		int score = targetScore(targetDistance(u, *e), e->focusUnit && e->focusUnit->id == u.id,
-		                        currentTarget == e, u.focusUnit == e);
+		                        currentTarget == e, u.focusUnit == e, hitBy == e,
+		                        threatUnit == e);
+		if (blast && UnitAIVanilla::blastUnsafe(state, u, *blast, e->position))
+		{
+			score = score * 5 / 100;
+		}
 		if (best && score <= bestScore)
 		{
 			continue;
@@ -1264,10 +1307,19 @@ bool UnitAIBehavior::threatPlace(GameState &state, BattleUnit &u, const sp<Battl
 	if (hitSet && now >= hitTicks + HIT_TICKS)
 	{
 		hitSet = false;
-		if (!target && !threatSet)
+		// 0x65103 copies the attacker (+0x288) into +0x289 when the unit has no target and no
+		// threat yet. A hit with no firer leaves its place instead
+		if (!target && !threatSet && !harmful(threatUnit))
 		{
-			threatSet = true;
-			threatFrom = hitFrom;
+			if (harmful(hitBy))
+			{
+				threatUnit = hitBy;
+			}
+			else
+			{
+				threatSet = true;
+				threatFrom = hitFrom;
+			}
 		}
 	}
 	auto sideSees = [&](const StateRef<BattleUnit> &e)
@@ -1338,7 +1390,12 @@ bool UnitAIBehavior::threatPlace(GameState &state, BattleUnit &u, const sp<Battl
 	{
 		return true;
 	}
-	// An old hit (+0x289)
+	// The remembered threat (+0x289), if it's up, else where an old hit came from
+	if (harmful(threatUnit))
+	{
+		place = threatUnit->position;
+		return true;
+	}
 	if (threatSet)
 	{
 		place = threatFrom;
@@ -1429,6 +1486,34 @@ std::tuple<AIDecision, bool> UnitAIBehavior::think(GameState &state, BattleUnit 
 	nextPassTicks = now + PASS_TICKS;
 
 	Vec3<int> pos = u.position;
+	// The remembered threat (+0x289) is cleared every 720 ticks (0x6518c), and set to an enemy
+	// that sees the unit and that its side sees (0x72a6d). The original sets it as each sighting
+	// is made; here the nearest such enemy is taken once a pass
+	if (now >= threatClearTicks)
+	{
+		threatUnit.clear();
+		threatClearTicks = now + THREAT_TICKS;
+	}
+	{
+		auto sides = battle.visibleEnemies.find(u.owner);
+		int best = INT_MAX;
+		if (sides != battle.visibleEnemies.end())
+		{
+			for (auto &e : sides->second)
+			{
+				if (!harmful(e) || e->visibleUnits.count({&state, u.id}) == 0)
+				{
+					continue;
+				}
+				int d = distance3D(pos, e->position);
+				if (d < best)
+				{
+					best = d;
+					threatUnit = e;
+				}
+			}
+		}
+	}
 	// Where the unit starts counts as where it was sent until the player sends it somewhere
 	if (u.orderedPosition.x < 0)
 	{
