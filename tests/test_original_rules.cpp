@@ -25,6 +25,7 @@
 #include "game/state/city/scenery.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "game/state/city/vehicle.h"
+#include "game/state/city/vequipment.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/aequipmenttype.h"
 #include "game/state/rules/agenttype.h"
@@ -1901,6 +1902,80 @@ void testTaxiNotTargeted(GameState &state)
 	shooterOrg->current_relations[state.getPlayer()] = savedToPlayer;
 }
 
+// A UFO flies after the craft it picked, if that craft is armed (UFO2P.EXE 0x58eb0)
+void testUfoChase(GameState &state)
+{
+	std::cout << "Case: a UFO chasing the craft it picked\n";
+	StateRef<City> human{&state, "CITYMAP_HUMAN"};
+	StateRef<VEquipmentType> gun;
+	for (auto &e : state.vehicle_equipment)
+	{
+		if (e.second->type == EquipmentSlotType::VehicleWeapon)
+		{
+			gun = {&state, e.first};
+			break;
+		}
+	}
+	if (!human || !gun)
+	{
+		check(false, "found the city and a craft weapon");
+		return;
+	}
+	auto ufo = human->placeVehicle(state, {&state, "VEHICLETYPE_ALIEN_SCOUT"}, state.getAliens(),
+	                               Vec3<float>{40.5f, 40.5f, 8.5f}, 0.0f);
+	auto taxi = human->placeVehicle(state, {&state, "VEHICLETYPE_AIRTAXI"}, state.getCivilian(),
+	                                Vec3<float>{44.5f, 40.5f, 8.5f}, 0.0f);
+	auto hawk = human->placeVehicle(state, {&state, "VEHICLETYPE_HAWK_AIR_WARRIOR"},
+	                                state.getPlayer(), Vec3<float>{40.5f, 45.5f, 8.5f}, 0.0f);
+	for (auto it = taxi->equipment.begin(); it != taxi->equipment.end();)
+	{
+		if ((*it)->type->type == EquipmentSlotType::VehicleWeapon)
+		{
+			it = taxi->equipment.erase(it);
+		}
+		else
+		{
+			++it;
+		}
+	}
+	if (!Vehicle::isArmed(*hawk))
+	{
+		hawk->addEquipment(state, gun);
+	}
+	check(!Vehicle::isArmed(*taxi) && Vehicle::isArmed(*hawk), "the taxi is unarmed, the Hawk armed");
+	ufo->clearMissions(state);
+	auto chasing = [&](const sp<Vehicle> &t)
+	{
+		return !ufo->missions.empty() &&
+		       ufo->missions.front().type == VehicleMission::MissionType::AttackVehicle &&
+		       !ufo->missions.front().cancelled && ufo->missions.front().targetVehicle.get() == t.get();
+	};
+	ufo->fireTarget = taxi;
+	ufo->updateUfoChase(state);
+	check(ufo->missions.empty(), "an unarmed pick isn't chased");
+	ufo->fireTarget = hawk;
+	ufo->updateUfoChase(state);
+	check(chasing(hawk), "an armed pick is chased");
+	ufo->fireTarget = taxi;
+	ufo->updateUfoChase(state);
+	check(!ufo->missions.empty() && ufo->missions.front().cancelled,
+	      "the chase ends when the pick changes");
+	ufo->popFinishedMissions(state);
+	check(ufo->missions.empty(), "and comes off the list");
+
+	// Only UFOs chase on their own (mode 6 is the only one with the chase byte, 0x12d905)
+	auto police = human->placeVehicle(state, {&state, "VEHICLETYPE_POLICE_HOVERCAR"},
+	                                  state.getAliens(), Vec3<float>{48.5f, 40.5f, 8.5f}, 0.0f);
+	police->clearMissions(state);
+	police->fireTarget = hawk;
+	police->updateUfoChase(state);
+	check(police->missions.empty(), "other craft don't chase what they pick");
+	for (auto &v : {ufo, taxi, hawk, police})
+	{
+		v->die(state, true);
+	}
+}
+
 // Picking a target (UFO2P.EXE 0x58930)
 void testVehicleTargetChoice()
 {
@@ -2269,6 +2344,7 @@ int main(int argc, char **argv)
 	testFramePacer();
 	testVehicleAccuracy(*state);
 	testTaxiNotTargeted(*state);
+	testUfoChase(*state);
 	testVehicleTargetChoice();
 	testPortals(*state);
 	testBuildingRebuild(*state);

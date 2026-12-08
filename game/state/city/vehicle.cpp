@@ -3349,7 +3349,8 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 						// X-COM's craft keep an ordered target while it is hostile, or always in
 						// the standard and aggressive modes (0x58930); otherwise the craft picks
 						// its own
-						if (!missions.empty() &&
+						// A UFO re-picks every time, even while chasing (see updateUfoChase)
+						if (type->type != VehicleType::Type::UFO && !missions.empty() &&
 						    missions.front().type == VehicleMission::MissionType::AttackVehicle &&
 						    missions.front().targetVehicle->tileObject &&
 						    (owner != state.getPlayer() ||
@@ -3425,8 +3426,76 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 				}
 			}
 		}
+		updateUfoChase(state);
 	}
 	manualFire = false;
+}
+
+bool Vehicle::isArmed(const Vehicle &v)
+{
+	// The original counts the craft's weapons, and counts the Overspawn as armed (0x602cc)
+	if (v.type->eatsScenery)
+	{
+		return true;
+	}
+	for (auto &eq : v.equipment)
+	{
+		if (eq->type->type == EquipmentSlotType::VehicleWeapon)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void Vehicle::updateUfoChase(GameState &state)
+{
+	// The original's pursuit (UFO2P.EXE 0x58eb0) sends a flying craft after its target when the
+	// craft's attack mode chases (profile table 0x12d8be +0x47) and lists the target's type
+	// (+0x48 by vehicle type). Only mode 6, the UFOs', chases, and it lists every type. A craft not
+	// owned by X-COM leaves an unarmed target alone (0x59134). The target is picked again every
+	// update, so the chase ends when the pick changes or goes; the craft then carries on with
+	// what it was doing.
+	if (type->type != VehicleType::Type::UFO || type->isGround() || crashed || falling ||
+	    sliding || !tileObject)
+	{
+		return;
+	}
+	auto target = fireTarget.lock();
+	const bool chase = target && target->city == city && target->tileObject &&
+	                   !target->crashed && !target->falling && !target->sliding &&
+	                   isArmed(*target);
+	if (!missions.empty() && missions.front().type == VehicleMission::MissionType::AttackVehicle)
+	{
+		if (!chase || missions.front().targetVehicle.get() != target.get())
+		{
+			// Finished, and taken off the list, on the next update
+			missions.front().cancelled = true;
+		}
+		return;
+	}
+	if (!chase)
+	{
+		return;
+	}
+	// Following the craft it escorts comes first (0x591d3), as do taking off, landing, going
+	// into a building and the like: the chase only takes over from moving about
+	if (!missions.empty())
+	{
+		switch (missions.front().type)
+		{
+			case VehicleMission::MissionType::Patrol:
+			case VehicleMission::MissionType::GotoLocation:
+			case VehicleMission::MissionType::GotoBuilding:
+			case VehicleMission::MissionType::InvestigateBuilding:
+			case VehicleMission::MissionType::AttackBuilding:
+			case VehicleMission::MissionType::GotoPortal:
+				break;
+			default:
+				return;
+		}
+	}
+	addMission(state, VehicleMission::attackVehicle(state, *this, {&state, target}));
 }
 
 void Vehicle::updateEachSecond(GameState &state)

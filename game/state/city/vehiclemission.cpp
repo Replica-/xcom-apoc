@@ -1331,8 +1331,9 @@ void VehicleMission::update(GameState &state, Vehicle &v, unsigned int ticks, bo
 			{
 				return;
 			}
+			// UFOs chase what they pick to fire at instead, as in the original (updateUfoChase)
 			float range = v.getFiringRange();
-			if (v.tileObject && range > 0)
+			if (v.tileObject && range > 0 && v.type->type != VehicleType::Type::UFO)
 			{
 				auto enemy = v.findClosestEnemy(state, v.tileObject);
 				if (enemy && v.tileObject->getDistanceTo(enemy) < range)

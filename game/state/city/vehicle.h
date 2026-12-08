@@ -389,6 +389,10 @@ class Vehicle : public StateObject<Vehicle>,
 	                                       Vec2<int> arc = {8, 8});
 	// The craft a craft picks to attack when it has no orders (UFO2P.EXE 0x58930)
 	sp<TileObjectVehicle> findBestTarget(GameState &state);
+	// Whether a craft counts as armed: it has a weapon, or is the Overspawn (UFO2P.EXE 0x602a0)
+	static bool isArmed(const Vehicle &v);
+	// A UFO flies after the craft it picked to fire at, if that craft is armed (0x58eb0)
+	void updateUfoChase(GameState &state);
 	// The search radius of each attack mode, in tiles (0x12d94c), and a target's score
 	static int targetSearchRange(AttackMode mode);
 	static int targetScore(Vec3<float> from, Vec3<float> to, bool targetsUs,
