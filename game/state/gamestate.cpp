@@ -933,8 +933,19 @@ void GameState::invasion()
 		{
 			for (auto &typeId : attackers)
 			{
-				auto invader = invaders[typeId].front();
-				invaders[typeId].pop_front();
+				// The original doesn't take mass-attack UFOs off the fleet's counts: 0x709d0
+				// only reads them (0x143d40) to fill its own list (0x1a44a4), and the launch
+				// (0x6d4b9) adds each UFO to the city's count. Normal missions take theirs off
+				// (0x6d1aa). So the fleet in the alien city keeps its UFOs, and new ones of the
+				// same types go, placed as the weekly growth places them; those that fly home
+				// join the fleet, as the original adds returning UFOs to its counts (0x6e4f7)
+				const Vec3<float> pos = {
+				    static_cast<float>(randBoundsExclusive(rng, 20, 120)),
+				    static_cast<float>(randBoundsExclusive(rng, 20, 120)),
+				    static_cast<float>(invadingCity->size.z - 1),
+				};
+				auto invader = invadingCity->placeVehicle(*this, {this, typeId}, invadingOrg, pos,
+				                                          0.0f);
 
 				invader->enterDimensionGate(*this);
 				invader->equipDefaultEquipment(*this);

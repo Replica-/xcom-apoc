@@ -1514,6 +1514,50 @@ void testMassAttack(GameState &state)
 	std::map<UString, int> few = {{"VEHICLETYPE_ALIEN_PROBE", 20}, {"VEHICLETYPE_ALIEN_SCOUT", 9}};
 	check(GameState::pickMassAttack(few).empty(), "with fewer than 10 there is no mass attack");
 
+	// UFO2P.EXE 0x6d4b9: the launch doesn't take the UFOs off the fleet (0x709d0 only reads its
+	// counts; normal missions take theirs off at 0x6d1aa)
+	StateRef<City> human{&state, "CITYMAP_HUMAN"};
+	StateRef<City> alien{&state, "CITYMAP_ALIEN"};
+	auto fleet = [&](const StateRef<City> &city)
+	{
+		std::map<UString, int> m;
+		for (auto &v : state.vehicles)
+		{
+			if (v.second->owner == state.getAliens() && v.second->city == city)
+			{
+				m[v.second->type.id]++;
+			}
+		}
+		return m;
+	};
+	auto total = [](const std::map<UString, int> &m)
+	{
+		int n = 0;
+		for (auto &e : m)
+		{
+			n += e.second;
+		}
+		return n;
+	};
+	for (int i = 0; i < 12; i++)
+	{
+		alien->placeVehicle(state, {&state, "VEHICLETYPE_ALIEN_SCOUT"}, state.getAliens(),
+		                    Vec3<float>{40.0f + i, 50.0f, alien->size.z - 1.0f}, 0.0f);
+	}
+	auto alienBefore = fleet(alien);
+	int expected = (int)GameState::pickMassAttack(alienBefore).size();
+	int humanBefore = total(fleet(human));
+	auto savedCity = state.current_city;
+	state.current_city = human;
+	state.alienMassAttack = true;
+	state.invasion();
+	state.current_city = savedCity;
+	check(expected >= 10, "the alien city has enough UFOs for a mass attack");
+	check(total(fleet(human)) - humanBefore == expected,
+	      format("the mass attack sends {0} UFOs to the city", expected));
+	check(fleet(alien) == alienBefore, "and the alien fleet keeps every UFO it had");
+	check(!state.alienMassAttack, "the mass attack is over once launched");
+
 	// UFO2P.EXE 0xb52e5 and 0x6edd5: the same building (function 7) stops UFO growth
 	auto controlChamber = state.building_functions.find("BUILDINGFUNCTION_CONTROL_CHAMBER");
 	auto organicFactory = state.building_functions.find("BUILDINGFUNCTION_ORGANIC_FACTORY");
