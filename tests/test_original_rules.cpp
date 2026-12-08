@@ -1166,6 +1166,48 @@ void testTargetScore()
 	      "all five in the original's order: 2772, 3603, 4323, 5619, 9833");
 }
 
+// Who an alien picks with the Entropy launcher (TACP.EXE 0x6bee0)
+void testEntropyTargets(GameState &state)
+{
+	std::cout << "Case: Entropy launcher targets\n";
+	check(state.agent_equipment.find(UnitAIBehavior::ENTROPY_LAUNCHER) !=
+	          state.agent_equipment.end(),
+	      "the Entropy launcher's id is right");
+	auto isTarget = [&](const UString &type)
+	{
+		if (state.agent_types.find(type) == state.agent_types.end())
+		{
+			check(false, format("agent type {0} exists", type));
+			return false;
+		}
+		auto agent = mksp<Agent>();
+		agent->type = {&state, type};
+		auto unit = mksp<BattleUnit>();
+		unit->agent = {&state, agent};
+		return UnitAIBehavior::entropyTarget(*unit);
+	};
+	bool all = true;
+	for (auto t : {"AGENTTYPE_X-COM_AGENT_HUMAN", "AGENTTYPE_X-COM_AGENT_HYBRID",
+	               "AGENTTYPE_X-COM_BIOCHEMIST", "AGENTTYPE_X-COM_MECHANIC",
+	               "AGENTTYPE_X-COM_QUANTUM_PHYSICIST", "AGENTTYPE_POLICE",
+	               "AGENTTYPE_CHIEF_OF_POLICE", "AGENTTYPE_CULTIST", "AGENTTYPE_CULT_LEADER",
+	               "AGENTTYPE_POLITICIAN", "AGENTTYPE_CORPORATE_HOOD", "AGENTTYPE_GANGSTER",
+	               "AGENTTYPE_GANG_LEADER", "AGENTTYPE_BUILDING_SECURITY"})
+	{
+		all = isTarget(t) && all;
+	}
+	check(all, "X-COM's agents and scientists, police, cults, politicians, corporate hoods, "
+	           "gangs and security are targets");
+	bool none = true;
+	for (auto t : {"AGENTTYPE_X-COM_AGENT_ANDROID", "AGENTTYPE_ANDROID", "AGENTTYPE_ALIEN_GREY",
+	               "AGENTTYPE_CORPORATE_BOSS", "AGENTTYPE_CIVILIAN_MALE_1",
+	               "AGENTTYPE_ANTHROPOD", "AGENTTYPE_MULTIWORM"})
+	{
+		none = !isTarget(t) && none;
+	}
+	check(none, "androids, Greys, the corporate boss, civilians and aliens aren't");
+}
+
 void testExplosionSpread()
 {
 	std::cout << "Case: explosion spread\n";
@@ -2345,6 +2387,7 @@ int main(int argc, char **argv)
 	testVehicleAccuracy(*state);
 	testTaxiNotTargeted(*state);
 	testUfoChase(*state);
+	testEntropyTargets(*state);
 	testVehicleTargetChoice();
 	testPortals(*state);
 	testBuildingRebuild(*state);

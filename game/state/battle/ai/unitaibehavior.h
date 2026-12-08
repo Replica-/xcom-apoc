@@ -117,6 +117,10 @@ class UnitAIBehavior : public UnitAI
 	                       bool hitUnit = false, bool threat = false);
 	// The distance targetScore takes
 	static int targetDistance(const BattleUnit &u, const BattleUnit &e);
+	// The Entropy launcher's item id, and whether a unit is one an alien picks with it (TACP.EXE
+	// 0x6bee0, by agent type)
+	static const UString ENTROPY_LAUNCHER;
+	static bool entropyTarget(const BattleUnit &e);
 	// Picks the unit's target and keeps it as the current one: the best-scoring enemy its side
 	// sees within 150 half tiles, which the unit sees or has a sight line to. With none, the
 	// current target is kept while the unit is stepping out, up or ducked, or holding its spot

@@ -18,6 +18,7 @@
 #include "game/state/tilemap/tilemap.h"
 #include "game/state/tilemap/tileobject_battlehazard.h"
 #include "game/state/tilemap/tileobject_battlemappart.h"
+#include <set>
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include <cfloat>
 #include <climits>
@@ -193,6 +194,30 @@ int UnitAIBehavior::targetScore(int distance, bool targetsUnit, bool current, bo
 	return score;
 }
 
+const UString UnitAIBehavior::ENTROPY_LAUNCHER = "AEQUIPMENTTYPE_ENTROPY_LAUNCHER";
+
+bool UnitAIBehavior::entropyTarget(const BattleUnit &e)
+{
+	// 0x6bee0 takes battle unit types (+0x0) 0, 14-20, 22-24 and 27, unless +0x96 is 2. The battle
+	// type is the city agent type's last word (UFO2P.EXE table 0xf3ed0 +0x68, copied into
+	// scenario/unit.dat at 0xad70e). +0x96 is the agent's +0xb3, 0 or 1 for the gender and 2 for
+	// an android (set at 0x793b5 for the Android type, kept by the androids X-COM hires; the
+	// hourly training skips them, 0x6c07b). So: X-COM's agents but not its androids, X-COM's
+	// scientists, police and their chief, cultists and their leader, politicians, corporate
+	// hoods, gangsters and their leader, and building security. Battle type 18 has no city type;
+	// 21 (the corporate boss), 25 (androids), 26 (Greys), civilians and aliens are left alone.
+	static const std::set<UString> types = {
+	    "AGENTTYPE_X-COM_AGENT_HUMAN", "AGENTTYPE_X-COM_AGENT_HYBRID",
+	    "AGENTTYPE_X-COM_BIOCHEMIST",  "AGENTTYPE_X-COM_MECHANIC",
+	    "AGENTTYPE_X-COM_QUANTUM_PHYSICIST",
+	    "AGENTTYPE_POLICE",            "AGENTTYPE_CHIEF_OF_POLICE",
+	    "AGENTTYPE_CULTIST",           "AGENTTYPE_CULT_LEADER",
+	    "AGENTTYPE_POLITICIAN",        "AGENTTYPE_CORPORATE_HOOD",
+	    "AGENTTYPE_GANGSTER",          "AGENTTYPE_GANG_LEADER",
+	    "AGENTTYPE_BUILDING_SECURITY"};
+	return e.agent && e.agent->type && types.count(e.agent->type.id) > 0;
+}
+
 int UnitAIBehavior::targetDistance(const BattleUnit &u, const BattleUnit &e)
 {
 	// 0x67b60: from 4/5 of each unit's current height up, the longest of the three axes
@@ -210,6 +235,7 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 	// fires something that explodes (the weapon table's word at 0x2b1f18), an enemy its blast
 	// would make unsafe to fire at scores a twentieth (0x67f57 calls 0x613d0)
 	StateRef<AEquipmentType> blast;
+	bool entropy = false;
 	{
 		auto weapon = u.agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
 		if (!weapon || !weapon->canFire(state))
@@ -222,6 +248,8 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 			if (payload && payload->damage_type && payload->damage_type->explosive)
 			{
 				blast = payload;
+				// The Entropy launcher, item type 45 (0x67d24)
+				entropy = weapon->type.id == ENTROPY_LAUNCHER;
 			}
 		}
 	}
@@ -236,6 +264,12 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 		// An alien doesn't pick a unit that has a Brainsucker on its head (0x67d06: unit +0x2e,
 		// set when one latches on)
 		if (alien && e->brainSucker)
+		{
+			continue;
+		}
+		// With the Entropy launcher only an alien picks a target, and only a unit the enzyme is
+		// for (0x67d2a, 0x6bee0)
+		if (entropy && (!alien || !entropyTarget(*e)))
 		{
 			continue;
 		}
