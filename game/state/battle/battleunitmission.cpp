@@ -1588,10 +1588,9 @@ void BattleUnitMission::update(GameState &state, BattleUnit &u, unsigned int tic
 				{
 					// Jumping cost assumed same as walking into tile. A Brainsucker's leap costs a
 					// fifth of its time units, as in the original game (TACP.EXE 0xbada0)
-					const int cost =
-					    u.agent->isBrainsucker
-					        ? std::max(1, u.agent->current_stats.time_units * 80 / 400)
-					        : STANDARD_MOVE_TU_COST;
+					const int cost = u.agent->isBrainsucker
+					                     ? std::max(1, u.agent->current_stats.time_units * 80 / 400)
+					                     : STANDARD_MOVE_TU_COST;
 					if (!spendAgentTUs(state, u, cost, true))
 					{
 						return;
@@ -2098,9 +2097,11 @@ void BattleUnitMission::setPathTo(GameState &state, BattleUnit &u, Vec3<int> tar
 			break;
 		}
 
+		// Search the whole map: with a step limit, or going by line of sight blocks, a unit could
+		// stop short of a tile that has a long way round, or take a far longer route (#1327, #1023)
 		auto path = state.current_battle->findShortestPath(
 		    u.goalPosition, target, BattleUnitTileHelper{map, u}, approachOnly, demandGiveWay,
-		    !blockedByMovingUnit, TileMap::MAX_ITERATION_LIMIT_DIRECT_FOR_BATTLE);
+		    !blockedByMovingUnit, map.size.x * map.size.y * map.size.z, true);
 
 		// Cancel movement if the closest path ends at the current position
 		if (path.size() == 1 && path.back() == Vec3<int>{u.position})

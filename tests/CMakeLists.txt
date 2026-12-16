@@ -58,6 +58,12 @@ set(TEST test_ready_weapon)
 add_executable(${TEST} ${TEST}.cpp)
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
 
+# Move routes against an exhaustive search (#1327, #1023) in real battles; needs the full game
+# data, so it is run by hand.
+set(TEST test_battle_paths)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
+
 # UFO doors (#1351) in real UFO battles; needs the full game data, so it is run by hand.
 set(TEST test_ufo_doors)
 add_executable(${TEST} ${TEST}.cpp)

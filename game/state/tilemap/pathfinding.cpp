@@ -11,6 +11,7 @@
 #include "limits.h"
 #include <algorithm>
 #include <glm/glm.hpp>
+#include <queue>
 
 // Show debug pathfinding output
 // #define PATHFINDING_DEBUG
@@ -49,6 +50,19 @@ class PathNode
 	PathNode *parentNode;
 	Tile *thisTile;
 	float distanceToGoal;
+};
+
+// An open node of the tile search: the cheapest total comes out first, and of equal totals the one
+// added last.
+struct OpenNode
+{
+	float total;
+	int order;
+	PathNode *node;
+	bool operator<(const OpenNode &other) const
+	{
+		return total != other.total ? total > other.total : order < other.order;
+	}
 };
 
 class LosNode
@@ -145,7 +159,8 @@ std::list<Vec3<int>> TileMap::findShortestPath(Vec3<int> origin, Vec3<int> desti
 	int strideZ = size.x * size.y;
 	int strideY = size.x;
 	std::list<PathNode *> nodesToDelete;
-	std::list<PathNode *> fringe;
+	std::priority_queue<OpenNode> fringe;
+	int fringeOrder = 0;
 	Vec3<float> goalPositionStart;
 	Vec3<float> goalPositionEnd;
 	bool destinationIsSingleTile = destinationStart == destinationEnd - Vec3<int>{1, 1, 1};
@@ -214,20 +229,19 @@ std::list<Vec3<int>> TileMap::findShortestPath(Vec3<int> origin, Vec3<int> desti
 	    0.0f, 0.0f, canEnterTileHelper.getDistance(origin, goalPositionStart, goalPositionEnd),
 	    nullptr, startTile);
 	nodesToDelete.push_back(startNode);
-	fringe.emplace_back(startNode);
+	fringe.push({startNode->distanceToGoal, fringeOrder++, startNode});
 
-	auto closestNodeSoFar = *fringe.begin();
+	auto closestNodeSoFar = startNode;
 
 	while (iterationCount++ < iterationLimit)
 	{
-		auto first = fringe.begin();
-		if (first == fringe.end())
+		if (fringe.empty())
 		{
 			LogInfo("No more tiles to expand after {0} iterations", iterationCount);
 			break;
 		}
-		auto nodeToExpand = *first;
-		fringe.erase(first);
+		auto nodeToExpand = fringe.top().node;
+		fringe.pop();
 
 		// Skip if we've already expanded this, as in a 3d-grid we know the first
 		// expansion will be the shortest route
@@ -342,13 +356,8 @@ std::list<Vec3<int>> TileMap::findShortestPath(Vec3<int> origin, Vec3<int> desti
 					        newNode->distanceToGoal);
 #endif
 
-					// Put node at appropriate place in the list
-					auto it = fringe.begin();
-					while (it != fringe.end() &&
-					       ((*it)->costToGetHere + (*it)->distanceToGoal) <
-					           (newNode->costToGetHere + newNode->distanceToGoal))
-						it++;
-					fringe.emplace(it, newNode);
+					fringe.push(
+					    {newNode->costToGetHere + newNode->distanceToGoal, fringeOrder++, newNode});
 				}
 			}
 		}

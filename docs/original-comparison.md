@@ -280,6 +280,8 @@ Counts are approximate. The types are:
     - The tilesets have to be extracted again (`--Extractor.extract=battle_map_tilesets`) for the fix to show.
 - **Scoring:** fixed: civilians killed by X-COM now lower the combat rating, as in the original (#410; see section 4, "Battle score"). Civilians killed by others still cost nothing, as in the original.
 - **Pathfinding:** about 12 bugs.
+  - Fixed: a move order stopping short, or taking a far longer way than needed (#1327, #1023). These are OpenApoc bugs, not rules from the original, whose own path search wasn't traced. A move searched tile by tile for at most 1000 steps, and from 20 tiles away, or after that, went by line-of-sight blocks. In 37 battle maps, 17 of 6830 short moves and 335 of 3700 long ones found no way although there was one, and 55 long ones were more than half as long again. Move orders and the TU preview now search the whole map, with a priority queue that keeps the old order among equal nodes. `tests/test_battle_paths.cpp` compares the two on every map: none missed or much longer, under 12 ms for the slowest route and under 27 ms for a tile that can't be reached.
+  - Not checked: routing around other units (the test takes them off the map), and the saves attached to the issues.
 - **Crashes:** about 9.
 
 ### Base, research, equipment (~22)
