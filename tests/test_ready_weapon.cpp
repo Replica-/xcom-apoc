@@ -199,16 +199,36 @@ int main(int argc, char **argv)
 	}
 	else
 	{
-		// Stand the enemy two tiles from the armed unit, in plain sight
+		// Stand the enemy near the armed unit, in plain sight
 		armed->setMission(*state, BattleUnitMission::gotoLocation(*armed, armed->position));
 		for (int i = 0; i < 4 * 4; i++)
 		{
 			battle->update(*state, TICKS_PER_SECOND / 4);
 		}
 		alien->retreated = false;
-		Vec3<int> alienTile = (Vec3<int>)armed->position + Vec3<int>{2, 0, 0};
-		alien->setPosition(*state, battle->map->getTile(alienTile)->getRestingPosition(), true);
-		alien->resetGoal();
+		// Which way is open depends on the map, so take the nearest spot with a clear line
+		bool inSight = false;
+		for (int reach = 2; reach <= 6 && !inSight; reach++)
+		{
+			for (int y = -reach; y <= reach && !inSight; y++)
+			{
+				for (int x = -reach; x <= reach && !inSight; x++)
+				{
+					const Vec3<int> spot = (Vec3<int>)armed->position + Vec3<int>{x, y, 0};
+					if (std::max(std::abs(x), std::abs(y)) != reach ||
+					    !battle->map->tileIsValid(spot) ||
+					    !battle->map->getTile(spot)->getCanStand())
+					{
+						continue;
+					}
+					alien->setPosition(*state, battle->map->getTile(spot)->getRestingPosition(),
+					                   true);
+					alien->resetGoal();
+					inSight = armed->hasLineToUnit(alien);
+				}
+			}
+		}
+		check(inSight, "a spot in plain sight for the enemy");
 		battle->mode = Battle::Mode::TurnBased;
 		battle->currentActiveOrganisation = alien->owner;
 		battle->visibleEnemies[armed->owner].insert({state.get(), alien->id});
