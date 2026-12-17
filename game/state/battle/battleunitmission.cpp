@@ -489,19 +489,26 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 	if (!to->getHeadFits(large, maxHeight))
 		return false;
 
-	// STEP 05: Check we don't push our head through a floor above while stepping up or down a
-	// stair or a ramp. Stepping from a low tile to the high end of a stair, or off it, the head
-	// is at the higher floor's height over the edge between the two tiles, so no floor may lie
-	// above that edge in either tile. Otherwise a unit walks off the top of a staircase into the
-	// space under the landing, or the other way round (#1352, #1465, #502)
-	if (!large && !flying && fromPos.z == toPos.z && fromPos.z + 1 < map.size.z)
+	// STEP 05: Limit how far the floor may rise or drop between two tiles of one level, as the
+	// original does (TACP.EXE 0x4b6a0, #1352, #1465, #502). Onto a solid floor, a step of up to
+	// 21/40 is free. A bigger rise is refused. A bigger drop is allowed only where the head
+	// fits: from the height stepped from, no floor may lie above the tile entered. Otherwise a
+	// unit walks off the top of a staircase into the space under the landing, or back up
+	if (!large && !flying && fromPos.z == toPos.z && to->solidGround)
 	{
-		const float stepHeight = std::max(from->height, to->height);
-		if (maxHeight + stepHeight * 40 - 1 > 40 &&
-		    (map.getTile(Vec3<int>{toPos.x, toPos.y, toPos.z + 1})->solidGround ||
-		     map.getTile(Vec3<int>{fromPos.x, fromPos.y, fromPos.z + 1})->solidGround))
+		const float rise = (to->height - from->height) * 40;
+		if (std::abs(rise) > 21.5f)
 		{
-			return false;
+			if (rise > 0)
+			{
+				return false;
+			}
+			// 0x4fa50: a small unit is 32 high
+			if (from->height * 40 + 32 > 40 && fromPos.z + 1 < map.size.z &&
+			    map.getTile(Vec3<int>{toPos.x, toPos.y, toPos.z + 1})->solidGround)
+			{
+				return false;
+			}
 		}
 	}
 

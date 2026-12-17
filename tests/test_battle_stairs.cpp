@@ -1,11 +1,12 @@
 // Investigates the stairs bugs (#1352, #1465, #502): units walking through staircases, off the
-// top of a flight into the space under the landing, or the other way round. A same-level step
-// between floors of different heights must not put the unit's head through a floor above.
+// top of a flight into the space under the landing, or the other way round. The original
+// (TACP.EXE 0x4b6a0) refuses a same-level step onto a solid floor that rises more than 21/40,
+// or drops more than 21/40 where the head would be in a floor above the tile entered.
 // Needs the fully extracted game data, so it is run by hand:
 //   MAP=<battle map name part> HISTOGRAM=1 ./build/bin/test_battle_stairs <common> <gamestate> \
 //       --Framework.CD=data/cd.iso --Framework.Data=data
-// HISTOGRAM=1 counts the moves by floor height change and those through a floor, and fails if
-// any is; without it the first staircases of the map are dumped. The other modes:
+// HISTOGRAM=1 counts the moves by floor height change and those the original refuses, and fails
+// if any is; without it the first staircases of the map are dumped. The other modes:
 //   REGION="x0 y0 x1 y1 z0 z1" [WALLS=1]   a slab of the map's heights
 //   MOVES="x y z x y z; ..."               whether the unit may step between two tiles
 //   REACHFILE=<file>                       with HISTOGRAM=1, writes the tiles the agent can reach
@@ -271,13 +272,14 @@ int main(int argc, char **argv)
 							}
 							const int delta = (int)std::lround((to->height - from->height) * 40);
 							byDelta[delta]++;
-							// A unit this high would have its head in the floor above
-							const int head =
-							    (int)std::lround(std::max(from->height, to->height) * 40) +
-							    agent->agent->type->bodyType->maxHeight;
+							// The original (TACP.EXE 0x4b6a0) refuses, onto a solid floor, a rise
+							// of more than 21/40, and a drop of more than 21/40 where the head (32
+							// high) at the height stepped from is in a floor above the tile entered
 							auto aboveTo = map.getTile(x + dx, y + dy, z + 1);
-							auto aboveFrom = map.getTile(x, y, z + 1);
-							if (head > 40 && (aboveTo->solidGround || aboveFrom->solidGround))
+							const int fromHeight = (int)std::lround(from->height * 40);
+							if (to->solidGround &&
+							    (delta > 21 ||
+							     (delta < -21 && fromHeight + 32 > 40 && aboveTo->solidGround)))
 							{
 								overSlab[delta]++;
 							}
@@ -331,7 +333,7 @@ int main(int argc, char **argv)
 				fclose(f);
 			}
 		}
-		printf("floor change of a move -> moves (of them with the head through the floor above)\n");
+		printf("floor change of a move -> moves (of them refused by the original)\n");
 		for (auto &d : byDelta)
 		{
 			printf("  %+3d/40: %6d (%d)\n", d.first, d.second, overSlab[d.first]);
@@ -341,7 +343,7 @@ int main(int argc, char **argv)
 		{
 			through += d.second;
 		}
-		printf("HEADTHROUGH %d moves\n", through);
+		printf("REFUSED-BY-ORIGINAL %d moves\n", through);
 		return through == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 	}
 

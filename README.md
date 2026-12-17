@@ -122,7 +122,7 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 * **What enemies attack with:** in the original, the computer's units only use the weapons and grenades in their hands, never anything from their packs, and they never use medikits. OpenApoc's AI picks from the whole pack. That's now an option, "Enemy AI uses weapons and grenades from its whole inventory", on the Battlescape tab of More Options: on by default, off in vanilla mode.
 * **Matching rules:** who gets to react, recovery each second and psi attack chances were checked against the original and already matched.
 * **Move orders:** a unit no longer stops short of a tile that has a long way round, or takes a far longer route than it needs (#1327, #1023). The route is now searched over the whole map, and the TU preview uses the same search. This is a fix, not from the original.
-* **Stairs:** a unit can no longer step off the top of a staircase on to the ground under the upper flight or landing, or back up, with its head through the floor above (#1352, #1465, #502). This is a fix, not from the original.
+* **Stairs:** a unit can no longer step off the top of a staircase on to the ground under the upper flight or landing, or back up (#1352, #1465, #502). Steps within a level follow the original's rule: a rise of more than 21/40 is refused, and so is a drop of more than that where the head would hit a floor above.
 * **Fixes:** several battle crashes, units getting stuck, and a destroyed turret's gun turning up in base stores.
 
 **Controls and window** (conveniences, not from the original):
