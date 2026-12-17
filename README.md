@@ -4,7 +4,7 @@
 
 This fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
 
-Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music` and `test_overspawn` also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
+Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music` and `test_overspawn` also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_battle_stairs`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
 
 **Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
 
@@ -122,6 +122,7 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 * **What enemies attack with:** in the original, the computer's units only use the weapons and grenades in their hands, never anything from their packs, and they never use medikits. OpenApoc's AI picks from the whole pack. That's now an option, "Enemy AI uses weapons and grenades from its whole inventory", on the Battlescape tab of More Options: on by default, off in vanilla mode.
 * **Matching rules:** who gets to react, recovery each second and psi attack chances were checked against the original and already matched.
 * **Move orders:** a unit no longer stops short of a tile that has a long way round, or takes a far longer route than it needs (#1327, #1023). The route is now searched over the whole map, and the TU preview uses the same search. This is a fix, not from the original.
+* **Stairs:** a unit can no longer step off the top of a staircase on to the ground under the upper flight or landing, or back up, with its head through the floor above (#1352, #1465, #502). This is a fix, not from the original.
 * **Fixes:** several battle crashes, units getting stuck, and a destroyed turret's gun turning up in base stores.
 
 **Controls and window** (conveniences, not from the original):

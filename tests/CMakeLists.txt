@@ -64,6 +64,12 @@ set(TEST test_battle_paths)
 add_executable(${TEST} ${TEST}.cpp)
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
 
+# The stairs bugs (#1352, #1465, #502): dumps a battle's staircases and the moves around them;
+# needs the full game data, so it is run by hand.
+set(TEST test_battle_stairs)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
+
 # UFO doors (#1351) in real UFO battles; needs the full game data, so it is run by hand.
 set(TEST test_ufo_doors)
 add_executable(${TEST} ${TEST}.cpp)
