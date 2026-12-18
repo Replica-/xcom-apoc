@@ -452,13 +452,18 @@ void Base::destroyFacility(GameState &state, Vec2<int> pos)
 			{
 				a->lab_assigned = nullptr;
 			}
+			facility->lab->assigned_agents.clear();
 			if (facility->lab->current_project)
 			{
 				facility->lab->current_project->current_lab = "";
 				facility->lab->current_project = "";
 			}
+			// Take the id before clearing the reference: the lab was erased by an empty id, so
+			// it stayed in the game with its staff list, and staff who later left or were fired
+			// were never taken off it ("Agent not found", #505, #605, #1300)
+			const auto labId = facility->lab.id;
 			facility->lab = "";
-			state.research.labs.erase(facility->lab.id);
+			state.research.labs.erase(labId);
 		}
 
 		if (facility->type->buildTime > 0)

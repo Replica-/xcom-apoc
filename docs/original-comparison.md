@@ -311,7 +311,11 @@ Counts are approximate. The types are:
   - OpenApoc already shows a partial clip as one extra clip in the base list (#738).
   - Fixed: an equipment template applied with no clips of the right kind in stores gave a weapon that counted as loaded with 0 rounds. It now comes out unloaded.
   - The "millions of clips" reports (#767, #637) are from 2019 saves. No path that takes rounds from stores without checking how many there are was found in the current code.
-- (B/C) Several crashes when transferring, hiring or firing staff.
+- Fixed: several crashes when transferring, hiring or firing staff (#505, #605, #748, #1300).
+  - Staff orders themselves were sound: the hire/fire and transfer screens take staff off their lab before they leave, and firing takes them out of their lab, building, craft and the city view's selection. A staff member fired at one base and hired at another in the hire screen is a transfer (#748), and the old lab doesn't get them back when they arrive.
+  - The cause was `Base::destroyFacility`. It cleared the facility's lab reference and then erased the lab by that now-empty id, so a dismantled lab stayed in the game with its staff list, while those staff had already been told they had no lab. The base screen lets you dismantle a lab that has staff but no project. When any of those staff were later fired, transferred or killed, nothing took them off the old lab, which then held an agent that no longer existed: "Agent_N not found" on loading or opening a staff screen, and a crash when the game state was destroyed. A new game hit it too: when the starting base's random layout has to be retried, its half-built labs were left behind the same way.
+  - Now the lab is erased by its real id. Loading an older save drops labs that are in no facility, missing staff from every lab, and an agent's link to a lab that is gone (`GameState::initState`).
+  - `test_staff_orders` runs the screens' orders on a new game (transfers out of labs, firing staff in a lab, in a craft and selected in the city view, a hire into a second base), runs the city for four days, dismantles a staffed lab and fires one of its staff, then saves a state with an orphan lab and missing staff and loads it. After each step it checks every reference to an agent.
 
 ### UI, audio, other (~24)
 - Fixed: Victory and Defeat screens are missing.

@@ -4,7 +4,7 @@
 
 This fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
 
-Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music` and `test_overspawn` also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_battle_stairs`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
+Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music`, `test_overspawn` and `test_staff_orders` (the crashes after hiring, firing or transferring staff) also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_battle_stairs`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
 
 **Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
 

@@ -41,6 +41,7 @@
 #include "library/strings_format.h"
 #include <ctime>
 #include <random>
+#include <set>
 
 namespace OpenApoc
 {
@@ -278,6 +279,67 @@ void GameState::initState()
 			city->generatePortals(*this);
 		}
 	}
+	// Saves made before Base::destroyFacility removed a dismantled lab still have it, with the
+	// staff it had then, and staff who left or were fired since are missing from the game
+	// ("Agent not found", #505, #605, #1300): drop labs that are in no facility, and missing
+	// staff from every lab
+	{
+		std::set<UString> labsInUse;
+		for (auto &b : this->player_bases)
+		{
+			for (auto &f : b.second->facilities)
+			{
+				if (f->lab)
+				{
+					labsInUse.insert(f->lab.id);
+				}
+			}
+		}
+		for (auto it = this->research.labs.begin(); it != this->research.labs.end();)
+		{
+			auto &lab = *it->second;
+			lab.assigned_agents.remove_if(
+			    [this, &it](const StateRef<Agent> &a)
+			    {
+				    if (this->agents.find(a.id) != this->agents.end())
+				    {
+					    return false;
+				    }
+				    LogWarning("Removing missing agent {0} from lab {1}", a.id, it->first);
+				    return true;
+			    });
+			if (labsInUse.find(it->first) != labsInUse.end())
+			{
+				++it;
+				continue;
+			}
+			LogWarning("Removing lab {0}, which is in no facility", it->first);
+			for (auto &a : lab.assigned_agents)
+			{
+				if (a->lab_assigned.id == it->first)
+				{
+					a->lab_assigned.clear();
+				}
+			}
+			lab.assigned_agents.clear();
+			if (!lab.current_project.id.empty() && lab.current_project->current_lab.id == it->first)
+			{
+				lab.current_project->current_lab.clear();
+			}
+			it = this->research.labs.erase(it);
+		}
+		for (auto &a : this->agents)
+		{
+			if (!a.second->lab_assigned.id.empty() &&
+			    this->research.labs.find(a.second->lab_assigned.id) == this->research.labs.end())
+			{
+				LogWarning("Agent {0} was assigned to missing lab {1}", a.first,
+				           a.second->lab_assigned.id);
+				a.second->lab_assigned.clear();
+			}
+		}
+	}
+
 	// Fill links for weapon's ammo
 	for (auto &t : this->agent_equipment)
 	{
@@ -944,8 +1006,8 @@ void GameState::invasion()
 				    static_cast<float>(randBoundsExclusive(rng, 20, 120)),
 				    static_cast<float>(invadingCity->size.z - 1),
 				};
-				auto invader = invadingCity->placeVehicle(*this, {this, typeId}, invadingOrg, pos,
-				                                          0.0f);
+				auto invader =
+				    invadingCity->placeVehicle(*this, {this, typeId}, invadingOrg, pos, 0.0f);
 
 				invader->enterDimensionGate(*this);
 				invader->equipDefaultEquipment(*this);
