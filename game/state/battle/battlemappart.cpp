@@ -1173,6 +1173,13 @@ void BattleMapPart::updateFalling(GameState &state, unsigned int ticks)
 		fallingSpeed += FALLING_ACCELERATION_MAP_PART;
 		newPosition -= Vec3<float>{0.0f, 0.0f, (fallingSpeed / TICK_SCALE)} / VELOCITY_SCALE_BATTLE;
 	}
+	// Fall one level at a time, so that every floor on the way down is checked. A long update
+	// (a hitch, a fast-forward step) would otherwise carry a part past a floor, or out of the
+	// bottom of the map
+	if (floorf(newPosition.z) < floorf(position.z) - 1.0f)
+	{
+		newPosition.z = floorf(position.z) - 0.5f;
+	}
 
 	// Collision with this tile happens when map part moves from this tile to the next
 	if (floorf(newPosition.z) != floorf(position.z))
@@ -1243,7 +1250,8 @@ void BattleMapPart::updateFalling(GameState &state, unsigned int ticks)
 			// Do not let the tiles fall through the level 0 regardless of type or collisions
 			if (!destroyed)
 			{
-				LogError("Tile at {0}, {1} fell through the ground", position.x, position.y);
+				LogError("Tile {0} at {1}, {2}, {3} fell through the ground", type.id, position.x,
+				         position.y, tileObject->getOwningTile()->position.z);
 			}
 			destroyed = true;
 		}

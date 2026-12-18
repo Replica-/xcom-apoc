@@ -70,6 +70,12 @@ set(TEST test_battle_stairs)
 add_executable(${TEST} ${TEST}.cpp)
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
 
+# Holes in the bottom floor (#782): blows up level 0 ground and drops items into the holes; needs
+# the full game data, so it is run by hand.
+set(TEST test_battle_hole)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
+
 # UFO doors (#1351) in real UFO battles; needs the full game data, so it is run by hand.
 set(TEST test_ufo_doors)
 add_executable(${TEST} ${TEST}.cpp)
