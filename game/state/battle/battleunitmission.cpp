@@ -50,6 +50,8 @@ BattleUnitTileHelper::BattleUnitTileHelper(TileMap &map, BattleUnit &u)
                            u.agent->isBodyStateAllowed(BodyState::Jumping),
                            u.agent->type->bodyType->maxHeight, u.tileObject)
 {
+	onLift = !u.canFly() && u.tileObject && u.tileObject->getOwningTile() &&
+	         u.tileObject->getOwningTile()->hasLift;
 }
 
 // Returns distance between two positions, in TUs required to move optimally between them (walking)
@@ -510,7 +512,7 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 				const float rise = (b->height - a->height) * 40;
 				if (std::abs(rise) > 21.5f)
 				{
-					if (rise > 0 || large || flying)
+					if (rise > 0 || large || flying || onLift)
 					{
 						return true;
 					}

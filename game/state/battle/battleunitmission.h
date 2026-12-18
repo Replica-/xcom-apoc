@@ -24,6 +24,8 @@ class BattleUnitTileHelper : public CanEnterTileHelper
 	int maxHeight;
 	sp<TileObjectBattleUnit> tileObject;
 	bool canJump = false;
+	// The unit stands in a gravlift: the original gives it flying flags then (TACP.EXE 0x23aa1)
+	bool onLift = false;
 
   public:
 	BattleUnitTileHelper(TileMap &map, BattleUnit &u);
