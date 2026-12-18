@@ -512,6 +512,21 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 		}
 	}
 
+	// STEP 05.1: A diagonal step on one level needs the floors of all four tiles it cuts across
+	// to be the same height (TACP.EXE 0x4b770), so a unit can't cut a corner over a kerb or the
+	// edge of a stair
+	if (!large && !flying && fromPos.z == toPos.z && fromPos.x != toPos.x && fromPos.y != toPos.y)
+	{
+		const auto floorHeight = [](Tile *t) { return (int)std::lround(t->height * 40); };
+		auto cornerX = map.getTile(Vec3<int>{toPos.x, fromPos.y, fromPos.z});
+		auto cornerY = map.getTile(Vec3<int>{fromPos.x, toPos.y, fromPos.z});
+		if (floorHeight(from) != floorHeight(to) || floorHeight(from) != floorHeight(cornerX) ||
+		    floorHeight(from) != floorHeight(cornerY))
+		{
+			return false;
+		}
+	}
+
 	// STEP 06: Check how much it costs to pass through walls we intersect with
 	// Check if these walls are passable
 	// Also check if we bump into scenery or units

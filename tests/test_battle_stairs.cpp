@@ -243,6 +243,7 @@ int main(int argc, char **argv)
 	{
 		std::map<int, int> byDelta;
 		std::map<int, int> overSlab;
+		int diagonals = 0, uneven = 0, height26 = 0;
 		for (int z = 0; z + 1 < map.size.z; z++)
 		{
 			for (int y = 1; y + 1 < map.size.y; y++)
@@ -272,6 +273,22 @@ int main(int argc, char **argv)
 							}
 							const int delta = (int)std::lround((to->height - from->height) * 40);
 							byDelta[delta]++;
+							// The original (0x4b770) lets a diagonal step through only when the
+							// floors of all four corner tiles are the same height
+							if (dx && dy)
+							{
+								diagonals++;
+								auto cornerX = map.getTile(x + dx, y, z);
+								auto cornerY = map.getTile(x, y + dy, z);
+								const auto h = [](Tile *t)
+								{ return (int)std::lround(t->height * 40); };
+								if (h(from) != h(to) || h(from) != h(cornerX) ||
+								    h(from) != h(cornerY))
+								{
+									uneven++;
+									overSlab[delta]++;
+								}
+							}
 							// The original (TACP.EXE 0x4b6a0) refuses, onto a solid floor, a rise
 							// of more than 21/40, and a drop of more than 21/40 where the head (32
 							// high) at the height stepped from is in a floor above the tile entered
@@ -333,6 +350,18 @@ int main(int argc, char **argv)
 				fclose(f);
 			}
 		}
+		for (int z = 0; z < map.size.z; z++)
+		{
+			for (int y = 0; y < map.size.y; y++)
+			{
+				for (int x = 0; x < map.size.x; x++)
+				{
+					height26 += (int)std::lround(map.getTile(x, y, z)->height * 40) == 26;
+				}
+			}
+		}
+		printf("DIAGONALS %d moves, %d with uneven corner floors; %d tiles 26/40 high\n", diagonals,
+		       uneven, height26);
 		printf("floor change of a move -> moves (of them refused by the original)\n");
 		for (auto &d : byDelta)
 		{
