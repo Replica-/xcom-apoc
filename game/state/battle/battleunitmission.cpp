@@ -499,8 +499,10 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 	// a stair.
 	// A large unit makes the same checks for several pairs of tiles of its 2x2 footprint (0xb3940,
 	// which hands each pair to the small unit's check 0x4b140 with the unit's own flags, never
-	// exactly 1, so a drop of more than 21/40 is always refused)
-	if (!flying && fromPos.z == toPos.z)
+	// exactly 1, so a drop of more than 21/40 is always refused). Flying units' flags (3 and 7,
+	// from the unit type's byte at +0x42) aren't 1 either, and the checks don't look at the flags
+	// otherwise, so flyers keep to the same floors on one level
+	if (fromPos.z == toPos.z)
 	{
 		const auto stepRefused = [this](Tile *a, Tile *b) {
 			if (b->solidGround)
@@ -508,7 +510,7 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 				const float rise = (b->height - a->height) * 40;
 				if (std::abs(rise) > 21.5f)
 				{
-					if (rise > 0 || large)
+					if (rise > 0 || large || flying)
 					{
 						return true;
 					}

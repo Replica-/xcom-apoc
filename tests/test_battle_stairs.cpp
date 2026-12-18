@@ -374,6 +374,53 @@ int main(int argc, char **argv)
 		}
 		printf("REFUSED-BY-ORIGINAL %d moves\n", through);
 
+		// A small flyer has flags 3, not 1, so every drop of more than 21/40 is refused as well
+		{
+			BattleUnitTileHelper flyerHelper{map, BattleUnitType::SmallFlyer};
+			int flyerSteps = 0, flyerBad = 0;
+			const auto h = [](Tile *t) { return (int)std::lround(t->height * 40); };
+			for (int z = 0; z + 1 < map.size.z; z++)
+			{
+				for (int y = 1; y + 1 < map.size.y; y++)
+				{
+					for (int x = 1; x + 1 < map.size.x; x++)
+					{
+						auto from = map.getTile(x, y, z);
+						for (int dy = -1; dy <= 1; dy++)
+						{
+							for (int dx = -1; dx <= 1; dx++)
+							{
+								if (!dx && !dy)
+								{
+									continue;
+								}
+								auto to = map.getTile(x + dx, y + dy, z);
+								float cost = 0;
+								bool jumped = false, door = false;
+								if (!flyerHelper.canEnterTile(from, to, false, jumped, cost, door, true,
+								                              true, true))
+								{
+									continue;
+								}
+								flyerSteps++;
+								bool bad = to->solidGround && std::abs(h(to) - h(from)) > 21;
+								if (dx && dy && (h(from) != h(to) ||
+								                 h(from) != h(map.getTile(x + dx, y, z)) ||
+								                 h(from) != h(map.getTile(x, y + dy, z))))
+								{
+									bad = true;
+								}
+								flyerBad += bad;
+							}
+						}
+					}
+				}
+			}
+			printf("SMALL FLYER: %d same-level steps allowed, %d refused by the original\n",
+			       flyerSteps, flyerBad);
+			through += flyerBad;
+		}
+
 		// The same for a large unit. TACP.EXE 0xb3940 puts each pair of its 2x2 footprint's tiles
 		// through the small unit's check (a rise over 21/40 and a drop over 21/40 are refused,
 		// and diagonals over uneven floors): two pairs for a straight step, three for a diagonal.
