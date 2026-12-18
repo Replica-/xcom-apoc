@@ -1108,6 +1108,24 @@ float Vehicle::flyingAimSpeed(GameState &state) const
 	{
 		target = fireTarget.lock();
 	}
+	// Group control (0x596e3, 0x59817): several craft selected in the city view keep to the first
+	// one's speed as if following it, at their attack mode's distance (its profile has the same
+	// distance for every craft type). This holds only while they stay selected
+	if (!target && city)
+	{
+		auto &selected = city->cityViewSelectedOwnedVehicles;
+		if (selected.size() > 1 && selected.front().getSp().get() != this)
+		{
+			for (auto &v : selected)
+			{
+				if (v.getSp().get() == this)
+				{
+					target = selected.front().getSp();
+					break;
+				}
+			}
+		}
+	}
 	if (target && target->city == city && target->tileObject && !target->crashed)
 	{
 		int keep = 8;

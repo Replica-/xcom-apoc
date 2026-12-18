@@ -922,6 +922,55 @@ static bool test_flying_pace(sp<GameState> state)
 				break;
 			}
 		}
+		// Group control (0x596e3): with several craft selected, the others keep to the first one's
+		// speed as if following it, at their attack mode's distance (standard: 8 tiles)
+		{
+			craft->missions.clear();
+			craft->attackMode = Vehicle::AttackMode::Standard;
+			auto leader = city->placeVehicle(*state, craftType, state->getPlayer(),
+			                                 Vec3<float>{20.5f, 40.5f, 8.5f}, 0.0f);
+			if (!leader)
+			{
+				LogError("Couldn't place a second Valkyrie");
+				return false;
+			}
+			leader->aimSpeed = 4.0f;
+			city->cityViewSelectedOwnedVehicles = {{state.get(), leader}, {state.get(), craft}};
+			struct GroupCase
+			{
+				float gap;
+				float wanted;
+			};
+			const GroupCase groupCases[] = {{20.0f, full}, {11.0f, 5.0f}, {9.0f, 4.0f},
+			                                {7.0f, 4.0f},  {5.0f, full}};
+			for (auto &c : groupCases)
+			{
+				craft->setPosition(leader->position + Vec3<float>{c.gap, 0.0f, 0.0f});
+				const float aim = craft->flyingAimSpeed(*state);
+				if (aim != c.wanted)
+				{
+					LogError("Expected a selected Valkyrie {0} tiles behind the first to aim for "
+					         "speed {1}, got {2}",
+					         c.gap, c.wanted, aim);
+					ok = false;
+				}
+			}
+			// The first one, and any craft not selected, don't follow
+			if (leader->flyingAimSpeed(*state) != static_cast<float>(static_cast<int>(full) * 2 / 3))
+			{
+				LogError("Expected the first selected Valkyrie to aim for {0}, got {1}",
+				         static_cast<int>(full) * 2 / 3, leader->flyingAimSpeed(*state));
+				ok = false;
+			}
+			city->cityViewSelectedOwnedVehicles.clear();
+			if (craft->flyingAimSpeed(*state) != static_cast<float>(static_cast<int>(full) * 2 / 3))
+			{
+				LogError("Expected a Valkyrie no longer selected to aim for {0}, got {1}",
+				         static_cast<int>(full) * 2 / 3, craft->flyingAimSpeed(*state));
+				ok = false;
+			}
+			leader->die(*state, true);
+		}
 		craft->die(*state, true);
 		ufo->die(*state, true);
 	}
