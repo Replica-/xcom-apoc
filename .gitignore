@@ -139,3 +139,6 @@ tools/extractors/docs/video.txt
 # CLion temp files
 .idea
 cmake-build-*
+
+# Settings the hand-run tests write into the working folder
+test_*_settings.conf
