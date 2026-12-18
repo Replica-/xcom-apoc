@@ -373,6 +373,80 @@ int main(int argc, char **argv)
 			through += d.second;
 		}
 		printf("REFUSED-BY-ORIGINAL %d moves\n", through);
+
+		// The same for a large unit. TACP.EXE 0xb3940 puts each pair of its 2x2 footprint's tiles
+		// through the small unit's check (a rise over 21/40 and a drop over 21/40 are refused,
+		// and diagonals over uneven floors): two pairs for a straight step, three for a diagonal.
+		// The footprint of a large unit here is this tile and the ones before it on each axis
+		{
+			BattleUnitTileHelper largeHelper{map, BattleUnitType::LargeWalker};
+			int largeSteps = 0, largeBad = 0;
+			for (int z = 0; z + 1 < map.size.z; z++)
+			{
+				for (int y = 2; y + 1 < map.size.y; y++)
+				{
+					for (int x = 2; x + 1 < map.size.x; x++)
+					{
+						auto from = map.getTile(x, y, z);
+						for (int dy = -1; dy <= 1; dy++)
+						{
+							for (int dx = -1; dx <= 1; dx++)
+							{
+								if ((!dx && !dy) || x + dx < 1 || y + dy < 1)
+								{
+									continue;
+								}
+								auto to = map.getTile(x + dx, y + dy, z);
+								float cost = 0;
+								bool jumped = false, door = false;
+								if (!to->canStand ||
+								    !largeHelper.canEnterTile(from, to, false, jumped, cost, door,
+								                              true, true, true))
+								{
+									continue;
+								}
+								largeSteps++;
+								std::vector<std::pair<int, int>> cells;
+								if (!dx)
+									cells = {{0, 0}, {1, 0}};
+								else if (!dy)
+									cells = {{0, 0}, {0, 1}};
+								else if (dx > 0 && dy < 0)
+									cells = {{0, 0}, {1, 0}, {1, 1}};
+								else if (dx > 0)
+									cells = {{0, 0}, {1, 0}, {0, 1}};
+								else if (dy > 0)
+									cells = {{0, 0}, {0, 1}, {1, 1}};
+								else
+									cells = {{0, 0}, {1, 0}, {0, 1}};
+								const auto h = [](Tile *t) { return (int)std::lround(t->height * 40); };
+								bool bad = false;
+								for (auto &c : cells)
+								{
+									const int ax = x - 1 + c.first, ay = y - 1 + c.second;
+									auto a = map.getTile(ax, ay, z);
+									auto b = map.getTile(ax + dx, ay + dy, z);
+									if (b->solidGround && std::abs(h(b) - h(a)) > 21)
+									{
+										bad = true;
+									}
+									if (dx && dy &&
+									    (h(a) != h(b) || h(a) != h(map.getTile(ax + dx, ay, z)) ||
+									     h(a) != h(map.getTile(ax, ay + dy, z))))
+									{
+										bad = true;
+									}
+								}
+								largeBad += bad;
+							}
+						}
+					}
+				}
+			}
+			printf("LARGE UNIT: %d same-level steps allowed, %d refused by the original\n",
+			       largeSteps, largeBad);
+			through += largeBad;
+		}
 		return through == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 	}
 

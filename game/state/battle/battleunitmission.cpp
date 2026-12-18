@@ -494,36 +494,97 @@ bool BattleUnitTileHelper::canEnterTile(Tile *from, Tile *to, bool allowJumping,
 	// 21/40 is free. A bigger rise is refused. A bigger drop is allowed only where the head
 	// fits: from the height stepped from, no floor may lie above the tile entered. Otherwise a
 	// unit walks off the top of a staircase into the space under the landing, or back up
-	if (!large && !flying && fromPos.z == toPos.z && to->solidGround)
+	// A diagonal step on one level also needs the floors of all four tiles it cuts across to be
+	// the same height (TACP.EXE 0x4b770), so a unit can't cut a corner over a kerb or the edge of
+	// a stair.
+	// A large unit makes the same checks for several pairs of tiles of its 2x2 footprint (0xb3940,
+	// which hands each pair to the small unit's check 0x4b140 with the unit's own flags, never
+	// exactly 1, so a drop of more than 21/40 is always refused)
+	if (!flying && fromPos.z == toPos.z)
 	{
-		const float rise = (to->height - from->height) * 40;
-		if (std::abs(rise) > 21.5f)
-		{
-			if (rise > 0)
+		const auto stepRefused = [this](Tile *a, Tile *b) {
+			if (b->solidGround)
 			{
-				return false;
+				const float rise = (b->height - a->height) * 40;
+				if (std::abs(rise) > 21.5f)
+				{
+					if (rise > 0 || large)
+					{
+						return true;
+					}
+					// 0x4fa50: a small unit is 32 high
+					if (a->height * 40 + 32 > 40 && b->position.z + 1 < map.size.z &&
+					    map.getTile(Vec3<int>{b->position.x, b->position.y, b->position.z + 1})
+					        ->solidGround)
+					{
+						return true;
+					}
+				}
 			}
-			// 0x4fa50: a small unit is 32 high
-			if (from->height * 40 + 32 > 40 && fromPos.z + 1 < map.size.z &&
-			    map.getTile(Vec3<int>{toPos.x, toPos.y, toPos.z + 1})->solidGround)
+			if (a->position.x != b->position.x && a->position.y != b->position.y)
+			{
+				const auto floorHeight = [](Tile *t) { return (int)std::lround(t->height * 40); };
+				auto cornerX = map.getTile(Vec3<int>{b->position.x, a->position.y, a->position.z});
+				auto cornerY = map.getTile(Vec3<int>{a->position.x, b->position.y, a->position.z});
+				if (floorHeight(a) != floorHeight(b) || floorHeight(a) != floorHeight(cornerX) ||
+				    floorHeight(a) != floorHeight(cornerY))
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+		if (!large)
+		{
+			if (stepRefused(from, to))
 			{
 				return false;
 			}
 		}
-	}
-
-	// STEP 05.1: A diagonal step on one level needs the floors of all four tiles it cuts across
-	// to be the same height (TACP.EXE 0x4b770), so a unit can't cut a corner over a kerb or the
-	// edge of a stair
-	if (!large && !flying && fromPos.z == toPos.z && fromPos.x != toPos.x && fromPos.y != toPos.y)
-	{
-		const auto floorHeight = [](Tile *t) { return (int)std::lround(t->height * 40); };
-		auto cornerX = map.getTile(Vec3<int>{toPos.x, fromPos.y, fromPos.z});
-		auto cornerY = map.getTile(Vec3<int>{fromPos.x, toPos.y, fromPos.z});
-		if (floorHeight(from) != floorHeight(to) || floorHeight(from) != floorHeight(cornerX) ||
-		    floorHeight(from) != floorHeight(cornerY))
+		else
 		{
-			return false;
+			// The pairs are the footprint's tiles (offsets from its first tile, which is this
+			// position less one on each axis) with the tile each steps to. The original takes
+			// the two on the unit's first row or column for a straight step and three of the
+			// four for a diagonal one, whichever way it goes, so going south or east the pairs
+			// are not the leading edge
+			const int dx = toPos.x - fromPos.x;
+			const int dy = toPos.y - fromPos.y;
+			std::vector<Vec2<int>> cells;
+			if (dx == 0)
+			{
+				cells = {{0, 0}, {1, 0}};
+			}
+			else if (dy == 0)
+			{
+				cells = {{0, 0}, {0, 1}};
+			}
+			else if (dx > 0 && dy < 0) // north-east
+			{
+				cells = {{0, 0}, {1, 0}, {1, 1}};
+			}
+			else if (dx > 0) // south-east
+			{
+				cells = {{0, 0}, {1, 0}, {0, 1}};
+			}
+			else if (dy > 0) // south-west
+			{
+				cells = {{0, 0}, {0, 1}, {1, 1}};
+			}
+			else // north-west
+			{
+				cells = {{0, 0}, {1, 0}, {0, 1}};
+			}
+			for (auto &c : cells)
+			{
+				auto a = map.getTile(Vec3<int>{fromPos.x - 1 + c.x, fromPos.y - 1 + c.y, fromPos.z});
+				auto b = map.getTile(
+				    Vec3<int>{fromPos.x - 1 + c.x + dx, fromPos.y - 1 + c.y + dy, fromPos.z});
+				if (stepRefused(a, b))
+				{
+					return false;
+				}
+			}
 		}
 	}
 
