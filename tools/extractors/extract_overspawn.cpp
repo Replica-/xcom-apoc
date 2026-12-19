@@ -15,9 +15,11 @@ namespace OpenApoc
 
 // The Overspawn is vehicle entry 33 in UFO2P.EXE. Unlike the other vehicles it is drawn like a
 // battle unit: each frame is made of a shadow, a body and a lower body part (OVER-S, OVER-A and
-// OVER-B), listed in OVER-.UF. OVER-.AD picks an animation in OVER-.UA for each state and facing;
-// it only has four facings. State 3 is walking (10 frames) and state 4 is the arms-up attack
-// (6 frames) it uses while eating through scenery.
+// OVER-B), listed in OVER-.UF. OVER-.AD picks an animation in OVER-.UA for each state and facing
+// (8 columns, 0 north and clockwise). The original's draw routine (0x411d0) uses state 3 to walk
+// (10 frames) and state 5 to eat through scenery (6 frames), which have only the four straight
+// facings. A diagonal facing always shows state 0, 8 frames for each of the 8 facings, which
+// otherwise stands still. States 1, 2 and 4 aren't used in the city.
 namespace
 {
 const UString OVERSPAWN_ID = "VEHICLETYPE_OVERSPAWN";
@@ -28,10 +30,17 @@ const Vec2<int> OVERSPAWN_FRAME_SIZE = {168, 144};
 const std::vector<VehicleType::Direction> FACINGS = {
     VehicleType::Direction::N, VehicleType::Direction::E, VehicleType::Direction::S,
     VehicleType::Direction::W};
-// OVER-.AD columns for N, E, S, W
+const std::vector<VehicleType::Direction> DIAGONALS = {
+    VehicleType::Direction::NE, VehicleType::Direction::SE, VehicleType::Direction::SW,
+    VehicleType::Direction::NW};
+// OVER-.AD columns for N, E, S, W, and for NE, SE, SW, NW
 const int AD_COLUMNS[4] = {0, 2, 4, 6};
+const int AD_DIAGONAL_COLUMNS[4] = {1, 3, 5, 7};
+const int AD_STATE_STAND = 0;
 const int AD_STATE_WALK = 3;
-const int AD_STATE_EAT = 4;
+const int AD_STATE_EAT = 5;
+// The eating frames run 0 to 5 whatever the animation, also for a diagonal facing's standing one
+const int EATING_FRAMES = 6;
 
 std::vector<char> readFile(const UString &path)
 {
@@ -58,32 +67,40 @@ template <typename T> T readEntry(const std::vector<char> &data, size_t index)
 }
 
 // The OVER-.UF frames of each animation, in the order they are written to the RAW file:
-// walking N, E, S, W, then eating N, E, S, W
+// walking N, E, S, W, then eating N, E, S, W, then standing NE, SE, SW, NW
 std::vector<std::vector<int>> overspawnAnimations()
 {
 	auto ad = readFile("xcom3/ufodata/over-.ad");
 	auto ua = readFile("xcom3/ufodata/over-.ua");
 	std::vector<std::vector<int>> animations;
+	auto add = [&](int state, int column)
+	{
+		auto animation = readEntry<AnimationDataAD>(ad, state * 8 + column).offset;
+		auto entry = readEntry<AnimationDataUA>(ua, animation);
+		std::vector<int> frames;
+		for (int i = 0; i < entry.frame_count; i++)
+		{
+			int frame = entry.offset + i;
+			// The first frame of the walk south shows the creature lying down; the original
+			// draws the next one instead (0x412c0)
+			if (state == AD_STATE_WALK && column == 4 && i == 0 && entry.frame_count > 1)
+			{
+				frame++;
+			}
+			frames.push_back(frame);
+		}
+		animations.push_back(frames);
+	};
 	for (int state : {AD_STATE_WALK, AD_STATE_EAT})
 	{
 		for (int column : AD_COLUMNS)
 		{
-			auto animation = readEntry<AnimationDataAD>(ad, state * 8 + column).offset;
-			auto entry = readEntry<AnimationDataUA>(ua, animation);
-			std::vector<int> frames;
-			for (int i = 0; i < entry.frame_count; i++)
-			{
-				int frame = entry.offset + i;
-				// The first frame of the first walk shows the creature lying down, unlike the
-				// other three walks; use the next one
-				if (frame == 0 && entry.frame_count > 1)
-				{
-					frame = 1;
-				}
-				frames.push_back(frame);
-			}
-			animations.push_back(frames);
+			add(state, column);
 		}
+	}
+	for (int column : AD_DIAGONAL_COLUMNS)
+	{
+		add(AD_STATE_STAND, column);
 	}
 	return animations;
 }
@@ -177,22 +194,39 @@ void InitialGameStateExtractor::extractOverspawn(GameState &state) const
 	auto animations = overspawnAnimations();
 	for (size_t a = 0; a < animations.size(); a++)
 	{
-		auto facing = FACINGS[a % 4];
-		auto &sprites = a < 4 ? vehicle->walk_sprites[facing] : vehicle->eat_sprites[facing];
+		std::vector<sp<Image>> frames;
 		for (size_t f = 0; f < animations[a].size(); f++)
 		{
-			sprites.push_back(fw().data->loadImage(format("RAW:{0}:{1}:{2}:{3}", OVERSPAWN_RAW,
-			                                              OVERSPAWN_FRAME_SIZE.x,
-			                                              OVERSPAWN_FRAME_SIZE.y, index++),
-			                                       true));
+			frames.push_back(fw().data->loadImage(format("RAW:{0}:{1}:{2}:{3}", OVERSPAWN_RAW,
+			                                             OVERSPAWN_FRAME_SIZE.x,
+			                                             OVERSPAWN_FRAME_SIZE.y, index++),
+			                                      true));
+		}
+		if (a < 4)
+		{
+			vehicle->walk_sprites[FACINGS[a]] = frames;
+		}
+		else if (a < 8)
+		{
+			vehicle->eat_sprites[FACINGS[a - 4]] = frames;
+		}
+		else
+		{
+			// A diagonal facing walks and eats with its standing animation, eating only
+			// through its first 6 frames
+			auto facing = DIAGONALS[a - 8];
+			vehicle->walk_sprites[facing] = frames;
+			frames.resize(std::min<size_t>(frames.size(), EATING_FRAMES));
+			vehicle->eat_sprites[facing] = frames;
 		}
 	}
-	// Every direction shows the nearest of its four facings standing still
+	// Every direction shows the nearest of its eight facings standing still
 	using D = VehicleType::Direction;
 	const std::map<D, D> closestFacing = {
-	    {D::N, D::N},  {D::NNE, D::N}, {D::NE, D::E}, {D::NEE, D::E}, {D::E, D::E},  {D::SEE, D::E},
-	    {D::SE, D::S}, {D::SSE, D::S}, {D::S, D::S},  {D::SSW, D::S}, {D::SW, D::W}, {D::SWW, D::W},
-	    {D::W, D::W},  {D::NWW, D::W}, {D::NW, D::N}, {D::NNW, D::N}};
+	    {D::N, D::N}, {D::NNE, D::N}, {D::NE, D::NE}, {D::NEE, D::E},
+	    {D::E, D::E}, {D::SEE, D::E}, {D::SE, D::SE}, {D::SSE, D::S},
+	    {D::S, D::S}, {D::SSW, D::S}, {D::SW, D::SW}, {D::SWW, D::W},
+	    {D::W, D::W}, {D::NWW, D::W}, {D::NW, D::NW}, {D::NNW, D::N}};
 	for (auto &pair : closestFacing)
 	{
 		auto &walk = vehicle->walk_sprites[pair.second];

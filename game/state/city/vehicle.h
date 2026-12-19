@@ -534,12 +534,13 @@ class Vehicle : public StateObject<Vehicle>,
 	sp<Doodad> smokeDoodad;
 	std::list<sp<Image>>::iterator animationFrame;
 	int animationDelay = 0;
-	// The Overspawn: whether it is eating through scenery, its animation frame, and the ticks
-	// gathered towards its next animation frame and its next bite
+	// The Overspawn: whether it is eating through scenery, its animation frame, the ticks
+	// gathered towards its next eating frame or turn, and how far it is through its current
+	// tile step (0 to 1), which picks its walking frame
 	bool eating = false;
 	unsigned int overspawnFrame = 0;
 	unsigned int overspawnFrameTicks = 0;
-	unsigned int overspawnEatTicks = 0;
+	float overspawnStepProgress = 0.0f;
 	// The Overspawn's current image
 	sp<Image> getOverspawnImage() const;
 	// Puts an Overspawn on the street below this point

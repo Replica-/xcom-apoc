@@ -1654,11 +1654,24 @@ class OverspawnMover : public VehicleMover
 
 	// The street is at level 2 (level 1 is the ground block under it)
 	static constexpr int STREET_LEVEL = 2;
-	// The original checks once every 6 updates
-	static constexpr unsigned TICKS_PER_BITE = 6 * TICKS_MULTIPLIER;
-	static constexpr unsigned TICKS_PER_FRAME = 3 * TICKS_MULTIPLIER;
+	// Eating and turning move on half the game speed setting a frame (0x39ab0, 0x39a07), which
+	// is one step every 2 of the original's ticks
+	static constexpr unsigned TICKS_PER_STEP = 2 * TICKS_MULTIPLIER;
+	// The eating animation has 6 frames; after the last it checks its way again (0x39b13) and
+	// takes a bite if still blocked
+	static constexpr unsigned EATING_FRAMES = 6;
+	// The walking frame is the step's progress (0 to 0x180) / 39 (0x3102d), so a 10 frame
+	// cycle each tile step
+	static constexpr float WALKING_FRAMES_A_STEP = 384.0f / 39.0f;
 	// Only scenery below this level is ever eaten (0x41580)
 	static constexpr int MAX_EATEN_LEVEL = 10;
+
+	// The Overspawn faces one of 8 ways, 0 north and clockwise, as the original's +0x68
+	static int octant(float facing)
+	{
+		int index = (int)std::lround(facing / (M_PI / 4.0)) % 8;
+		return index < 0 ? index + 8 : index;
+	}
 
 	void update(GameState &state, unsigned int ticks) override
 	{
@@ -1687,33 +1700,75 @@ class OverspawnMover : public VehicleMover
 			goal = {vehicle.goalPosition.x, vehicle.goalPosition.y};
 		}
 		auto direction = glm::normalize(goal - position);
-		vehicle.facing = xyToFacing(direction);
-		vehicle.goalFacing = vehicle.facing;
 
-		auto blocking = findBlockingScenery(direction);
-		if (blocking)
-		{
-			if (!vehicle.eating)
-			{
-				vehicle.eating = true;
-				vehicle.overspawnFrame = 0;
-				vehicle.overspawnEatTicks = 0;
-			}
-			vehicle.velocity = {0.0f, 0.0f, 0.0f};
-			animate(ticks);
-			vehicle.overspawnEatTicks += ticks;
-			while (blocking && vehicle.overspawnEatTicks >= TICKS_PER_BITE)
-			{
-				vehicle.overspawnEatTicks -= TICKS_PER_BITE;
-				eat(state, blocking);
-				blocking = findBlockingScenery(direction);
-			}
-			return;
-		}
+		// While eating it stands and works through the eating frames; after the last it looks
+		// again and takes one bite if something is still in its way (0x39ab0, 0x41580)
 		if (vehicle.eating)
 		{
-			vehicle.eating = false;
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			vehicle.overspawnFrameTicks += ticks;
+			while (vehicle.eating && vehicle.overspawnFrameTicks >= TICKS_PER_STEP)
+			{
+				vehicle.overspawnFrameTicks -= TICKS_PER_STEP;
+				if (++vehicle.overspawnFrame < EATING_FRAMES)
+				{
+					continue;
+				}
+				vehicle.overspawnFrame = 0;
+				auto blocking = findBlockingScenery(direction);
+				if (blocking)
+				{
+					eat(state, blocking);
+				}
+				else
+				{
+					vehicle.eating = false;
+					vehicle.overspawnFrameTicks = 0;
+				}
+			}
+			if (vehicle.eating)
+			{
+				return;
+			}
+		}
+
+		// It turns on the spot, one eighth of a turn at a time, to face the way it walks next
+		// (0x3a75c, 0x39a07, 0x41c00), and doesn't move while turning
+		const int current = octant(vehicle.facing);
+		const int wanted = octant(xyToFacing(direction));
+		if (current != wanted)
+		{
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			// It shows the first walking frame, as at the start of the original's step
+			vehicle.overspawnStepProgress = 0.0f;
 			vehicle.overspawnFrame = 0;
+			vehicle.overspawnFrameTicks += ticks;
+			int facing = current;
+			while (facing != wanted && vehicle.overspawnFrameTicks >= TICKS_PER_STEP)
+			{
+				vehicle.overspawnFrameTicks -= TICKS_PER_STEP;
+				// The shorter way round; turning right round, it goes clockwise from a higher
+				// number and anticlockwise from a lower one, as the original does
+				const bool clockwise = facing > wanted ? facing - wanted >= 4 : wanted - facing < 4;
+				facing = clockwise ? (facing + 1) % 8 : (facing + 7) % 8;
+			}
+			vehicle.facing = (float)facing * (float)M_PI / 4.0f;
+			vehicle.goalFacing = vehicle.facing;
+			// An update that turns does nothing else (0x39a3c)
+			return;
+		}
+		vehicle.overspawnFrameTicks = 0;
+		vehicle.facing = (float)wanted * (float)M_PI / 4.0f;
+		vehicle.goalFacing = vehicle.facing;
+
+		if (findBlockingScenery(direction))
+		{
+			// Blocked: it starts eating, and takes its first bite after a full eating cycle
+			vehicle.eating = true;
+			vehicle.overspawnFrame = 0;
+			vehicle.overspawnFrameTicks = 0;
+			vehicle.velocity = {0.0f, 0.0f, 0.0f};
+			return;
 		}
 
 		// Walk: speed / (TICK_SCALE * VELOCITY_SCALE_CITY.x) tiles a tick, as other vehicles
@@ -1722,24 +1777,20 @@ class OverspawnMover : public VehicleMover
 		const float distance = glm::length(goal - position);
 		auto newPosition = step >= distance ? goal : position + direction * step;
 		vehicle.velocity = Vec3<float>{direction.x, direction.y, 0.0f} * speed;
+		// The original walks tile by tile, a diagonal step being one tile across each way, so
+		// a step's progress is the distance along the longer axis
+		const auto moved = newPosition - position;
+		vehicle.overspawnStepProgress += std::max(fabsf(moved.x), fabsf(moved.y));
+		vehicle.overspawnStepProgress -= floorf(vehicle.overspawnStepProgress);
+		vehicle.overspawnFrame =
+		    std::min(9u, (unsigned)(vehicle.overspawnStepProgress * WALKING_FRAMES_A_STEP));
 		vehicle.setPosition({newPosition.x, newPosition.y, vehicle.position.z});
-		animate(ticks);
 	}
 
 	// The middle of the creature's three tile high body standing at street level
 	static float bodyCentreZ() { return (float)STREET_LEVEL + 1.5f; }
 
   private:
-	void animate(unsigned int ticks)
-	{
-		vehicle.overspawnFrameTicks += ticks;
-		while (vehicle.overspawnFrameTicks >= TICKS_PER_FRAME)
-		{
-			vehicle.overspawnFrameTicks -= TICKS_PER_FRAME;
-			vehicle.overspawnFrame++;
-		}
-	}
-
 	bool pickDestination(GameState &state)
 	{
 		std::vector<StateRef<Building>> buildings;
@@ -1886,26 +1937,25 @@ sp<Vehicle> Vehicle::placeOverspawn(GameState &state, StateRef<City> city,
 
 sp<Image> Vehicle::getOverspawnImage() const
 {
-	static const VehicleType::Direction facings[4] = {
-	    VehicleType::Direction::N, VehicleType::Direction::E, VehicleType::Direction::S,
-	    VehicleType::Direction::W};
-	int index = (int)std::lround(facing / (M_PI / 2.0)) % 4;
+	// As the original draws it (UFO2P.EXE 0x411d0): the eating or walking frame for the way it
+	// faces, past the last frame showing the last. The diagonal ways have only the standing
+	// animation, which the extractor puts in both lists.
+	static const VehicleType::Direction facings[8] = {
+	    VehicleType::Direction::N,  VehicleType::Direction::NE, VehicleType::Direction::E,
+	    VehicleType::Direction::SE, VehicleType::Direction::S,  VehicleType::Direction::SW,
+	    VehicleType::Direction::W,  VehicleType::Direction::NW};
+	int index = (int)std::lround(facing / (M_PI / 4.0)) % 8;
 	if (index < 0)
 	{
-		index += 4;
+		index += 8;
 	}
-	const bool walking = velocity.x != 0.0f || velocity.y != 0.0f;
 	auto &sprites = eating ? type->eat_sprites : type->walk_sprites;
 	auto it = sprites.find(facings[index]);
 	if (it == sprites.end() || it->second.empty())
 	{
 		return nullptr;
 	}
-	if (!eating && !walking)
-	{
-		return it->second.front();
-	}
-	return it->second[overspawnFrame % it->second.size()];
+	return it->second[std::min<size_t>(overspawnFrame, it->second.size() - 1)];
 }
 
 VehicleMover::VehicleMover(Vehicle &v) : vehicle(v) {}

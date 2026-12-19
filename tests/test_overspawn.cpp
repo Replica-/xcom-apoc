@@ -131,16 +131,25 @@ int main(int argc, char **argv)
 	check(type->eatsScenery && type->type == VehicleType::Type::ATV && type->health == 1800 &&
 	          type->armour[VehicleType::ArmourDirection::Front] == 17 && type->top_speed == 4,
 	      "it walks, eats scenery, and has 1800 constitution, armour 17 and speed 4");
-	bool framesOk = type->walk_sprites.size() == 4 && type->eat_sprites.size() == 4;
-	for (auto &pair : type->walk_sprites)
+	using D = VehicleType::Direction;
+	bool framesOk = type->walk_sprites.size() == 8 && type->eat_sprites.size() == 8;
+	for (auto d : {D::N, D::E, D::S, D::W})
 	{
-		framesOk = framesOk && pair.second.size() == 10;
+		framesOk =
+		    framesOk && type->walk_sprites[d].size() == 10 && type->eat_sprites[d].size() == 6;
 	}
-	for (auto &pair : type->eat_sprites)
+	for (auto d : {D::NE, D::SE, D::SW, D::NW})
 	{
-		framesOk = framesOk && pair.second.size() == 6;
+		// UFO2P.EXE 0x411d0: a diagonal facing shows the 8 standing frames, also to eat
+		framesOk = framesOk && type->walk_sprites[d].size() == 8 &&
+		           type->eat_sprites[d].size() == 6 &&
+		           type->eat_sprites[d][0] == type->walk_sprites[d][0];
 	}
-	check(framesOk, "it has 10 walking and 6 eating frames for each of its 4 facings");
+	check(framesOk, "it has 10 walking and 6 eating frames facing straight, and 8 standing "
+	                "frames (6 to eat) facing diagonally");
+	check(type->walk_sprites[D::S][0]->path != type->eat_sprites[D::S][0]->path &&
+	          type->walk_sprites[D::S][0]->path.find(":0") == std::string::npos,
+	      "walking south starts on its second frame, not the one lying down");
 	{
 		auto image = std::dynamic_pointer_cast<PaletteImage>(
 		    fw.data->loadImage(type->walk_sprites[VehicleType::Direction::S][3]->path));
@@ -242,12 +251,30 @@ int main(int argc, char **argv)
 	bool sawWalking = false;
 	bool sawEating = false;
 	bool walkedAndAte = false;
-	for (int i = 0; i < 4000 && !walkedAndAte; i++)
+	// One update per eating frame, 2 of the original's ticks
+	const unsigned step = 2 * TICKS_MULTIPLIER;
+	int eatingFrom = -1;
+	int firstBite = -1;
+	bool wasEating = false;
+	int solidNow = solidBefore;
+	for (int i = 0; i < 40000 && !walkedAndAte; i++)
 	{
-		overspawn->update(*state, TICKS_PER_SECOND / 10);
+		overspawn->update(*state, step);
 		sawWalking = sawWalking || (overspawn->velocity.x > 0.0f && !overspawn->eating);
 		sawEating = sawEating || overspawn->eating;
-		walkedAndAte = solidTilesIn(city, *target) <= solidBefore - 3;
+		// It may stop first for something in the street; time the bite from when it last began
+		if (overspawn->eating && !wasEating && firstBite < 0)
+		{
+			eatingFrom = i;
+		}
+		wasEating = overspawn->eating;
+		const int solid = solidTilesIn(city, *target);
+		if (solid < solidNow && firstBite < 0)
+		{
+			firstBite = i;
+		}
+		solidNow = solid;
+		walkedAndAte = solid <= solidBefore - 3;
 	}
 	check(sawWalking && overspawn->position.x > startX + 2.0f,
 	      "it walks along the street towards its building");
@@ -256,10 +283,65 @@ int main(int argc, char **argv)
 	check(walkedAndAte, "it eats through the building's walls (" +
 	                        std::to_string(solidBefore - solidTilesIn(city, *target)) +
 	                        " tiles gone)");
+	// UFO2P.EXE 0x39ab0, 0x41580: 6 eating frames, one every 2 ticks, then a bite
+	check(eatingFrom >= 0 && firstBite - eatingFrom == 6,
+	      "its first bite comes after a whole eating cycle, 12 of the original's ticks (" +
+	          std::to_string((firstBite - eatingFrom) * 2) + ")");
 	check(overspawn->position.x > target->bounds.p0.x, "and walks on into the building as it eats");
 	check(target->owner->getRelationTo(state->getAliens()) < relationBefore,
 	      "the owner likes the aliens less for it");
 	check(state->totalScore.cityDamage < damageBefore, "it counts as damage to the city");
+
+	std::cout << "Turning and walking frames\n";
+	{
+		// Facing north, sent west along the street: it turns anticlockwise, one eighth of a turn
+		// every 2 of the original's ticks, without moving (0x39a07, 0x41c00)
+		auto walker = Vehicle::placeOverspawn(*state, cityRef, state->getAliens(),
+		                                      Vec2<float>{street.x - 3.0f, (float)street.y});
+		check(walker != nullptr, "another Overspawn can be placed");
+		if (walker)
+		{
+			walker->facing = 0.0f;
+			walker->goalPosition = {walker->position.x - 6.0f, walker->position.y,
+			                        walker->position.z};
+			const auto start = walker->position;
+			walker->update(*state, step);
+			auto image = walker->getOverspawnImage();
+			const bool firstTurn =
+			    fabsf(walker->facing - 7.0f * (float)M_PI / 4.0f) < 0.01f &&
+			    walker->position == start && image &&
+			    image->path == type->walk_sprites[VehicleType::Direction::NW][0]->path;
+			walker->update(*state, step);
+			const bool secondTurn = fabsf(walker->facing - 6.0f * (float)M_PI / 4.0f) < 0.01f &&
+			                        walker->position == start;
+			check(firstTurn && secondTurn,
+			      "it turns on the spot through north-west to west, showing the diagonal "
+			      "standing frame on the way");
+			// Walking, the frame follows the step: 10 frames a tile (0x3102d)
+			bool framesFollow = true;
+			for (int i = 0; i < 2000 && walker->position.x > start.x - 3.0f; i++)
+			{
+				walker->update(*state, TICKS_MULTIPLIER);
+				if (walker->eating)
+				{
+					continue;
+				}
+				const float walked = start.x - walker->position.x;
+				const int expected = std::min(9, (int)((walked - floorf(walked)) * 384.0f / 39.0f));
+				// Allow for rounding at a frame's edge, also from the last frame to the first
+				const int off = ((int)walker->overspawnFrame - expected + 10) % 10;
+				framesFollow = framesFollow && (off == 0 || off == 1 || off == 9);
+			}
+			image = walker->getOverspawnImage();
+			check(
+			    framesFollow && walker->position.x <= start.x - 3.0f && image &&
+			        image->path ==
+			            type->walk_sprites[VehicleType::Direction::W][walker->overspawnFrame]->path,
+			    "walking west, its frame is how far it is through the tile, a cycle a tile");
+			walker->die(*state, true);
+			state->cleanUpDeathNote();
+		}
+	}
 
 	std::cout << "Targeted by everyone\n";
 	{
