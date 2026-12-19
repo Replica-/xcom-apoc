@@ -2081,7 +2081,7 @@ void Battle::update(GameState &state, unsigned int ticks)
 
 	if (missionEndTimer > 0)
 	{
-		missionEndTimer++;
+		updateMissionEnd(state, ticks);
 		ticksWithoutAction = 0;
 		for (auto &p : participants)
 		{
@@ -2457,67 +2457,90 @@ void Battle::checkMissionEnd(GameState &state, bool retreated, bool forceReCheck
 		return;
 	}
 	loserHasRetreated = retreated;
-	auto civ = state.getCivilian();
-	auto player = state.getPlayer();
-	std::set<StateRef<Organisation>> orgsAlive;
-	for (auto &p : participants)
+	switch (getOutcome(state))
 	{
-		if (p == civ)
+		case 1:
+			playerWon = true;
+			missionEndTimer = endBeginTimer;
+			break;
+		case -1:
+			playerWon = false;
+			missionEndTimer = endBeginTimer;
+			break;
+		default:
+			missionEndTimer = 0;
+			break;
+	}
+}
+
+int Battle::getOutcome(GameState &state) const
+{
+	// TACP.EXE 0x23190: every conscious unit counts but the Multiworm egg, the Chrysalis and the
+	// base turret. One of the player's organisation keeps the battle going for the player; one
+	// of an organisation hostile to the player, either way round (0x21b30), for the enemy
+	auto player = state.getPlayer();
+	bool playerUp = false, hostileUp = false, playerOnMap = false;
+	for (auto &u : units)
+	{
+		auto &unit = *u.second;
+		if (unit.owner == player && !unit.isDead() && !unit.retreated)
+		{
+			playerOnMap = true;
+		}
+		if (!unit.isConscious() || !unit.agent->type->countsForBattleOutcome())
 		{
 			continue;
 		}
-		for (auto &u : units)
+		if (unit.owner == player)
 		{
-			if (u.second->owner == p && u.second->isConscious())
-			{
-				bool normalUnit = false;
-				for (auto &mst : u.second->agent->type->bodyType->allowed_movement_states)
-				{
-					switch (mst)
-					{
-						case OpenApoc::MovementState::Normal:
-						case OpenApoc::MovementState::Running:
-						case OpenApoc::MovementState::Strafing:
-						case OpenApoc::MovementState::Reverse:
-						case OpenApoc::MovementState::Brainsuck:
-							normalUnit = true;
-							break;
-						default:
-							break;
-					}
-					if (normalUnit)
-						break;
-				}
+			playerUp = true;
+		}
+		else if (player->isRelatedTo(unit.owner) == Organisation::Relation::Hostile ||
+		         unit.owner->isRelatedTo(player) == Organisation::Relation::Hostile)
+		{
+			hostileUp = true;
+		}
+	}
+	if (playerUp)
+	{
+		return hostileUp ? 0 : 1;
+	}
+	if (hostileUp)
+	{
+		return -1;
+	}
+	// With no one up on either side the original lets the battle go on until someone gets up.
+	// OpenApoc's own rule: with none of the player's units left on the map, nobody will
+	return playerOnMap ? 0 : -1;
+}
 
-				if (normalUnit)
-				{
-					orgsAlive.insert(p);
-					break;
-				}
-			}
-		}
-	}
-	if (orgsAlive.find(player) == orgsAlive.end())
+void Battle::updateMissionEnd(GameState &state, unsigned int ticks)
+{
+	if (missionEndTimer == 0 || missionEndTimer > TICKS_END_MISSION)
 	{
-		playerWon = false;
-		missionEndTimer = endBeginTimer;
+		return;
 	}
-	else
+	// TACP.EXE 0x11cd0: the countdown starts once no shots or explosions are left, runs 50 of
+	// the original's ticks, and when they are gone again the outcome is decided once more. If
+	// the battle is no longer decided it goes on
+	bool quiet = projectiles.empty() && explosions.empty();
+	if (missionEndTimer == 1 && !quiet)
 	{
-		playerWon = true;
-		missionEndTimer = endBeginTimer;
-		for (auto &org : orgsAlive)
-		{
-			if (org == player)
-			{
-				continue;
-			}
-			if (player->isRelatedTo(org) == Organisation::Relation::Hostile)
-			{
-				missionEndTimer = 0;
-				break;
-			}
-		}
+		return;
+	}
+	if (missionEndTimer < TICKS_END_MISSION)
+	{
+		missionEndTimer = std::min(TICKS_END_MISSION, missionEndTimer + ticks);
+		return;
+	}
+	if (!quiet)
+	{
+		return;
+	}
+	checkMissionEnd(state, loserHasRetreated, true);
+	if (missionEndTimer > 0)
+	{
+		missionEndTimer = TICKS_END_MISSION + 1;
 	}
 }
 
@@ -3038,26 +3061,29 @@ void Battle::finishBattle(GameState &state)
 		}
 	}
 
-	// Process MCed units
+	// Units under mind control: the original (TACP.EXE 0x88210, from 0xb20b4) knocks each one out
+	// (stun = health + 1) and gives it back to its own side, then decides the outcome again
+	// (0xb20ca). So an alien the player controls is captured alive, and an agent the aliens
+	// control comes back knocked out
+	bool released = false;
 	for (auto &u : state.current_battle->units)
 	{
 		if (u.second->owner != u.second->agent->owner)
 		{
-			if (u.second->owner == player)
+			if (!u.second->isDead())
 			{
-				// mind control by player = capped alive
-				u.second->stunDamage = 9001;
-			}
-			else
-			{
-				// mind control by someone else = MIA
-				u.second->agent->modified_stats.health = -1;
-				if (u.second->agent->owner == player)
-				{
-					state.current_battle->score.casualtyPenalty -= u.second->agent->getScore();
-				}
+				u.second->stunDamage = u.second->agent->getHealth() + 1;
+				released = true;
 			}
 			u.second->owner = u.second->agent->owner;
+		}
+	}
+	if (released)
+	{
+		auto outcome = state.current_battle->getOutcome(state);
+		if (outcome != 0)
+		{
+			state.current_battle->playerWon = outcome > 0;
 		}
 	}
 

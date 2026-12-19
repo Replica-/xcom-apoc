@@ -217,6 +217,16 @@ class AgentType : public StateObject<AgentType>
 		       id == "AGENTTYPE_X-COM_BASE_TURRET_DISRUPTOR";
 	}
 
+	// Units of these types don't count when the original decides a battle's outcome
+	// (TACP.EXE 0x23190 skips battle types 1, 5 and 21: the Multiworm egg, the Chrysalis and
+	// the base turret; the Queenspawn counts)
+	bool countsForBattleOutcome() const
+	{
+		return id != "AGENTTYPE_MULTIWORM_EGG" && id != "AGENTTYPE_CHRYSALIS" &&
+		       id != "AGENTTYPE_X-COM_BASE_TURRET_LASER" &&
+		       id != "AGENTTYPE_X-COM_BASE_TURRET_DISRUPTOR";
+	}
+
 	int infiltrationSpeed = 0;
 	int growthChance = 0;
 	std::list<std::pair<int, std::pair<StateRef<AgentType>, int>>> growthOptions;

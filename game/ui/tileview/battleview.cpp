@@ -64,7 +64,6 @@ static const std::vector<UString> HIDDEN_BACKGROUNDS = {
 };
 static const int TICKS_TRY_END_TURN = TICKS_PER_SECOND;
 static const int TICKS_HIDE_DISPLAY = TICKS_PER_SECOND;
-static const int TICKS_END_MISSION = TICKS_PER_TURN;
 static const std::set<BodyPart> bodyParts{BodyPart::Body, BodyPart::Helmet, BodyPart::LeftArm,
                                           BodyPart::Legs, BodyPart::RightArm};
 
@@ -1789,7 +1788,7 @@ void BattleView::update()
 	// Store screen center for serialisation
 	battle.battleViewScreenCenter = centerPos;
 
-	if (battle.missionEndTimer > TICKS_END_MISSION)
+	if (battle.missionEndTimer > Battle::TICKS_END_MISSION)
 	{
 		UString message;
 		if (battle.playerWon || battle.buildingDisabled)

@@ -301,11 +301,36 @@ Counts are approximate. The types are:
     - #588 (clicking through agents on the equipment screen after a raid on Megapol): `tests/test_aequip_after_raid.cpp` plays a minute of raid, ends it, sends the craft off with its agents aboard (living or dead) and clicks through all 10 soldiers 4 times on the equipment screen in a hidden window: no crash.
   - Fixed #1736 (not a crash): the battle didn't end when the last enemies were all under X-COM's mind control.
     - In the original, starting a mind control, its end, and a Brainsucker's takeover all go through one side change (TACP.EXE 0x6c2c0). It sets the unit's organisation (+0x20) and controller (+0x24) to the controller's, then works out the battle's outcome again at once (0x23190, read back at 0x6c710). A victory or defeat it finds ends the battle (0xe4c20 = 3 or 2).
-    - The outcome counts every unit that is conscious (health above 0 and above stun), except unit types 1, 5 and 21 (21 is a base turret). A unit of X-COM's organisation keeps the battle going for X-COM. So does a unit of an organisation hostile to X-COM either way round (0x21b30). Victory needs X-COM's unit and no hostile, and defeat needs a hostile and no X-COM unit. Any other mix leaves the battle running.
-    - Once the battle has ended, a control that runs out doesn't give the unit back (0x880a0 skips it while 0xe4c20 is set). So the unit finishes the battle on X-COM's side, and OpenApoc already counts it as captured alive.
-    - OpenApoc gave a controlled unit to its controller as the original does, but only checked for the end of a battle on deaths, units being knocked out or getting up, and retreats. `BattleUnit::changeOwner` now checks too, and `stopAttackPsi` keeps the control once the battle is decided (the mission end timer is running).
-    - `test_battle_ai`'s "mind control" scenario controls the last alien of a UFO battle: the player wins at once, and the alien stays under control when the control ends. A control that ends before the battle is decided gives the alien back, and the battle goes on.
-    - Not changed: OpenApoc's own test of who counts (by movement states rather than unit types). Also, a unit getting up can still undo a decided battle in OpenApoc, while the original's end stays set once found.
+    - **Who counts** (0x23190): every unit that is conscious (health above 0 and above stun), except battle types 1, 5 and 21: the Multiworm egg, the Chrysalis and the base turret. The Queenspawn (12) counts, so a live Queenspawn keeps a battle going.
+      - A unit of X-COM's organisation keeps the battle going for X-COM. So does a unit of an organisation hostile to X-COM, either way round (0x21b30), for the enemy. That includes civilians if they are hostile.
+      - Victory needs one of X-COM's units up and no hostile. Defeat needs a hostile up and none of X-COM's units. Any other mix leaves the battle running, including no one up on either side, until someone gets up.
+    - **The countdown** (0x11cd0, run each frame from 0x10f53 while the end flag 0xe4c20 is set): it starts once no shots (0x12241c) or explosions (0x127d90) are left and a command queue (0x1b8e40) is empty. It then counts 50 frames, the original's ticks at normal speed (about 1.4 s), and waits for those things to be gone again. Then it works out the outcome once more. If the battle is no longer decided, it clears the flag and play goes on (0x11d6f). Otherwise the battle ends.
+    - **While the end is pending**, a control that runs out isn't given back (0x880a0 skips it while 0xe4c20 is set).
+    - **At the end** (0x88210, called from 0xb20b4): every unit under control is knocked out (stun = health + 1, 0x88247) and given back to its own side. Then the outcome is worked out again (0xb20ca). So an alien X-COM controls is captured alive, and an agent the aliens control comes home knocked out instead of being lost.
+    - **OpenApoc before:** a controlled unit went to its controller as in the original. But the end of a battle was only checked on deaths, units being knocked out or getting up, and retreats, never on a side change. The rest differed too:
+      - who counted was decided by movement states, which left out immobile units such as the Queenspawn but kept the turrets;
+      - civilians never counted;
+      - no one up on X-COM's side was always a defeat;
+      - the battle ended 4 seconds after being decided, with no wait for shots or explosions and no final check;
+      - at the end, an alien under X-COM's control was captured, and an agent under the aliens' control was lost, with its score taken as a casualty.
+    - **Now:**
+      - `BattleUnit::changeOwner` checks for the end of a battle.
+      - `stopAttackPsi` keeps a control while the end is pending.
+      - `Battle::getOutcome` follows 0x23190 (`AgentType::countsForBattleOutcome` for the types).
+      - `Battle::updateMissionEnd` runs the countdown (`Battle::TICKS_END_MISSION`, 50 × 4 ticks) and the final check.
+      - `finishBattle` knocks out and hands back controlled units, then decides the outcome again.
+    - `test_battle_ai`'s "mind control" scenario controls the last alien of a UFO battle and checks each step:
+      - the player wins at once;
+      - the alien stays under control when the control ends;
+      - the battle ends 200 ticks later;
+      - an alien hostile again when the countdown runs out calls the end off;
+      - a control that ends before the battle is decided gives the alien back.
+    - Not ported or not checked:
+      - The command queue the countdown also waits for (0x1b8e40) isn't known, so OpenApoc waits only for projectiles and explosions.
+      - The alien dimension's exception (0x23150: in mission type 2, aliens whose type has a flag at 0x1361cc don't count), and a special case for one mission kind (0x1ed2f4 = 1 = 0x1ed2cc, 0x25590).
+      - With none of X-COM's units left on the map (all dead or gone), OpenApoc still calls it a defeat, since nobody can get up.
+      - What the original does with knocked-out agents after a defeat; OpenApoc brings them home.
+      - The final check after the countdown keeps the outcome it finds; the original's end screen uses the flag set when the battle was first decided.
 
 ### Base, research, equipment (~22)
 - Fixed: alien containment capacity is enforced (#369). As in the original, when specimens arrive and containment is over capacity, the game pauses and the player must destroy specimens before carrying on (`CityView`, `AlienContainmentScreen`). #1203, showing which aliens are researched on that screen, is a request for something the original doesn't have.
@@ -626,7 +651,10 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - It runs once a tick, the original's frame at the normal speed. The place in the round isn't saved with the game.
   - OpenApoc has no readied state for a Mind Bender, so there's no command 17.
   - The weapons counted are those in the target's hands now, not as its side last saw them. A weapon counts with a loaded clip or its own payload, as in 0x9bca0.
-  - This note used to say that a controlled unit keeps its organisation in the original. It doesn't: the original also gives it to the controller's organisation (0x6c2c0, see #1736 under Battlescape crashes). `UnitAIPsi` always counts the unit the attacker is controlling as a target. Not checked: whether the original's choice drops that unit, since its organisation is no longer hostile to the attacker.
+  - This note used to say that a controlled unit keeps its organisation in the original. It doesn't: the original also gives it to the controller's organisation (0x6c2c0, see #1736 under Battlescape crashes). `UnitAIPsi` always counts the unit the attacker is controlling as a target.
+    - The original's choice goes by each unit's original side. It copies every unit's organisation into a table (0x3097b0), then puts back the saved organisation (+0xe of the attack record) for each unit under control (0x9204c).
+    - So a unit under control stays an enemy to the side it was taken from. An alien X-COM controls is still one of the aliens' own to their choice.
+    - Units of its own side get a branch of their own (0x922bf onwards, a jump table of actions 1 to 4 at 0x91ea4), which hasn't been read. `UnitAIPsi` goes by current owners and scores its own side 0. Not ported.
   - Psimorphs and Micronoid Aggregates have a built-in Mind Bender, so they're the aliens this drives.
 - `test_battle_ai`'s "psi" scenario checks the factors, that an alien given a Mind Bender makes no attack on the player's turn, picks control on an armed agent its side sees, makes it at once in real time and keeps it up rather than starting another.
 

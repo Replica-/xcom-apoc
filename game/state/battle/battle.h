@@ -270,6 +270,13 @@ class Battle : public std::enable_shared_from_this<Battle>
 	int killStrandedUnits(GameState &state, StateRef<Organisation> org, bool preview = false);
 	void abortMission(GameState &state);
 	void checkMissionEnd(GameState &state, bool retreated, bool forceReCheck = false);
+	// The original's outcome (TACP.EXE 0x23190): 1 if the player has won, -1 if lost, 0 if the
+	// battle goes on
+	int getOutcome(GameState &state) const;
+	// Once the outcome is decided, the original waits until no shots or explosions are left,
+	// then 50 of its ticks, and decides again before it ends the battle (TACP.EXE 0x11cd0)
+	static const unsigned TICKS_END_MISSION = 50 * TICKS_MULTIPLIER;
+	void updateMissionEnd(GameState &state, unsigned int ticks);
 	void checkIfBuildingDisabled(GameState &state);
 	bool tryDisableBuilding();
 	void refreshLeadershipBonus(StateRef<Organisation> org);

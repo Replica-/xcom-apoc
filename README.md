@@ -133,7 +133,11 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 * **Stairs:** a unit can no longer step off the top of a staircase on to the ground under the upper flight or landing, or back up (#1352, #1465, #502). Steps within a level follow the original's rule: a rise of more than 21/40 is refused, and so is a drop of more than that where the head would hit a floor above.
 * **Steps:** a diagonal step needs the floors of all four tiles it cuts across to be level, so units no longer cut corners over kerbs and the edges of stairs. Large units check each pair of tiles of their footprint, flying units keep to the same step rules within a level (and go up or down a level for a bigger step), and a walker stepping off a gravlift can't drop more than 21/40, all as in the original.
 * **Fixes:** several battle crashes, units getting stuck, a destroyed turret's gun turning up in base stores, and falling map parts skipping floors and leaving the map (#782).
-* **Mind control ends a battle:** taking control of the last enemy wins the battle at once, as in the original, and the controlled unit stays yours to the end (#1736).
+* **How a battle ends:** as in the original (#1736):
+  * Taking control of the last enemy wins the battle, and the controlled unit stays yours to the end.
+  * A live Queenspawn keeps the fight going, while eggs, Chrysalises and base turrets don't count.
+  * A decided battle ends about 1.4 seconds after the last shot and explosion are over, instead of 4 seconds. It goes on if an enemy is back on its feet by then.
+  * At the end, every unit under mind control is knocked out and returns to its own side. So a controlled alien is captured alive, and an agent the aliens controlled comes home knocked out instead of being lost.
 
 **Controls and window** (conveniences, not from the original):
 * **Zoom:** the mouse wheel zooms the city map in and out around the mouse, from half size to three times. In battle the wheel changes which floors are shown, and Ctrl and the wheel zoom (the wheel alone zooms if the "vertical scroll" option is off).

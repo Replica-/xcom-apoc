@@ -1342,6 +1342,14 @@ bool runHeldItems(const UString &typeId, HeldItemCounts &counts, bool checkRule)
 }
 
 bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien);
+// Moves a unit to another side without the events a side change sets off
+void setOwner(Battle &battle, sp<BattleUnit> unit, StateRef<Organisation> org)
+{
+	unit->removeFromSquad(battle);
+	unit->owner = org;
+	unit->assignToSquad(battle);
+}
+
 bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                     sp<BattleUnit> alien);
 
@@ -1769,6 +1777,37 @@ bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 	agent->stopAttackPsi(*state);
 	check(alien->owner == state->getPlayer() && battle->missionEndTimer > 0,
 	      "once decided, the alien stays under control and the battle still ends");
+
+	// The countdown (TACP.EXE 0x11cd0): 50 of the original's ticks with no shots or explosions
+	agent->aiList.aiList.clear();
+	unsigned ticks = 0;
+	while (battle->missionEndTimer <= Battle::TICKS_END_MISSION && ticks < 2000)
+	{
+		state->update(1);
+		ticks++;
+	}
+	printf("    the battle ended after %u ticks\n", ticks);
+	check(battle->missionEndTimer > Battle::TICKS_END_MISSION && battle->playerWon &&
+	          ticks >= Battle::TICKS_END_MISSION - 1 && ticks <= Battle::TICKS_END_MISSION + 1,
+	      "it ends 50 of the original's ticks after it was decided, a victory");
+
+	// If an enemy is up again when the countdown runs out, the battle goes on
+	battle->missionEndTimer = 0;
+	battle->checkMissionEnd(*state, false, true);
+	setOwner(*battle, alien, state->getAliens());
+	ticks = 0;
+	while (battle->missionEndTimer > 0 && ticks < 2000)
+	{
+		state->update(1);
+		ticks++;
+	}
+	check(battle->missionEndTimer == 0 && ticks >= Battle::TICKS_END_MISSION - 1 &&
+	          ticks <= Battle::TICKS_END_MISSION + 1,
+	      "with a hostile up again when the countdown runs out, the battle goes on");
+	setOwner(*battle, alien, state->getPlayer());
+	check(battle->getOutcome(*state) == 1, "with the alien the player's again, the player wins");
+	setOwner(*battle, alien, state->getAliens());
+	check(battle->getOutcome(*state) == 0, "with the alien hostile and up, the battle goes on");
 
 	// Before the battle is decided, ending the control gives the alien back and the battle
 	// goes on
