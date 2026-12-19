@@ -2012,6 +2012,130 @@ bool runSoak(const UString &typeId, bool turnBased)
 	       shots[0], deaths[0], turns[0], moved[0], shots[1], deaths[1], turns[1], moved[1]);
 	return true;
 }
+
+// #589: the game crashed when an agent was told to turn (a right-click, BattleView::orderTurn)
+// during a raid, with other agents moving and the building's guards running about. A real-time
+// raid on the first building of the given organisation, with its guards hostile and everyone's
+// AI on; every half second one of the player's agents is told to turn to a random tile on its
+// level, sometimes while moving, and others are sent somewhere.
+bool runRaidOrders(const UString &orgId, int seconds)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return true;
+	}
+	if (getenv("SOAK_SEED"))
+	{
+		state->rng.seed(strtoull(getenv("SOAK_SEED"), nullptr, 10));
+	}
+	StateRef<Organisation> org{state.get(), orgId};
+	StateRef<Building> building;
+	for (auto &b : state->current_city->buildings)
+	{
+		if (b->owner == org && b->battle_map)
+		{
+			building = {state.get(), b};
+			break;
+		}
+	}
+	if (!building)
+	{
+		check(false, ("found a building of " + orgId).c_str());
+		return true;
+	}
+	org->current_relations[state->getPlayer()] = -100.0f;
+	state->getPlayer()->current_relations[org] = -100.0f;
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, org, playerAgents, nullptr, nullptr, nullptr, playerCraft,
+	                    building);
+	if (!state->current_battle)
+	{
+		check(false, ("a raid starts at " + building.id).c_str());
+		return true;
+	}
+	auto battle = state->current_battle;
+	battle->setMode(Battle::Mode::RealTime);
+	Battle::enterBattle(*state);
+	std::vector<sp<BattleUnit>> agents;
+	int others = 0;
+	for (auto &u : battle->units)
+	{
+		if (u.second->owner == state->getPlayer())
+		{
+			agents.push_back(u.second);
+		}
+		else
+		{
+			others++;
+		}
+	}
+	printf("raid on %s: %d agents, %d others\n", building.id.c_str(), (int)agents.size(), others);
+	auto &map = *battle->map;
+	int turnOrders = 0, turnsTaken = 0, moveOrders = 0;
+	for (int i = 0; i < seconds * 8; i++)
+	{
+		if (i % 4 == 0)
+		{
+			std::vector<sp<BattleUnit>> alive;
+			for (auto &a : agents)
+			{
+				if (a->isConscious() && !a->retreated && a->tileObject)
+				{
+					alive.push_back(a);
+				}
+			}
+			if (alive.empty())
+			{
+				printf("    no agents left after %d s\n", i / 8);
+				break;
+			}
+			auto turner = alive[randBoundsExclusive(state->rng, 0, (int)alive.size())];
+			Vec3<int> target = {randBoundsExclusive(state->rng, 0, map.size.x),
+			                    randBoundsExclusive(state->rng, 0, map.size.y),
+			                    (int)turner->position.z};
+			turnOrders++;
+			turnsTaken += turner->setMission(*state, BattleUnitMission::turn(*turner, target)) ? 1 : 0;
+			if (i % 12 == 0)
+			{
+				auto mover = alive[randBoundsExclusive(state->rng, 0, (int)alive.size())];
+				Vec3<int> goal = {randBoundsExclusive(state->rng, 0, map.size.x),
+				                  randBoundsExclusive(state->rng, 0, map.size.y),
+				                  randBoundsExclusive(state->rng, 0, map.size.z)};
+				moveOrders++;
+				mover->setMission(*state, BattleUnitMission::gotoLocation(*mover, goal));
+			}
+		}
+		state->update(TICKS_PER_SECOND / 8);
+	}
+	int down = 0;
+	for (auto &a : agents)
+	{
+		down += a->isConscious() ? 0 : 1;
+	}
+	printf("    %d turn orders (%d taken), %d move orders; %d agents down\n", turnOrders,
+	       turnsTaken, moveOrders, down);
+	check(turnOrders > 0, "the raid runs with turn orders and no crash");
+	return true;
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -2040,6 +2164,13 @@ int main(int argc, char **argv)
 				ufoTypes.push_back(t.first);
 			}
 		}
+	}
+	if (getenv("RAID_ORDERS"))
+	{
+		int seconds = getenv("SOAK_SECONDS") ? atoi(getenv("SOAK_SECONDS")) : 120;
+		runRaidOrders(getenv("RAID_ORDERS"), seconds);
+		printf("%d failures\n", failures);
+		return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 	}
 	if (getenv("SOAK"))
 	{

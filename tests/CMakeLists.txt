@@ -216,6 +216,28 @@ add_test(NAME ${TEST} COMMAND ${TEST}
 		${CMAKE_SOURCE_DIR}/data/mods/base/base_gamestate
 		--Framework.CD=${CD_PATH} --Framework.Data=${CMAKE_SOURCE_DIR}/data)
 
+# test_aequip_after_raid clicks through agents on the equipment screen after a raid (#588); it
+# needs a window (OPENAPOC_HIDDEN_WINDOW=1), so it is run by hand
+set(TEST test_aequip_after_raid)
+add_executable(${TEST} ${TEST}.cpp)
+if(MINGW)
+	find_package(SDL2 CONFIG REQUIRED)
+	target_link_libraries(${TEST} SDL2::SDL2main SDL2::SDL2)
+endif()
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_Forms
+		OpenApoc_GameState OpenApoc_GameUI)
+
+# test_projectile_save saves and loads with shots in flight in the alien dimension (#1307, #1106)
+set(TEST test_projectile_save)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework
+		OpenApoc_GameState)
+target_compile_definitions(${TEST} PRIVATE -DUNIT_TEST)
+add_test(NAME ${TEST} COMMAND ${TEST}
+		${CMAKE_SOURCE_DIR}/data/mods/base/data/submods/org.openapoc.base/difficulty0
+		${CMAKE_SOURCE_DIR}/data/mods/base/base_gamestate ${CMAKE_BINARY_DIR}
+		--Framework.CD=${CD_PATH} --Framework.Data=${CMAKE_SOURCE_DIR}/data)
+
 # The original's battle AI (duck and pop from cover) in a real battle; needs the full game data,
 # so it is run by hand.
 set(TEST test_battle_ai)
