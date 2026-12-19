@@ -1395,6 +1395,12 @@ void BattleUnit::stopAttackPsi(GameState &state)
 			{
 				break;
 			}
+			// Once the battle is decided, the original keeps the unit under control
+			// (TACP.EXE 0x880a0), so it ends the battle on the controller's side
+			if (state.current_battle->missionEndTimer > 0)
+			{
+				break;
+			}
 			psiTarget->changeOwner(state, psiTarget->agent->owner);
 			psiTarget->sendAgentEvent(state, GameEventType::AgentPsiOver, true);
 			break;
@@ -1427,6 +1433,9 @@ void BattleUnit::changeOwner(GameState &state, StateRef<Organisation> newOwner)
 	owner = newOwner;
 	assignToSquad(*state.current_battle);
 	refreshUnitVisibilityAndVision(state);
+	// The original's side change (TACP.EXE 0x6c2c0, for mind control, its end and a
+	// Brainsucker's takeover) decides the battle's outcome again at once (#1736)
+	state.current_battle->checkMissionEnd(state, false, true);
 }
 
 void BattleUnit::setReserveShotMode(GameState &state, ReserveShotMode mode)

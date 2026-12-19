@@ -1342,6 +1342,8 @@ bool runHeldItems(const UString &typeId, HeldItemCounts &counts, bool checkRule)
 }
 
 bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien);
+bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                    sp<BattleUnit> alien);
 
 bool runUfo(const UString &typeId, int scenario)
 {
@@ -1436,6 +1438,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 9)
 	{
 		return runHazards(state, battle, agent, alien);
+	}
+	if (scenario == 10)
+	{
+		return runMindControl(state, battle, agent, alien);
 	}
 	if (scenario == 6)
 	{
@@ -1671,6 +1677,112 @@ bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<Bat
 	{
 		printf("    the attack failed its roll\n");
 	}
+	return true;
+}
+
+// Taking control of the last enemy ends the battle (#1736). The original's side change
+// (TACP.EXE 0x6c2c0) decides the outcome again at once, and once the battle is decided a
+// control that runs out isn't given back (0x880a0)
+bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                    sp<BattleUnit> alien)
+{
+	StateRef<AEquipmentType> benderType;
+	for (auto &t : state->agent_equipment)
+	{
+		if (t.second->type == AEquipmentType::Type::MindBender)
+		{
+			benderType = {state.get(), t.first};
+			break;
+		}
+	}
+	if (!benderType)
+	{
+		check(false, "the game has a Mind Bender");
+		return true;
+	}
+	// Face to face four tiles apart in the open, the agent holding a Mind Bender
+	auto &map = *battle->map;
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	bool placed = false;
+	for (int z = 0; z < map.size.z && !placed; z++)
+	{
+		for (int y = 0; y < map.size.y && !placed; y++)
+		{
+			for (int x = 0; x < map.size.x && !placed; x++)
+			{
+				Vec3<int> p{x, y, z};
+				for (auto d : dirs)
+				{
+					Vec3<int> q = p + Vec3<int>{d.x * 4, d.y * 4, 0};
+					if (!freeTile(*battle, p) || !freeTile(*battle, q))
+					{
+						continue;
+					}
+					place(*state, *battle, agent, p, d);
+					place(*state, *battle, alien, q, {-d.x, -d.y});
+					if (sees(*state, *alien, agent) && sees(*state, *agent, alien))
+					{
+						placed = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if (!placed)
+	{
+		printf("    no open line here\n");
+		return false;
+	}
+	if (auto held = agent->agent->getFirstItemInSlot(EquipmentSlotType::RightHand))
+	{
+		agent->agent->removeEquipment(*state, held);
+	}
+	if (!agent->agent->addEquipmentByType(*state, benderType, EquipmentSlotType::RightHand, true))
+	{
+		check(false, "the agent takes a Mind Bender in its right hand");
+		return true;
+	}
+
+	StateRef<BattleUnit> alienRef{state.get(), alien->id};
+	battle->checkMissionEnd(*state, false, true);
+	check(battle->missionEndTimer == 0, "with a hostile alien up, the battle goes on");
+
+	agent->agent->modified_stats.psi_attack = 100;
+	alien->agent->modified_stats.psi_defence = 1;
+	bool controlled = false;
+	for (int i = 0; i < 20 && !controlled; i++)
+	{
+		agent->agent->modified_stats.psi_energy = 100;
+		controlled = agent->startAttackPsi(*state, alienRef, PsiStatus::Control, benderType);
+	}
+	if (!controlled)
+	{
+		check(false, "the agent takes control of the alien");
+		return true;
+	}
+	check(alien->owner == state->getPlayer(), "the alien is under the player's control");
+	check(battle->missionEndTimer > 0 && battle->playerWon,
+	      "with the last enemy controlled, the player has won at once");
+
+	// The control runs out after the battle is decided: the alien stays the player's
+	agent->stopAttackPsi(*state);
+	check(alien->owner == state->getPlayer() && battle->missionEndTimer > 0,
+	      "once decided, the alien stays under control and the battle still ends");
+
+	// Before the battle is decided, ending the control gives the alien back and the battle
+	// goes on
+	battle->missionEndTimer = 0;
+	controlled = false;
+	for (int i = 0; i < 20 && !controlled; i++)
+	{
+		agent->agent->modified_stats.psi_energy = 100;
+		controlled = agent->startAttackPsi(*state, alienRef, PsiStatus::Control, benderType);
+	}
+	battle->missionEndTimer = 0;
+	agent->stopAttackPsi(*state);
+	check(controlled && alien->owner == state->getAliens() && battle->missionEndTimer == 0,
+	      "a control that ends earlier gives the alien back, and the battle goes on");
 	return true;
 }
 
@@ -2193,8 +2305,9 @@ int main(int argc, char **argv)
 	                       "turn-based: the computer's units on their turn",
 	                       "facing: an idle unit turns to the threat",
 	                       "psi: the computer's units attack with a Mind Bender",
-	                       "hazards: escaping fire, and small turns not made"};
-	const int scenarios = 10;
+	                       "hazards: escaping fire, and small turns not made",
+	                       "mind control: controlling the last enemy ends the battle"};
+	const int scenarios = 11;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)
