@@ -455,13 +455,14 @@ void Tile::updateBattlescapeParameters()
 	}
 }
 
-bool Tile::updateVisionBlockage(int value)
+bool Tile::updateVisionBlockage(int value, int sightHazard)
 {
-	if (visionBlockValue == value)
+	if (visionBlockValue == value && sightHazardCost == sightHazard)
 	{
 		return false;
 	}
 	visionBlockValue = value;
+	sightHazardCost = sightHazard;
 	return true;
 }
 

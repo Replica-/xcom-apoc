@@ -186,6 +186,7 @@ set (GAMESTATE_HEADER_FILES
 	stateobject.h
 
 	tilemap/collision.h
+	tilemap/sightline.h
 	tilemap/tile.h
 	tilemap/tilemap.h
 	tilemap/tileobject.h

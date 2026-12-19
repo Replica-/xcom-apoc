@@ -1045,6 +1045,96 @@ bool runLineOfFire(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	return any;
 }
 
+// The battle's outcome in the alien dimension (TACP.EXE 0x23150): an alien standing in a block that
+// spawns the enemy doesn't count against the player
+bool runAlienDimension(const UString &buildingId)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return true;
+	}
+	StateRef<Building> building{state.get(), buildingId};
+	printf("building %s\n", building->name.c_str());
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, nullptr, nullptr,
+	                    playerCraft, building);
+	if (!state->current_battle)
+	{
+		printf("    no battle here\n");
+		return false;
+	}
+	auto battle = state->current_battle;
+	Battle::enterBattle(*state);
+	sp<BattleUnit> agent;
+	for (auto &u : battle->units)
+	{
+		auto &unit = u.second;
+		if (!agent && unit->owner == state->getPlayer() && !unit->isLarge())
+		{
+			agent = unit;
+			continue;
+		}
+		takeOff(unit);
+	}
+	if (!agent)
+	{
+		printf("    no agent to use\n");
+		return false;
+	}
+	auto alien = battle->spawnUnit(*state, state->getAliens(), {state.get(), "AGENTTYPE_ANTHROPOD"},
+	                               agent->position, {1, 0});
+	// One block that spawns the enemy and one that doesn't
+	sp<BattleMapSector::LineOfSightBlock> enemyBlock, otherBlock;
+	for (auto &b : battle->losBlocks)
+	{
+		if (b->spawn_type == SpawnType::Enemy && !enemyBlock)
+		{
+			enemyBlock = b;
+		}
+		else if (b->spawn_type != SpawnType::Enemy && !otherBlock)
+		{
+			otherBlock = b;
+		}
+	}
+	if (!enemyBlock || !otherBlock)
+	{
+		printf("    no blocks of both kinds here\n");
+		return false;
+	}
+	auto middle = [](const sp<BattleMapSector::LineOfSightBlock> &b) {
+		return Vec3<float>{(b->start.x + b->end.x) / 2.0f, (b->start.y + b->end.y) / 2.0f,
+		                   b->start.z + 0.5f};
+	};
+	alien->position = middle(enemyBlock);
+	check(battle->isOutcomeExempt(*state, *alien),
+	      "an alien in a block that spawns the enemy is left out in the alien dimension");
+	check(battle->getOutcome(*state) == 1,
+	      "so the player wins with only such an alien up");
+	alien->position = middle(otherBlock);
+	check(!battle->isOutcomeExempt(*state, *alien), "an alien anywhere else counts");
+	check(battle->getOutcome(*state) == 0, "so the battle goes on");
+	return true;
+}
+
 // The same in a building, where a unit can stand under the low end of a staircase with its middle
 // inside the stairs (OpenApoc issue #1353): places where the line to the target's middle is
 // blocked right at it, and another part of its body is in reach
@@ -1679,6 +1769,13 @@ bool runPsi(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<Bat
 		if (expected == PsiStatus::Control)
 		{
 			check(agent->owner == alien->owner, "the agent is under the aliens' control");
+			// 0x922bf: the agent is now of the aliens' side, so stun and panic on it give 0
+			check(UnitAIPsi::candidate(*state, *alien, *agent) &&
+			          UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Control, benderType) >
+			              0 &&
+			          UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Stun, benderType) == 0 &&
+			          UnitAIPsi::score(*state, *alien, *agent, PsiStatus::Panic, benderType) == 0,
+			      "on the unit it controls only keeping up the control scores");
 		}
 	}
 	else
@@ -1813,6 +1910,8 @@ bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 	// goes on
 	battle->missionEndTimer = 0;
 	controlled = false;
+	// The agent has been ducking behind cover; the original needs a sight line from its eyes
+	agent->current_body_state = BodyState::Standing;
 	for (int i = 0; i < 20 && !controlled; i++)
 	{
 		agent->agent->modified_stats.psi_energy = 100;
@@ -2421,6 +2520,31 @@ int main(int argc, char **argv)
 			}
 		}
 		check(tested, "found a building to test it in");
+	}
+
+	printf("== the alien dimension: aliens where they start don't keep the battle going\n");
+	{
+		std::vector<UString> buildings;
+		{
+			auto state = loadState();
+			for (auto &b : state->buildings)
+			{
+				if (b.second->battle_map && b.second->city.id == "CITYMAP_ALIEN")
+				{
+					buildings.push_back(b.first);
+				}
+			}
+		}
+		bool tested = false;
+		for (auto &b : buildings)
+		{
+			if (runAlienDimension(b))
+			{
+				tested = true;
+				break;
+			}
+		}
+		check(tested, "found a building in the alien dimension to test it in");
 	}
 
 	printf(failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");

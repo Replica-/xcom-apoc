@@ -171,6 +171,44 @@ Collision TileMap::findCollision(Vec3<float> lineSegmentStart, Vec3<float> lineS
 	return c;
 }
 
+SightLineResult TileMap::findSightLine(Vec3<float> from, Vec3<float> to, int limit, int startCost,
+                                       const std::set<TileObject::Type> &validTypes,
+                                       sp<TileObject> ignoredObject, bool recordTiles) const
+{
+	Vec3<float> tileSizef = voxelMapSize;
+	Vec3<int> tileSize = voxelMapSize;
+	// The walk is in the original's voxels, 40 up a tile; OpenApoc's maps have 20, each the
+	// original's layer of 2
+	const int zDivisor = std::max(1, 40 / std::max(1, voxelMapSize.z));
+	auto isSet = [&](Vec3<int> originalPoint) {
+		Vec3<int> point = {originalPoint.x, originalPoint.y, originalPoint.z / zDivisor};
+		const Tile *t = this->getTile(point / tileSize);
+		for (auto &obj : t->intersectingObjects)
+		{
+			if (!obj->hasVoxelMap(true) || obj == ignoredObject ||
+			    (!validTypes.empty() && validTypes.find(obj->type) == validTypes.end()))
+			{
+				continue;
+			}
+			// coordinate of the object's voxelmap's min point
+			auto objPos = obj->getCenter();
+			objPos -= obj->getVoxelOffset();
+			objPos *= tileSizef;
+			Vec3<int> voxelPos = point - Vec3<int>{objPos};
+			auto voxelMap = obj->getVoxelMap(voxelPos / tileSize, true);
+			if (voxelMap && voxelMap->getBit(voxelPos % tileSize))
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+	auto enterCost = [&](Vec3<int> tile) { return this->getTile(tile)->sightHazardCost; };
+	const Vec3<float> originalScale = {tileSizef.x, tileSizef.y, tileSizef.z * zDivisor};
+	return walkSightLine(Vec3<int>{from * originalScale}, Vec3<int>{to * originalScale}, size,
+	                     startCost, limit, isSet, enterCost, recordTiles);
+}
+
 // Checks if, while going along the trajectory, we reach target tile or get first collision within
 // it's boundaries
 bool TileMap::checkThrowTrajectory(const sp<TileObject> thrower, Vec3<float> start, Vec3<int> end,

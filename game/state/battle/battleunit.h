@@ -939,6 +939,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	void calculateVisionToUnits(GameState &state);
 	// Return if unit sees unit
 	bool calculateVisionToUnit(GameState &state, BattleUnit &u);
+	// The original's sight line from this unit's eyes to the other's (TACP.EXE 0x73780)
+	bool hasSightLineToUnit(const BattleUnit &u) const;
 	// Return if a tile is within sight range and the vision cone (aims at the original's point
 	// within a tile: its centre, 15 of 40 up)
 	bool isWithinVision(Vec3<int> pos);

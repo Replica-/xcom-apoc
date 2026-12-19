@@ -9,6 +9,7 @@
 #include "game/state/rules/battle/battlemapparttype.h"
 #include "game/state/rules/battle/damage.h"
 #include "game/state/rules/doodadtype.h"
+#include "game/state/tilemap/sightline.h"
 #include "game/state/tilemap/tilemap.h"
 #include "game/state/tilemap/tileobject_battlehazard.h"
 #include "game/state/tilemap/tileobject_battleitem.h"
@@ -704,19 +705,29 @@ bool BattleHazard::updateTB(GameState &state) { return updateInner(state, TICKS_
 void BattleHazard::updateTileVisionBlock(GameState &state)
 {
 	int visionBlock = 0;
+	// What the original's sight line (TACP.EXE 0x73780) adds on entering the tile: 8 a point of
+	// smoke density and 4 a point of alien or stun gas, the density being 6 bits (0x73e0d); a tile
+	// on fire runs the same code with no value of its own (see walkSightLine)
+	int sightHazard = SIGHT_NO_HAZARD;
 	if (damageType->effectType == DamageType::EffectType::Smoke)
 	{
-		// Density gas blocks vision by how thick it is, in the eighths the original draws it in
-		// The original's sight line (TACP.EXE 0x73780) adds 8 per point of smoke for each tile it
-		// enters, against about 48 a tile of distance: a sixth of a tile per point.
+		// Density gas blocks vision by how thick it is, in the eighths the original draws it in.
+		// The line adds 8 per point of smoke for each tile it enters, against about 48 a tile of
+		// distance: a sixth of a tile per point.
 		visionBlock = densityGas ? power / 6 : (lifetime - age) / 3;
+		sightHazard = std::min(63, (int)(densityGas ? power : (lifetime - age) / 3 * 6)) * 8;
 	}
-	else if (densityGas && damageType->effectType != DamageType::EffectType::Fire)
+	else if (damageType->effectType == DamageType::EffectType::Fire)
+	{
+		sightHazard = SIGHT_FIRE;
+	}
+	else if (densityGas)
 	{
 		// Alien gas and stun gas add 4 a point, so they hide half as well as smoke
 		visionBlock = power / 12;
+		sightHazard = std::min(63, (int)power) * 4;
 	}
-	if (tileObject->getOwningTile()->updateVisionBlockage(visionBlock))
+	if (tileObject->getOwningTile()->updateVisionBlockage(visionBlock, sightHazard))
 	{
 		state.current_battle->queueVisionRefresh(position);
 	}

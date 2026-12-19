@@ -2473,6 +2473,27 @@ void Battle::checkMissionEnd(GameState &state, bool retreated, bool forceReCheck
 	}
 }
 
+bool Battle::isOutcomeExempt(GameState &state, const BattleUnit &unit) const
+{
+	// TACP.EXE 0x23150: in the alien dimension (mission type 2), an alien standing in a line of
+	// sight block whose spawn type (byte 0x84 of the block's record) is 1, the enemy's, doesn't
+	// keep the battle going. The unit's block is the one at its position (unit word +0x2c0)
+	if (!mission_location_building || mission_location_building->city.id != "CITYMAP_ALIEN" ||
+	    unit.owner != state.getAliens())
+	{
+		return false;
+	}
+	Vec3<int> tile = unit.position;
+	if (tile.x < 0 || tile.y < 0 || tile.z < 0 || tile.x >= size.x || tile.y >= size.y ||
+	    tile.z >= size.z)
+	{
+		return false;
+	}
+	auto block = getLosBlockID(tile.x, tile.y, tile.z);
+	return block >= 0 && block < (int)losBlocks.size() &&
+	       losBlocks[block]->spawn_type == SpawnType::Enemy;
+}
+
 int Battle::getOutcome(GameState &state) const
 {
 	// TACP.EXE 0x23190: every conscious unit counts but the Multiworm egg, the Chrysalis and the
@@ -2495,8 +2516,9 @@ int Battle::getOutcome(GameState &state) const
 		{
 			playerUp = true;
 		}
-		else if (player->isRelatedTo(unit.owner) == Organisation::Relation::Hostile ||
-		         unit.owner->isRelatedTo(player) == Organisation::Relation::Hostile)
+		else if (!isOutcomeExempt(state, unit) &&
+		         (player->isRelatedTo(unit.owner) == Organisation::Relation::Hostile ||
+		          unit.owner->isRelatedTo(player) == Organisation::Relation::Hostile))
 		{
 			hostileUp = true;
 		}

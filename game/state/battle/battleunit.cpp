@@ -661,21 +661,37 @@ void BattleUnit::calculateVisionToLosBlocksLazy(GameState &state, std::set<int> 
 	}
 }
 
-bool BattleUnit::calculateVisionToUnit(GameState &state, BattleUnit &u)
+bool BattleUnit::hasSightLineToUnit(const BattleUnit &u) const
 {
+	// TACP.EXE 0x73780 (read by 0x72743 for sight and 0x87eb5 for psi): from the eyes to the
+	// target's eyes, costing 2 a step, with smoke and gas on the way. It fails when the cost
+	// reaches the sight range, which a cloaking field starts at half way (0x75fa0)
 	auto eyesPos = getEyeLocation();
-	auto &map = *state.current_battle->map;
+	auto target = u.getSightTarget();
+	if (u.isLarge())
+	{
+		// Offset search for large units as they can get caught up in ground
+		// that is supposed to allow units to go through it but blocks LOS
+		target = u.tileObject->getCenter();
+		auto targetvVectorDelta = glm::normalize(target - eyesPos) * 0.75f;
+		target -= targetvVectorDelta;
+	}
+	return tileObject->map
+	    .findSightLine(eyesPos, target, sightRange(), u.isCloaked() ? SIGHT_RANGE / 2 : 0,
+	                   mapPartSet, tileObject)
+	    .reached;
+}
 
+bool BattleUnit::calculateVisionToUnit(GameState &, BattleUnit &u)
+{
 	// Unit unconscious or we own this unit, skip
 	if (!u.isConscious() || u.owner == owner)
 	{
 		return false;
 	}
-	// TACP.EXE 0x72530: the line runs from the eyes to the target's eyes, and has to be shorter
-	// than the sight range. A cloaked target (0x75fa0) starts the line at 600, halving the range.
-	int range = sightRange() - (u.isCloaked() ? SIGHT_RANGE / 2 : 0);
-	auto target = u.getSightTarget();
-	if (!isWithinVision(target, range))
+	// TACP.EXE 0x72530: the target's eyes have to be within the sight range (the cost of a line
+	// to a cloaked target, 0x75fa0, starts at half of it) and in the view cone
+	if (!isWithinVision(u.getSightTarget(), sightRange()))
 	{
 		return false;
 	}
@@ -692,21 +708,7 @@ bool BattleUnit::calculateVisionToUnit(GameState &state, BattleUnit &u)
 			return true;
 		}
 	}
-	if (u.isLarge())
-	{
-		// Offset search for large units as they can get caught up in ground
-		// that is supposed to allow units to go through it but blocks LOS
-		target = u.tileObject->getCenter();
-		auto targetvVectorDelta = glm::normalize(target - eyesPos) * 0.75f;
-		target -= targetvVectorDelta;
-	}
-	auto c = map.findCollision(eyesPos, target, mapPartSet, tileObject, true, false,
-	                           sightLineRange(eyesPos, target, range));
-	if (c || c.outOfRange)
-	{
-		return false;
-	}
-	return true;
+	return hasSightLineToUnit(u);
 }
 
 void BattleUnit::calculateVisionToUnits(GameState &state)
@@ -1236,7 +1238,14 @@ int BattleUnit::getPsiChanceForEquipment(StateRef<BattleUnit> target, PsiStatus 
 	auto bender = e1 ? e1 : e2;
 
 	auto cost = getPsiCost(status);
-	if (!bender || agent->modified_stats.psi_energy < cost || !hasLineToUnit(target, true))
+	if (!bender || agent->modified_stats.psi_energy < cost)
+	{
+		return 0;
+	}
+	// TACP.EXE 0x87c60: a unit it already sees is in reach. Otherwise the target's eyes must be
+	// in range and in the view cone, and the sight line (0x73780) must reach them
+	if (!visibleUnits.count(target) &&
+	    !(isWithinVision(target->getSightTarget(), sightRange()) && hasSightLineToUnit(*target)))
 	{
 		return 0;
 	}

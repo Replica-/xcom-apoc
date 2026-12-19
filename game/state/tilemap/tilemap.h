@@ -3,6 +3,7 @@
 #include "framework/logger.h"
 #include "game/state/gametime.h"
 #include "game/state/stateobject.h"
+#include "game/state/tilemap/sightline.h"
 #include "game/state/tilemap/tile.h"
 #include "game/state/tilemap/tileobject.h"
 #include "library/rect.h"
@@ -163,6 +164,14 @@ class TileMap
 	                        bool check_full_path = false, unsigned maxRange = 0,
 	                        bool recordPassedTiles = false,
 	                        StateRef<Organisation> ignoreOwnedProjectiles = nullptr) const;
+
+	// The original's line of sight between two points (TACP.EXE 0x73780, see walkSightLine):
+	// reached or not, with where it was stopped. It looks at the line-of-sight voxel maps of the
+	// valid types of object, and fails once its cost reaches limit. Smoke and gas in the tiles
+	// it passes add to the cost.
+	SightLineResult findSightLine(Vec3<float> from, Vec3<float> to, int limit, int startCost,
+	                              const std::set<TileObject::Type> &validTypes,
+	                              sp<TileObject> ignoredObject, bool recordTiles = false) const;
 
 	bool checkThrowTrajectory(const sp<TileObject> thrower, Vec3<float> start, Vec3<int> end,
 	                          Vec3<float> targetVectorXY, float velocityXY, float velocityZ) const;

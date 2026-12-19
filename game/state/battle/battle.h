@@ -273,6 +273,8 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// The original's outcome (TACP.EXE 0x23190): 1 if the player has won, -1 if lost, 0 if the
 	// battle goes on
 	int getOutcome(GameState &state) const;
+	// 0x23150: in the alien dimension, an alien in a block that spawns the enemy doesn't count
+	bool isOutcomeExempt(GameState &state, const BattleUnit &unit) const;
 	// Once the outcome is decided, the original waits until no shots or explosions are left,
 	// then 50 of its ticks, and decides again before it ends the battle (TACP.EXE 0x11cd0)
 	static const unsigned TICKS_END_MISSION = 50 * TICKS_MULTIPLIER;

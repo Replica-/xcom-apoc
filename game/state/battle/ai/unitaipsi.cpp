@@ -130,6 +130,16 @@ int UnitAIPsi::score(GameState &state, BattleUnit &u, BattleUnit &target, PsiSta
 	}
 	int s = 1000;
 	bool current = u.psiStatus == status && u.psiTarget && u.psiTarget.id == target.id;
+	if (target.owner == u.owner)
+	{
+		// 0x922bf: a unit of its own side scores only for keeping up the control the unit has
+		// on it, when it was taken from another side. Every other action on it gives 0 (the
+		// jump table at 0x91ea4 is for actions 1 to 4, which the list never holds)
+		if (status != PsiStatus::Control || !current || target.agent->owner == u.owner)
+		{
+			return 0;
+		}
+	}
 	if (!current)
 	{
 		s = 1000 * std::max(0, energy - initiationCost(status)) / energy;
@@ -149,10 +159,10 @@ bool UnitAIPsi::candidate(GameState &state, BattleUnit &u, BattleUnit &target)
 	{
 		return false;
 	}
-	if (u.psiTarget && u.psiTarget.id == target.id)
+	if (target.owner == u.owner)
 	{
-		// The original's units keep their organisation when controlled, so the unit it controls
-		// is still an enemy it can go on attacking. OpenApoc gives it to the controller
+		// 0x92159: every other unit of its own side is a target, with no check for sight;
+		// score() gives them 0 but for the one it controls
 		return true;
 	}
 	// 0x92169: hostile to the attacker's side (0x21b30) and seen by it (+0x25e)

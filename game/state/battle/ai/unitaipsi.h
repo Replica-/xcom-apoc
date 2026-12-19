@@ -17,7 +17,9 @@ enum class PsiStatus;
 //
 // Once a frame the original takes the next of the computer's units that is up and, when it holds
 // a Mind Bender, scores control, stun and panic (in a shuffled order) against every unit its side
-// sees and is hostile to. It starts the best one, unless that is the attack it is already making;
+// sees and is hostile to, and every other unit of its own side. Of those only one scores: a unit
+// it controls, taken from another side, for keeping up the control (0x922bf).
+// It starts the best one, unless that is the attack it is already making;
 // a new attack ends the unit's old one (0x88410). It runs in real time, and in turn-based play on
 // the computer's turn.
 //
@@ -44,8 +46,8 @@ class UnitAIPsi
 	                     int targetSlots);
 	// The Mind Bender in the unit's right hand, else its left, else none (0x88830)
 	static sp<AEquipment> heldBender(const BattleUnit &u);
-	// Whether the unit may be a target at all: up, in the battle, hostile to the attacker's side
-	// and seen by it, or the unit the attacker is attacking
+	// Whether the unit may be a target at all: up, in the battle, and either hostile to the
+	// attacker's side and seen by it, or of its own side (0x92159)
 	static bool candidate(GameState &state, BattleUnit &u, BattleUnit &target);
 	// The best attack for the unit (0x91ed0). False if none scores above 0
 	static bool choose(GameState &state, BattleUnit &u, StateRef<BattleUnit> &target,

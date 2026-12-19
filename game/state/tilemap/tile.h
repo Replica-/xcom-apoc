@@ -102,6 +102,9 @@ class Tile
 	sp<BattleMapPart> supportProviderForItems;
 	// How much tiles are added to vision distance after passing this tile
 	int visionBlockValue = 0;
+	// What smoke or gas in this tile adds to the original's sight line (TACP.EXE 0x73780) when it
+	// enters the tile: its cost, SIGHT_FIRE, or SIGHT_NO_HAZARD
+	int sightHazardCost = -1;
 	// Non-dead scenery present in this tile
 	sp<Scenery> presentScenery;
 
@@ -149,7 +152,7 @@ class Tile
 	void updateBattlescapeUIDrawOrder();
 	// Updates vision blockage of the tile
 	// returns true if vision changed
-	bool updateVisionBlockage(int value = 0);
+	bool updateVisionBlockage(int value = 0, int sightHazard = -1);
 
 	bool pathfindingDebugFlag = false;
 };
