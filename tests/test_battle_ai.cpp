@@ -1045,17 +1045,17 @@ bool runLineOfFire(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	return any;
 }
 
-// The battle's outcome in the alien dimension (TACP.EXE 0x23150): an alien standing in a block that
-// spawns the enemy doesn't count against the player
-bool runAlienDimension(const UString &buildingId)
+// The battle's outcome in a base defence (TACP.EXE 0x23150, mission type 2): an alien standing in a
+// block that spawns the enemy doesn't count against the player
+bool runBaseDefense()
 {
 	auto state = loadState();
-	if (!state)
+	if (!state || !state->current_base)
 	{
 		check(false, "loaded the game");
 		return true;
 	}
-	StateRef<Building> building{state.get(), buildingId};
+	StateRef<Building> building = state->current_base->building;
 	printf("building %s\n", building->name.c_str());
 	std::list<StateRef<Agent>> playerAgents;
 	for (auto &a : state->agents)
@@ -1075,8 +1075,13 @@ bool runAlienDimension(const UString &buildingId)
 			break;
 		}
 	}
-	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, nullptr, nullptr,
-	                    playerCraft, building);
+	// A base's own agents defend it
+	playerAgents.clear();
+	playerCraft = {};
+	const std::map<StateRef<AgentType>, int> attackers = {
+	    {{state.get(), "AGENTTYPE_ANTHROPOD"}, 1}};
+	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, &attackers, nullptr,
+	                    nullptr, playerCraft, building);
 	if (!state->current_battle)
 	{
 		printf("    no battle here\n");
@@ -1084,7 +1089,7 @@ bool runAlienDimension(const UString &buildingId)
 	}
 	auto battle = state->current_battle;
 	Battle::enterBattle(*state);
-	sp<BattleUnit> agent;
+	sp<BattleUnit> agent, alien;
 	for (auto &u : battle->units)
 	{
 		auto &unit = u.second;
@@ -1093,15 +1098,18 @@ bool runAlienDimension(const UString &buildingId)
 			agent = unit;
 			continue;
 		}
+		if (!alien && unit->owner == state->getAliens() && !unit->isLarge())
+		{
+			alien = unit;
+			continue;
+		}
 		takeOff(unit);
 	}
-	if (!agent)
+	if (!agent || !alien)
 	{
-		printf("    no agent to use\n");
+		printf("    no agent or alien to use\n");
 		return false;
 	}
-	auto alien = battle->spawnUnit(*state, state->getAliens(), {state.get(), "AGENTTYPE_ANTHROPOD"},
-	                               agent->position, {1, 0});
 	// One block that spawns the enemy and one that doesn't
 	sp<BattleMapSector::LineOfSightBlock> enemyBlock, otherBlock;
 	for (auto &b : battle->losBlocks)
@@ -1126,12 +1134,148 @@ bool runAlienDimension(const UString &buildingId)
 	};
 	alien->position = middle(enemyBlock);
 	check(battle->isOutcomeExempt(*state, *alien),
-	      "an alien in a block that spawns the enemy is left out in the alien dimension");
+	      "an alien in a block that spawns the enemy is left out in a base defence");
 	check(battle->getOutcome(*state) == 1,
 	      "so the player wins with only such an alien up");
 	alien->position = middle(otherBlock);
 	check(!battle->isOutcomeExempt(*state, *alien), "an alien anywhere else counts");
 	check(battle->getOutcome(*state) == 0, "so the battle goes on");
+	return true;
+}
+
+// A raid on an alien building in the city: the battle is won only with the building's objective
+// gone as well (TACP.EXE 0x25590). With `finish` set, the battle is instead ended with the agent
+// knocked out: 1 as a defeat, 2 as a victory. Only a victory keeps the agent (0x1577c)
+bool runAlienBuilding(const UString &buildingId, int finish)
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return true;
+	}
+	StateRef<Building> building{state.get(), buildingId};
+	printf("building %s (%s)\n", building->name.c_str(), building->function.id.c_str());
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	Battle::beginBattle(*state, false, building->owner, playerAgents, nullptr, nullptr, nullptr,
+	                    playerCraft, building);
+	if (!state->current_battle)
+	{
+		printf("    no battle here\n");
+		return false;
+	}
+	auto battle = state->current_battle;
+	if (!battle->isAlienBuildingObjective())
+	{
+		printf("    not a raid on an alien building\n");
+		return false;
+	}
+	Battle::enterBattle(*state);
+	sp<BattleUnit> agent;
+	for (auto &u : battle->units)
+	{
+		auto &unit = u.second;
+		if (!agent && unit->owner == state->getPlayer() && !unit->isLarge())
+		{
+			agent = unit;
+			continue;
+		}
+		takeOff(unit);
+		if (unit->agent->type->missionObjective)
+		{
+			// Leave the objective to the building's own parts
+			unit->agent->modified_stats.health = 0;
+		}
+	}
+	if (!agent)
+	{
+		printf("    no agent to use\n");
+		return false;
+	}
+	std::vector<sp<BattleMapPart>> objective;
+	for (auto &mp : battle->map_parts)
+	{
+		if (mp->type->missionObjective && !mp->destroyed)
+		{
+			objective.push_back(mp);
+		}
+	}
+	if (objective.empty())
+	{
+		printf("    no objective parts in this building\n");
+		return false;
+	}
+	printf("    %d objective parts\n", (int)objective.size());
+	auto alien = battle->spawnUnit(*state, building->owner, {state.get(), "AGENTTYPE_ANTHROPOD"},
+	                               agent->position, {1, 0});
+	const int alienHealth = alien->agent->modified_stats.health;
+	auto setObjective = [&](bool destroyed) {
+		for (auto &mp : objective)
+		{
+			mp->destroyed = destroyed;
+		}
+	};
+	auto setAgentDown = [&](bool down) {
+		agent->stunDamage = down ? agent->agent->getHealth() + 1 : 0;
+	};
+	if (finish == 0)
+	{
+		check(battle->getOutcome(*state) == 0, "an alien and the objective keep the battle going");
+		alien->agent->modified_stats.health = 0;
+		check(battle->getOutcome(*state) == 0,
+		      "with the aliens gone the objective still keeps the battle going");
+		setObjective(true);
+		check(battle->getOutcome(*state) == 1, "with the objective gone as well the player wins");
+		alien->agent->modified_stats.health = alienHealth;
+		check(battle->getOutcome(*state) == 0, "the objective gone doesn't win with an alien up");
+		setAgentDown(true);
+		check(battle->getOutcome(*state) == 1,
+		      "with the objective gone, the player wins even with no agent up");
+		setObjective(false);
+		check(battle->getOutcome(*state) == -1, "with the objective standing it is a defeat");
+		setObjective(true);
+		setAgentDown(false);
+		alien->agent->modified_stats.health = 0;
+		battle->buildingCanBeDisabled = true;
+		battle->buildingDisabled = false;
+		battle->missionEndTimer = 0;
+		battle->checkIfBuildingDisabled(*state);
+		check(battle->buildingDisabled && battle->missionEndTimer > 0 && battle->playerWon,
+		      "the end comes as soon as the objective is gone, with the aliens dead");
+		return true;
+	}
+	alien->agent->modified_stats.health = 0;
+	setObjective(true);
+	setAgentDown(true);
+	battle->playerWon = finish == 2;
+	const auto agentId = agent->agent.id;
+	Battle::finishBattle(*state);
+	const bool lost = state->agentsDeathNote.count(agentId) > 0;
+	if (finish == 1)
+	{
+		check(lost, "a knocked-out agent is lost when the battle isn't won");
+	}
+	else
+	{
+		check(!lost, "a knocked-out agent comes home when the battle is won");
+	}
 	return true;
 }
 
@@ -2522,7 +2666,10 @@ int main(int argc, char **argv)
 		check(tested, "found a building to test it in");
 	}
 
-	printf("== the alien dimension: aliens where they start don't keep the battle going\n");
+	printf("== base defence: aliens where they start don't keep the battle going\n");
+	check(runBaseDefense(), "found a base to defend");
+
+	printf("== alien buildings: the objective, and knocked-out agents\n");
 	{
 		std::vector<UString> buildings;
 		{
@@ -2535,16 +2682,19 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		bool tested = false;
-		for (auto &b : buildings)
+		for (int finish = 0; finish < 3; finish++)
 		{
-			if (runAlienDimension(b))
+			bool tested = false;
+			for (auto &b : buildings)
 			{
-				tested = true;
-				break;
+				if (runAlienBuilding(b, finish))
+				{
+					tested = true;
+					break;
+				}
 			}
+			check(tested, "found an alien building to test it in");
 		}
-		check(tested, "found a building in the alien dimension to test it in");
 	}
 
 	printf(failures == 0 ? "ALL CHECKS PASSED\n" : "SOME CHECKS FAILED\n");

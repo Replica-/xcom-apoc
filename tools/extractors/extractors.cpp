@@ -118,17 +118,20 @@ const std::map<OpenApoc::UString, int> InitialGameStateExtractor::reinforcementT
 	{ "48gate"  ,{ 5  } },
 };
 
+// The tile types that make up each alien building's objective: TACP.EXE's table at 0x281fa8 (22
+// words a building, 0x58 bytes apart, in the order of the alien building types), matched against
+// the feature layer. The Spawning Chamber has none; its objective is its Queenspawn and eggs
 const std::map<OpenApoc::UString, std::set<int>> InitialGameStateExtractor::missionObjectives = {
 	{ "39incub"	,{ 139,140,141,142,143,144,145,146} },
 	{ "40spawn"	,{ } },
 	{ "41food"	,{ 140 } },
-	{ "42megapd",{ 204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229, 230} },
+	{ "42megapd",{ 213,214,215,216,223,224,225,226 } },
 	{ "43sleep" ,{ 180,181,183} },
-	{ "44organ" ,{ 137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158} },
+	{ "44organ" ,{ 138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158} },
 	{ "45farm" , { 180,181,182 } },
 	{ "46contrl",{ 155,156,157,158} },
-	{ "47maint" ,{ 142,143,144,145} },
-	{ "48gate"  ,{ 71,73,74,75,76,77,78,79,80,81,82,83,84,85} },
+	{ "47maint" ,{ 142,143,144} },
+	{ "48gate"  ,{ 76,77,78,138 } },
 };
 
 const std::map<OpenApoc::UString, std::vector<int>> InitialGameStateExtractor::tubes = {

@@ -2475,11 +2475,10 @@ void Battle::checkMissionEnd(GameState &state, bool retreated, bool forceReCheck
 
 bool Battle::isOutcomeExempt(GameState &state, const BattleUnit &unit) const
 {
-	// TACP.EXE 0x23150: in the alien dimension (mission type 2), an alien standing in a line of
-	// sight block whose spawn type (byte 0x84 of the block's record) is 1, the enemy's, doesn't
-	// keep the battle going. The unit's block is the one at its position (unit word +0x2c0)
-	if (!mission_location_building || mission_location_building->city.id != "CITYMAP_ALIEN" ||
-	    unit.owner != state.getAliens())
+	// TACP.EXE 0x23150: in a base defence (mission type 2), an alien standing in a line of sight
+	// block whose spawn type (byte 0x84 of the block's record) is 1, the enemy's, doesn't keep
+	// the battle going. The unit's block is the one at its position (unit word +0x2c0)
+	if (mission_type != MissionType::BaseDefense || unit.owner != state.getAliens())
 	{
 		return false;
 	}
@@ -2523,13 +2522,16 @@ int Battle::getOutcome(GameState &state) const
 			hostileUp = true;
 		}
 	}
+	// In an alien building the player also needs the objective gone (0x232b2); and with none of
+	// the player's units up, the objective being gone turns a defeat into a win (0x23303)
+	const bool objectiveGone = !isAlienBuildingObjective() || tryDisableBuilding();
 	if (playerUp)
 	{
-		return hostileUp ? 0 : 1;
+		return hostileUp || !objectiveGone ? 0 : 1;
 	}
 	if (hostileUp)
 	{
-		return -1;
+		return isAlienBuildingObjective() && objectiveGone ? 1 : -1;
 	}
 	// With no one up on either side the original lets the battle go on until someone gets up.
 	// OpenApoc's own rule: with none of the player's units left on the map, nobody will
@@ -2574,9 +2576,19 @@ void Battle::checkIfBuildingDisabled(GameState &state [[maybe_unused]])
 	}
 	buildingDisabled = true;
 	fw().pushEvent(new GameEvent(GameEventType::BuildingDisabled));
+	// The original works the outcome out as soon as the objective is gone (TACP.EXE 0x62b3a)
+	if (isAlienBuildingObjective())
+	{
+		checkMissionEnd(state, false);
+	}
 }
 
-bool Battle::tryDisableBuilding()
+bool Battle::isAlienBuildingObjective() const
+{
+	return mission_type == MissionType::RaidAliens;
+}
+
+bool Battle::tryDisableBuilding() const
 {
 	// Find a mission objective unit
 	for (auto &u : units)
@@ -2585,7 +2597,10 @@ bool Battle::tryDisableBuilding()
 		{
 			continue;
 		}
-		if (u.second->agent->type->missionObjective && !u.second->isDead())
+		// The Spawning Chamber's objective stands while a Queenspawn or egg is up (TACP.EXE
+		// 0x259b0: health above stun)
+		if (u.second->agent->type->missionObjective && !u.second->isDead() &&
+		    !u.second->isUnconscious())
 		{
 			// Mission objective unit found alive
 			return false;
@@ -3109,6 +3124,21 @@ void Battle::finishBattle(GameState &state)
 		}
 	}
 
+	// Unless the battle was won, the original saves every knocked-out X-COM unit back to its agent
+	// with no health (TACP.EXE 0x1577c, from 0x156a0, which checks the outcome flag is not 1 and
+	// the unit's stun is at least its health), so a defeat or a retreat costs the agents it left
+	// lying
+	if (!state.current_battle->playerWon && !state.current_battle->skirmish)
+	{
+		for (auto &u : state.current_battle->units)
+		{
+			if (u.second->owner == player && !u.second->isDead() && u.second->isUnconscious())
+			{
+				u.second->agent->modified_stats.health = 0;
+			}
+		}
+	}
+
 	// Loot (temporary storage for items that become loot)
 	std::list<sp<AEquipment>> loot;
 
@@ -3203,7 +3233,8 @@ void Battle::finishBattle(GameState &state)
 	{
 		// As in the original game (UFO2P.EXE 0xb0f0d sets the flag TACP.EXE reads at 0x1ed350):
 		// live aliens count as captured when a craft at the mission site carries alien
-		// containment (0x72f80 sums a craft's bio modules), or in the alien dimension; otherwise
+		// containment (0x72f80 sums a craft's bio modules), or at a UFO (the city program's mission
+		// kind 2, which is the one with a vehicle and no building: 0xb0ee0); otherwise
 		// their score goes to the combat rating instead (TACP.EXE 0x23540). The base's own
 		// containment doesn't count, only craft parked there.
 		auto craftAtSite = Battle::getPlayerVehicles(state);
@@ -3219,8 +3250,7 @@ void Battle::finishBattle(GameState &state)
 		}
 		const auto playerHasAlienStorage =
 		    Battle::isBioCarrierPresent(craftAtSite) ||
-		    (state.current_battle->mission_location_building &&
-		     state.current_battle->mission_location_building->city.id == "CITYMAP_ALIEN");
+		    state.current_battle->mission_type == Battle::MissionType::UfoRecovery;
 
 		// As in the original game (TACP.EXE 0x2336e): hostile non-alien units left unconscious
 		// at a victory count towards the combat rating as if killed

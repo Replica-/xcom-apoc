@@ -406,6 +406,9 @@ void InitialGameStateExtractor::extractAgentTypes(GameState &state) const
 				    &state, format("{0}{1}", BattleUnitAnimationPack::getPrefix(), "mwegg2"));
 				bodyTypeName = "MULTIWORM_EGG";
 				infiltrationID = 0;
+				// The Spawning Chamber's objective is its Queenspawn and Multiworm eggs
+				// (TACP.EXE 0x259b0)
+				a->missionObjective = true;
 				a->growthChance = 20;
 				a->growthOptions.emplace_back(
 				    100, std::pair<StateRef<AgentType>, int>({&state, "AGENTTYPE_MULTIWORM"}, 1));

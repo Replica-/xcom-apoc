@@ -24,16 +24,17 @@ Notes for picking the work up again in a new session. Background is in `docs/ori
 
 - **The computer's psi choice for units of its own side (0x922bf), ported (uncommitted).** Of its own side, it scores only keeping control of a unit taken from another side; everything else there gives 0. Actions 1 to 4 (0x91ea4) can't be reached. `UnitAIPsi::candidate` and `score` follow this; it's in the doc, and there's a new check in the psi scenario.
 
-- **The alien dimension's exception in the outcome (0x23150), ported (uncommitted).** In mission type 2 an alien in a line-of-sight block with spawn type 1 (the enemy's; byte 0x84 of the `.sls` record, which the original's flag at 0x1361cc is) doesn't count as hostile. `Battle::isOutcomeExempt`; the test is the last section of `test_battle_ai` ("the alien dimension").
+- **The base defence's exception in the outcome (0x23150), ported.** In the battle's mission type 2 (a base defence; an earlier commit wrongly took it for the alien dimension) an alien in a line-of-sight block with spawn type 1 (the enemy's; byte 0x84 of the `.sls` record, which the original's flag at 0x1361cc is) doesn't count as hostile. `Battle::isOutcomeExempt`; tested in `test_battle_ai` ("base defence").
+- **Alien building objective, knocked-out agents (uncommitted).** See the doc: `isAlienBuildingObjective`, `getOutcome`, `finishBattle`; tests are the "alien buildings" section of `test_battle_ai`. The extractor's tile lists changed, so `OpenApoc_DataExtractor --Extractor.extract=common_gamestate` must be re-run (it was, into `data/mods/base/base_gamestate`, which is git-ignored).
+- The city program's "captured live aliens" flag is now set for a UFO (its mission kind 2), not the alien dimension.
 - **The sight line walk (0x73780), ported (uncommitted).** `walkSightLine` in `game/state/tilemap/sightline.h`, `TileMap::findSightLine`, used by `BattleUnit::calculateVisionToUnit` and the psi chance (`hasSightLineToUnit`). Tile smoke is now also stored as the original's cost (`Tile::sightHazardCost`). Verified against the original's code run in Unicorn: `tools/re/sightline_golden.py` writes `tests/sightline_golden.inc` (600 lines, all agree), `test_sight_line` checks them (now in ctest). Not tried in a running battle. Psi now needs sight (a unit ducked behind cover can't use it), so `test_battle_ai`'s mind control scenario stands the agent up first.
 - Run the generator with `python tools/re/sightline_golden.py <flat TACP image> tests/sightline_golden.inc` (the image from `le_flatten.py`).
 
 ## Other loose ends (written up in the doc)
 
-- The countdown also waits on a command queue (0x1b8e40) that isn't identified.
-- The 0x1ed2f4 / 0x25590 special case in the outcome isn't ported (what mission kind it is isn't known).
+- The countdown also waits on the on-screen message list (0x1b8e40 / 0x1b8e44, identified, not ported: OpenApoc's messages have their own timing).
+- Alien building raids (battle mission type 1, `Battle::isAlienBuildingObjective`): the objective rule (0x25590) is ported, with the original's tile lists. The Dimension Gate's column collapse (0x257c0) and the scoring of enemies left standing at such a win (0x2345c) aren't.
 - The AI's eye-to-eye line (0x68570 → 0x68f50), the map looks (0x75460) and the other callers of 0x73780 (0x129e7, 0x12cf5, 0xbd357) weren't ported or looked at.
-- It isn't known what the original does with knocked-out agents after a defeat; OpenApoc brings them home.
 - Earlier candidates still open:
   - checking in a live battle the movement flags that large and flying units pass, and the Hyperworm's single reaction bite (#1324), using `battle.state` in `D:\development\dosbox-x\tools`;
   - the old stuck-vehicle reports (#562, #789, #968, #989).
