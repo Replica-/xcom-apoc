@@ -60,7 +60,10 @@ class BattleMapPart : public SupportedMapPart, public std::enable_shared_from_th
 	// Returns true if sound and doodad were handled by it
 	bool handleCollision(GameState &state, Collision &c);
 	// Handles mappart ceasing to exist (fatal damage or fell on something)
-	void die(GameState &state, bool explosive = false, bool violently = true);
+	// With `removeOutright` the part is removed even where it would be replaced by a damaged one
+	// (the original's tile clearing at TACP.EXE 0x256d0)
+	void die(GameState &state, bool explosive = false, bool violently = true,
+	         bool removeOutright = false);
 	// Collapses mappart immediately
 	void collapse(GameState &state);
 	// Whether mappart is queued to collapse

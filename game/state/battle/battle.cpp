@@ -3267,18 +3267,44 @@ void Battle::finishBattle(GameState &state)
 			}
 		}
 
+		// As in the original game (TACP.EXE 0x2345c): a raid on an alien building can be won with
+		// enemies still standing, once the objective is gone. Each conscious hostile unit, but the
+		// Chrysalis and the Multiworm egg, then counts towards the combat rating as if killed
+		if (state.current_battle->isAlienBuildingObjective())
+		{
+			for (auto &u : state.current_battle->units)
+			{
+				if (u.second->owner == player || u.second->isDead() || u.second->retreated ||
+				    !u.second->isConscious() || !u.second->agent->type->countsForBattleOutcome())
+				{
+					continue;
+				}
+				if (player->isRelatedTo(u.second->owner) == Organisation::Relation::Hostile ||
+				    u.second->owner->isRelatedTo(player) == Organisation::Relation::Hostile)
+				{
+					state.current_battle->score.combatRating += u.second->agent->getScore();
+				}
+			}
+		}
+
 		// Live alien loot
 		for (auto &u : liveAliens)
 		{
 			if (u->agent->type->liveSpeciesItem)
 			{
-				if (playerHasAlienStorage)
+				// A conscious alien left at a raid's victory was scored above (0x2345c)
+				const bool scoredAsStanding =
+				    u->isConscious() && u->agent->type->countsForBattleOutcome();
+				if (!scoredAsStanding)
 				{
-					state.current_battle->score.liveAlienCaptured += u->agent->getScore();
-				}
-				else
-				{
-					state.current_battle->score.combatRating += u->agent->getScore();
+					if (playerHasAlienStorage)
+					{
+						state.current_battle->score.liveAlienCaptured += u->agent->getScore();
+					}
+					else
+					{
+						state.current_battle->score.combatRating += u->agent->getScore();
+					}
 				}
 
 				if (u->agent->type->liveSpeciesItem->bioStorage)

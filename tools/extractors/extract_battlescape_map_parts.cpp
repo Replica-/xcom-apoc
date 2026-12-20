@@ -7,6 +7,7 @@
 #include "library/voxel.h"
 #include "tools/extractors/common/battlemap.h"
 #include "tools/extractors/extractors.h"
+#include <array>
 #include <map>
 #include <set>
 
@@ -299,6 +300,20 @@ void InitialGameStateExtractor::readBattleMapParts(
 			    missionObjectives.at(mapName).find(i) != missionObjectives.at(mapName).end())
 			{
 				object->missionObjective = true;
+			}
+			// The Dimension Gate's four corner pieces take a run of diagonal pieces with them when
+			// destroyed (TACP.EXE 0x257c0: tile, the run's tile, and its step)
+			if (mapName == "48gate")
+			{
+				static const std::map<int, std::array<int, 3>> gateCollapse = {
+				    {76, {179, 1, 1}}, {77, {178, -1, 1}}, {78, {178, 1, -1}}, {138, {179, -1, -1}}};
+				auto it = gateCollapse.find((int)i);
+				if (it != gateCollapse.end())
+				{
+					object->collapseType = {&state, format("{0}{1}", idPrefix, it->second[0])};
+					object->collapseStepX = it->second[1];
+					object->collapseStepY = it->second[2];
+				}
 			}
 		}
 		if (type == BattleMapPartType::Type::Ground)

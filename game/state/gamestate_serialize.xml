@@ -625,6 +625,9 @@
     <member>exit</member>
     <member>missionObjective</member>
     <member>reinforcementSpawner</member>
+    <member>collapseType</member>
+    <member>collapseStepX</member>
+    <member>collapseStepY</member>
   </object>
   <object>
     <name>BattleScore</name>

@@ -75,6 +75,11 @@ class BattleMapPartType : public StateObject<BattleMapPartType>
 	bool missionObjective = false;
 	// When reinforcements spawn in alien buildings, they spawn on one of these
 	bool reinforcementSpawner = false;
+	// TACP.EXE 0x257c0: when this part is destroyed, the run of parts of this type that starts
+	// next to it and goes on in this step along the level (the Dimension Gate's diagonals) goes too
+	StateRef<BattleMapPartType> collapseType;
+	int collapseStepX = 0;
+	int collapseStepY = 0;
 
 	// Support parameters
 	// (rules for support are explained in depth in BattleMapPart::findSupport() definition)

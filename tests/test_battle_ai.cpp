@@ -1155,6 +1155,11 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 		return true;
 	}
 	StateRef<Building> building{state.get(), buildingId};
+	// finish 4 is finish 0 in the Dimension Gate only, for the collapse of its diagonal pieces
+	if (finish == 4 && building->function.id.find("GATE") == UString::npos)
+	{
+		return false;
+	}
 	printf("building %s (%s)\n", building->name.c_str(), building->function.id.c_str());
 	std::list<StateRef<Agent>> playerAgents;
 	for (auto &a : state->agents)
@@ -1235,7 +1240,7 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 	auto setAgentDown = [&](bool down) {
 		agent->stunDamage = down ? agent->agent->getHealth() + 1 : 0;
 	};
-	if (finish == 0)
+	if (finish == 0 || finish == 4)
 	{
 		check(battle->getOutcome(*state) == 0, "an alien and the objective keep the battle going");
 		alien->agent->modified_stats.health = 0;
@@ -1259,6 +1264,65 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 		battle->checkIfBuildingDisabled(*state);
 		check(battle->buildingDisabled && battle->missionEndTimer > 0 && battle->playerWon,
 		      "the end comes as soon as the objective is gone, with the aliens dead");
+
+		// The Dimension Gate's corner pieces take their run of diagonal pieces with them
+		// (TACP.EXE 0x257c0): the piece next to the corner, in its step, is gone as well
+		auto pieceNextTo = [&](const sp<BattleMapPart> &corner) -> sp<BattleMapPart> {
+			Vec3<int> pos = {(int)corner->position.x + corner->type->collapseStepX,
+			                 (int)corner->position.y + corner->type->collapseStepY,
+			                 (int)corner->position.z};
+			for (auto &mp : battle->map_parts)
+			{
+				if (mp->isAlive() && mp->type == corner->type->collapseType &&
+				    (int)mp->position.x == pos.x && (int)mp->position.y == pos.y &&
+				    (int)mp->position.z == pos.z)
+				{
+					return mp;
+				}
+			}
+			return nullptr;
+		};
+		bool collapseTried = false;
+		for (auto &mp : objective)
+		{
+			if (!mp->type->collapseType)
+			{
+				continue;
+			}
+			printf("    corner %s at %.1f %.1f %.1f\n", mp->type.id.c_str(), mp->position.x,
+			       mp->position.y, mp->position.z);
+			auto next = pieceNextTo(mp);
+			if (!next)
+			{
+				continue;
+			}
+			collapseTried = true;
+			mp->destroyed = false;
+			mp->die(*state, false, false);
+			check(!next->isAlive(), "a gate corner takes the diagonal piece next to it along");
+			check(!pieceNextTo(mp), "and nothing of the run is left");
+			break;
+		}
+		if (finish == 4)
+		{
+			check(collapseTried, "found a gate corner with a diagonal piece next to it");
+		}
+		return true;
+	}
+	if (finish == 3)
+	{
+		// A raid is won with an alien still standing: it scores as a kill (0x2345c), once
+		setObjective(true);
+		battle->playerWon = true;
+		const int before = battle->score.combatRating;
+		const int liveBefore = battle->score.liveAlienCaptured;
+		check(battle->getOutcome(*state) == 0, "the standing alien keeps the battle going");
+		alien->agent->modified_stats.health = alienHealth;
+		Battle::finishBattle(*state);
+		check(battle->score.combatRating - before == alien->agent->getScore(),
+		      "a standing alien scores as a kill in the combat rating");
+		check(battle->score.liveAlienCaptured == liveBefore,
+		      "and not as a live alien captured as well");
 		return true;
 	}
 	alien->agent->modified_stats.health = 0;
@@ -2682,7 +2746,7 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		for (int finish = 0; finish < 3; finish++)
+		for (int finish = 0; finish < 5; finish++)
 		{
 			bool tested = false;
 			for (auto &b : buildings)

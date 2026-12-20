@@ -19,7 +19,7 @@
 namespace OpenApoc
 {
 
-void BattleMapPart::die(GameState &state, bool explosive, bool violently)
+void BattleMapPart::die(GameState &state, bool explosive, bool violently, bool removeOutright)
 {
 	if (violently)
 	{
@@ -34,6 +34,9 @@ void BattleMapPart::die(GameState &state, bool explosive, bool violently)
 	}
 
 	bool mustCheckForObjective = type->missionObjective;
+	const auto originalType = type;
+	const auto startPosition = position;
+	TileMap *tileMap = tileObject ? &tileObject->map : nullptr;
 
 	// If falling just cease to be, do damage
 	if (falling)
@@ -67,7 +70,7 @@ void BattleMapPart::die(GameState &state, bool explosive, bool violently)
 		}
 
 		// Replace with damaged
-		if (type->damaged_map_part)
+		if (type->damaged_map_part && !removeOutright)
 		{
 			this->type = type->damaged_map_part;
 			this->damaged = true;
@@ -118,6 +121,45 @@ void BattleMapPart::die(GameState &state, bool explosive, bool violently)
 		{
 			this->tileObject->removeFromMap();
 			this->tileObject.reset();
+		}
+	}
+
+	// The Dimension Gate's corner pieces take the run of diagonal pieces next to them along
+	// (TACP.EXE 0x257c0, 0x256d0): each piece of the run bursts and is removed
+	if (tileMap && originalType->collapseType && (destroyed || type != originalType))
+	{
+		Vec3<int> pos = {(int)startPosition.x, (int)startPosition.y, (int)startPosition.z};
+		for (;;)
+		{
+			pos.x += originalType->collapseStepX;
+			pos.y += originalType->collapseStepY;
+			if (pos.x < 0 || pos.x >= tileMap->size.x || pos.y < 0 || pos.y >= tileMap->size.y)
+			{
+				break;
+			}
+			sp<BattleMapPart> next;
+			for (auto &o : tileMap->getTile(pos)->ownedObjects)
+			{
+				if (o->getType() != TileObject::Type::Feature)
+				{
+					continue;
+				}
+				auto mp = std::static_pointer_cast<TileObjectBattleMapPart>(o)->getOwner();
+				if (mp->isAlive() && mp->type == originalType->collapseType)
+				{
+					next = mp;
+					break;
+				}
+			}
+			if (!next)
+			{
+				break;
+			}
+			next->die(state, false, false, true);
+			if (next->isAlive())
+			{
+				break;
+			}
 		}
 	}
 
