@@ -933,6 +933,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 
 	// Calculate unit's vision to terrain
 	void calculateVisionToTerrain(GameState &state);
+	// Calculate vision to the bodies of the other sides' dead units (TACP.EXE 0x72ae0)
+	void calculateVisionToBodies(GameState &state);
 	// Calculate vision to every other unit
 	void calculateVisionToUnits(GameState &state);
 	// Return if unit sees unit

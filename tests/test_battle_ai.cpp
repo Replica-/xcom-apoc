@@ -311,6 +311,16 @@ bool runSight(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<B
 					check(seen[own], "the block it stands in is seen");
 					check(others > 0, "it sees other blocks of the map from there");
 					check(inRange, "no block beyond the walk's reach is shown");
+
+					// The bodies of the dead (0x72ae0): once its eye-to-eye line reaches a dead
+					// enemy's body, that body's block is shown
+					std::fill(seen.begin(), seen.end(), false);
+					alien->destroyed = true;
+					agent->refreshUnitVision(*state);
+					int bodyBlock = battle->getLosBlockID(alien->position.x, alien->position.y,
+					                                      alien->position.z);
+					check(seen[bodyBlock], "the block of a dead enemy in its eye line is shown");
+					alien->destroyed = false;
 					return true;
 				}
 			}

@@ -527,6 +527,57 @@ void BattleUnit::calculateVisionToTerrain(GameState &state)
 	}
 }
 
+void BattleUnit::calculateVisionToBodies(GameState &state)
+{
+	// TACP.EXE 0x72ae0, run for each unit after the sight pass (0x6543b): every unit of another
+	// side with no health left (+0x64 is 0; the sight pass 0x72530 takes the ones with health)
+	// that the side hasn't spotted yet is looked at from the eyes. It has to be within 1200 and
+	// the view cone, and the AI's eye-to-eye line (0x68570) has to reach it. Smoke and a cloaking
+	// field don't count here. Once spotted, the body's block of the map is shown.
+	auto &battle = *state.current_battle;
+	auto &visibleBlocks = battle.visibleBlocks.at(owner);
+	const auto eyes = getEyeLocation();
+	for (auto &entry : battle.units)
+	{
+		auto &u = *entry.second;
+		if (!u.isDead() || u.owner == owner)
+		{
+			continue;
+		}
+		const int block = battle.getLosBlockID(u.position.x, u.position.y, u.position.z);
+		if (block < 0 || visibleBlocks.at(block))
+		{
+			continue;
+		}
+		// The body's eyes: four fifths of its height up, which is 1 of 40 for most bodies
+		const auto &muzzle = u.agent->type->bodyType->muzzleZPosition;
+		auto height = muzzle.find(u.current_body_state);
+		if (height == muzzle.end())
+		{
+			height = muzzle.find(BodyState::Downed);
+		}
+		const Vec3<float> aim = {u.position.x, u.position.y,
+		                         (int)u.position.z +
+		                             (height == muzzle.end() ? 0.0f : (float)height->second / 40.0f)};
+		if (!isWithinVision(aim, SIGHT_RANGE) || !tileObject->map.hasTileLine(eyes, aim))
+		{
+			continue;
+		}
+		visibleBlocks.at(block) = true;
+		auto l = battle.losBlocks.at(block);
+		for (int x = l->start.x; x < l->end.x; x++)
+		{
+			for (int y = l->start.y; y < l->end.y; y++)
+			{
+				for (int z = l->start.z; z < l->end.z; z++)
+				{
+					battle.setVisible(owner, x, y, z);
+				}
+			}
+		}
+	}
+}
+
 bool BattleUnit::hasSightLineToUnit(const BattleUnit &u) const
 {
 	// TACP.EXE 0x73780 (read by 0x72743 for sight and 0x87eb5 for psi): from the eyes to the
@@ -610,6 +661,7 @@ void BattleUnit::refreshUnitVision(GameState &state, bool forceBlind,
 			if (!forceBlind)
 			{
 				calculateVisionToTerrain(state);
+				calculateVisionToBodies(state);
 				calculateVisionToUnits(state);
 			}
 		}
