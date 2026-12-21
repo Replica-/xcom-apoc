@@ -337,7 +337,7 @@ StateRef<BattleUnit> UnitAIBehavior::pickTarget(GameState &state, BattleUnit &u)
 		}
 		// The unit sees it (0x66bf0), or has a sight line to it (0x68570)
 		if (u.visibleEnemies.find(e) == u.visibleEnemies.end() &&
-		    !u.hasLineToPosition(e->getSightTarget(), true))
+		    !u.hasEyeLineToUnit(*e))
 		{
 			continue;
 		}
@@ -1416,7 +1416,7 @@ bool UnitAIBehavior::threatPlace(GameState &state, BattleUnit &u, const sp<Battl
 	// its eyes to the enemy's (0x68570)
 	if (harmful(u.focusUnit) &&
 	    (u.visibleEnemies.count(u.focusUnit) > 0 ||
-	     (sideSees(u.focusUnit) && u.hasLineToPosition(aimPoint(*u.focusUnit), true))))
+	     (sideSees(u.focusUnit) && u.hasEyeLineToUnit(*u.focusUnit))))
 	{
 		place = u.focusUnit->position;
 		return true;

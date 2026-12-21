@@ -4,6 +4,7 @@
 #include "game/state/gametime.h"
 #include "game/state/stateobject.h"
 #include "game/state/tilemap/sightline.h"
+#include "game/state/tilemap/tileline.h"
 #include "game/state/tilemap/tile.h"
 #include "game/state/tilemap/tileobject.h"
 #include "library/rect.h"
@@ -172,6 +173,11 @@ class TileMap
 	SightLineResult findSightLine(Vec3<float> from, Vec3<float> to, int limit, int startCost,
 	                              const std::set<TileObject::Type> &validTypes,
 	                              sp<TileObject> ignoredObject, bool recordTiles = false) const;
+
+	// The original's eye-to-eye line, which the AI uses (TACP.EXE 0x68570, see walkTileLine):
+	// walks tile by tile and is stopped by walls and features that are high enough for the height
+	// the line has there, and by a floor on a change of level
+	bool hasTileLine(Vec3<float> from, Vec3<float> to) const;
 
 	bool checkThrowTrajectory(const sp<TileObject> thrower, Vec3<float> start, Vec3<int> end,
 	                          Vec3<float> targetVectorXY, float velocityXY, float velocityZ) const;

@@ -682,6 +682,11 @@ bool BattleUnit::hasSightLineToUnit(const BattleUnit &u) const
 	    .reached;
 }
 
+bool BattleUnit::hasEyeLineToUnit(const BattleUnit &u) const
+{
+	return tileObject->map.hasTileLine(getEyeLocation(), u.getSightTarget());
+}
+
 bool BattleUnit::calculateVisionToUnit(GameState &, BattleUnit &u)
 {
 	// Unit unconscious or we own this unit, skip

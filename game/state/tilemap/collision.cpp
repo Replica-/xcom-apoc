@@ -4,10 +4,12 @@
 #include "game/state/tilemap/collision.h"
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battleitem.h"
+#include "game/state/battle/battlemappart.h"
 #include "game/state/city/vehicle.h"
 #include "game/state/shared/projectile.h"
 #include "game/state/tilemap/tilemap.h"
 #include "game/state/tilemap/tileobject.h"
+#include "game/state/tilemap/tileobject_battlemappart.h"
 #include "game/state/tilemap/tileobject_projectile.h"
 #include "library/line.h"
 #include "library/sp.h"
@@ -207,6 +209,55 @@ SightLineResult TileMap::findSightLine(Vec3<float> from, Vec3<float> to, int lim
 	const Vec3<float> originalScale = {tileSizef.x, tileSizef.y, tileSizef.z * zDivisor};
 	return walkSightLine(Vec3<int>{from * originalScale}, Vec3<int>{to * originalScale}, size,
 	                     startCost, limit, isSet, enterCost, recordTiles);
+}
+
+bool TileMap::hasTileLine(Vec3<float> from, Vec3<float> to) const
+{
+	// The live part of one kind in a tile (the original has one slot for each kind)
+	auto part = [&](int x, int y, int z, TileObject::Type type) -> sp<BattleMapPart>
+	{
+		if (!isTileInBounds(x, y, z))
+		{
+			return nullptr;
+		}
+		for (auto &o : getTile(x, y, z)->ownedObjects)
+		{
+			if (o->getType() != type)
+			{
+				continue;
+			}
+			auto p = std::static_pointer_cast<TileObjectBattleMapPart>(o)->getOwner();
+			if (p && p->isAlive())
+			{
+				return p;
+			}
+		}
+		return nullptr;
+	};
+	// 0x68f50: the height of a wall or feature that stops a line: a movement cost of 255 (+0x4f is
+	// -1), or for a wall a closed door
+	auto partHeight = [&](int mode, int x, int y, int z) -> int
+	{
+		auto type = mode == 1   ? TileObject::Type::LeftWall
+		            : mode == 2 ? TileObject::Type::RightWall
+		                        : TileObject::Type::Feature;
+		auto p = part(x, y, z, type);
+		if (!p)
+		{
+			return 0;
+		}
+		bool blocks = p->type->movement_cost == 255 || (mode != 3 && p->type->door);
+		return blocks ? p->type->height : 0;
+	};
+	// 0x68570: a floor that isn't a gravlift
+	auto solidFloor = [&](int x, int y, int z) -> bool
+	{
+		auto p = part(x, y, z, TileObject::Type::Ground);
+		return p && p->type->floor && !p->type->gravlift;
+	};
+	const Vec3<float> scale = {24.0f, 24.0f, 40.0f};
+	return walkTileLine(Vec3<int>{from * scale}, Vec3<int>{to * scale}, size, partHeight,
+	                    solidFloor);
 }
 
 // Checks if, while going along the trajectory, we reach target tile or get first collision within

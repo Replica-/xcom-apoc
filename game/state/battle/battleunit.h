@@ -503,6 +503,9 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Clear LOF means no friendly fire and no map part in between
 	// Clear LOS means nothing in between
 	bool hasLineToPosition(Vec3<float> targetPosition, bool useLOS = false) const;
+	// The original's eye-to-eye line the AI uses, from this unit's eyes to the other's
+	// (TACP.EXE 0x68570)
+	bool hasEyeLineToUnit(const BattleUnit &u) const;
 	// Line of fire from a given point instead of the muzzle
 	bool hasLineFromPosition(Vec3<float> from, Vec3<float> targetPosition) const;
 	// Where the muzzle would be in the given body state
