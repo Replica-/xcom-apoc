@@ -106,6 +106,24 @@ int main(int argc, char **argv)
 		printf("FAIL: each holds the other up\n");
 		return EXIT_FAILURE;
 	}
+	// A vehicle still outside the junction, heading north into it from the tile south of it, goal
+	// on the junction's south edge, waits for the bike crossing it, as one coming from the north
+	// does (the goal on that edge is in the tile it is leaving, not the junction)
+	auto entrant = city.placeVehicle(*state, roadType, owner,
+	                                 centre + Vec3<float>{0.0f, 0.75f, 0.0f}, 0.0f);
+	entrant->missions.clear();
+	entrant->position = centre + Vec3<float>{0.0f, 0.75f, 0.0f};
+	entrant->goalPosition = centre + Vec3<float>{0.0f, 0.5f, 0.0f};
+	bike->position = centre;
+	bike->goalPosition = centre + Vec3<float>{0.25f, 0.0f, 0.0f};
+	car->position = centre + Vec3<float>{0.0f, -0.4f, 0.0f};
+	bool entrantHeld = entrant->heldUpByTraffic(*state, entrant->goalPosition);
+	printf("vehicle entering from the south: held up %s\n", entrantHeld ? "yes" : "no");
+	if (!entrantHeld)
+	{
+		printf("FAIL: a vehicle entering a junction a bike is crossing doesn't wait\n");
+		return EXIT_FAILURE;
+	}
 	printf("PASS\n");
 	return EXIT_SUCCESS;
 }

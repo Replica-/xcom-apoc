@@ -840,7 +840,26 @@ bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
 		return false;
 	}
 	move = glm::normalize(move);
-	const Vec3<int> goalTile = {(int)floorf(goal.x), (int)floorf(goal.y), (int)floorf(goal.z)};
+	// The tile a vehicle is entering is the one its route goes into (UFO2P.EXE 0x32190 reads the
+	// next tile of the route). A goal on a tile's edge is in the tile to the south or east of it,
+	// but for a vehicle going north or west it is still in the tile it is leaving, so the goal is
+	// looked at a little further along the way
+	auto enteredTile = [](Vec3<float> from, Vec3<float> to)
+	{
+		Vec2<float> way = {to.x - from.x, to.y - from.y};
+		const float length = glm::length(way);
+		if (length > 0.0001f)
+		{
+			way /= length;
+		}
+		else
+		{
+			way = {0.0f, 0.0f};
+		}
+		return Vec3<int>{(int)floorf(to.x + way.x * 0.05f), (int)floorf(to.y + way.y * 0.05f),
+		                 (int)floorf(to.z)};
+	};
+	const Vec3<int> goalTile = enteredTile(position, goal);
 	bool goalIsJunction = false;
 	if (city->map->tileIsValid(goalTile))
 	{
@@ -893,9 +912,7 @@ bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
 		{
 			return true;
 		}
-		const Vec3<int> otherGoalTile = {(int)floorf(other->goalPosition.x),
-		                                 (int)floorf(other->goalPosition.y),
-		                                 (int)floorf(other->goalPosition.z)};
+		const Vec3<int> otherGoalTile = enteredTile(other->position, other->goalPosition);
 		if (otherGoalTile == goalTile && sameWay < 0.7f && other->trafficStallTicks == 0)
 		{
 			const float otherDistance = glm::length(Vec2<float>{
