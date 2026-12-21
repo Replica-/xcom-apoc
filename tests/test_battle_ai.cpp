@@ -1309,6 +1309,76 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 		}
 		return true;
 	}
+	if (finish == 6)
+	{
+		// A unit whose side sees the actor, with a clear line to it but outside its view cone,
+		// turns to face it when it has more than 4 TU (TACP.EXE 0xbd270, 0xbd3e0)
+		battle->mode = Battle::Mode::TurnBased;
+		battle->currentActiveOrganisation = state->getPlayer();
+		battle->visibleEnemies.clear();
+		battle->visibleUnits.clear();
+		agent->visibleEnemies.clear();
+		agent->visibleUnits.clear();
+		alien->visibleEnemies.clear();
+		alien->visibleUnits.clear();
+		// The alien spawned on the agent's tile: put another a few tiles off, with a clear line
+		sp<BattleUnit> reactor;
+		for (int d = 2; d <= 4 && !reactor; d++)
+		{
+			for (auto off : {Vec3<int>{d, 0, 0}, Vec3<int>{-d, 0, 0}, Vec3<int>{0, d, 0},
+			                 Vec3<int>{0, -d, 0}})
+			{
+				Vec3<int> p = (Vec3<int>)agent->position + off;
+				if (p.x < 0 || p.y < 0 || p.x >= battle->size.x || p.y >= battle->size.y ||
+				    !agent->tileObject->map.getTile(p)->canStand)
+				{
+					continue;
+				}
+				auto candidate = battle->spawnUnit(*state, building->owner,
+				                                   {state.get(), "AGENTTYPE_ANTHROPOD"},
+				                                   Vec3<float>(p.x + 0.5f, p.y + 0.5f, p.z), {1, 0});
+				if (candidate && (Vec3<int>)candidate->position != (Vec3<int>)agent->position &&
+				    candidate->hasLineToUnit(agent, true))
+				{
+					reactor = candidate;
+					break;
+				}
+			}
+		}
+		if (!reactor)
+		{
+			printf("    no place for an alien next to the agent\n");
+			return false;
+		}
+		alien->agent->modified_stats.health = 0;
+		alien = reactor;
+		alien->visibleEnemies.clear();
+		alien->visibleUnits.clear();
+		alien->missions.clear();
+		alien->agent->modified_stats.time_units = 50;
+		auto toAgent = BattleUnitMission::getFacing(*alien, agent->position);
+		alien->facing = alien->goalFacing = {-toAgent.x, -toAgent.y};
+		StateRef<BattleUnit> giver(state.get(), agent->id);
+		alien->refreshUnitVision(*state);
+		check(alien->visibleUnits.find(giver) == alien->visibleUnits.end(),
+		      "the agent is outside the alien's view cone");
+		battle->giveInterruptChanceToUnits(*state, giver, 0);
+		check(alien->missions.empty(), "an alien whose side doesn't see the agent doesn't turn");
+		battle->visibleEnemies[alien->owner].insert(giver);
+		alien->agent->modified_stats.time_units = 4;
+		battle->giveInterruptChanceToUnits(*state, giver, 0);
+		check(alien->missions.empty(), "with 4 TU it doesn't turn either");
+		alien->agent->modified_stats.time_units = 50;
+		battle->giveInterruptChanceToUnits(*state, giver, 0);
+		check(!alien->missions.empty() &&
+		          alien->missions.front()->type == BattleUnitMission::Type::Turn &&
+		          alien->missions.front()->targetFacing == toAgent,
+		      "with its side seeing the agent it turns to face it");
+		alien->missions.clear();
+		battle->giveInterruptChanceToUnits(*state, giver, 100000);
+		check(alien->missions.empty(), "an actor with a higher reaction value is left alone");
+		return true;
+	}
 	if (finish == 5)
 	{
 		// Aborting the mission leaves behind the units that are knocked out, alert, seen or with
@@ -2777,7 +2847,7 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		for (int finish = 0; finish < 6; finish++)
+		for (int finish = 0; finish < 7; finish++)
 		{
 			bool tested = false;
 			for (auto &b : buildings)

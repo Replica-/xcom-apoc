@@ -521,6 +521,12 @@ Addresses below are in UFO2P.EXE.
 - **OpenApoc** gives the reacting unit's side control of it, with a TU limit of `max TU × actor's value / reactions` (`Agent::getTULimit`). That limit is the TU level at which the unit would stop qualifying, so it matches the original's condition, but the original allows one automatic action, not a limited turn.
   - **Now:** a reacting unit's interrupt ends as soon as it fires, so a reaction is one shot, as in the original. It used to fire again and again until its TU limit ran out.
   - **Not changed:** a reaction that isn't a shot (turning or moving) still runs until the TU limit. The reacting unit's side can still give it orders while it reacts.
+- **Who qualifies, in detail** (0xbcdc0, the loop over units; 0xbd270 for the willingness): a unit of a side hostile to the actor (0x21b30, the unit's side first) with health above stun, not of side 0x1b, whose reaction value is above the actor's, that can act (0xbd170), and
+  - whose side sees the actor (its per-side flag at +0x25e of the actor), or is the one unit the caller named (0xbcf3e; the caller passes −2 to name none and skip the check);
+  - is willing (0xbd270): the actor's eyes within 1200 of its eyes (0x1f1f0), a sight line (0x73780, from the unit's eyes to the actor's, both four fifths of the height up) that reaches, and then the view cone (0x63100): 1 if the actor is in it, else 2 unless the unit already faces the actor's direction (0x4f190 against +0xee), which gives 0;
+  - a 2 only counts if the unit's side sees the actor, and not for the Chrysalis and Queenspawn (types 5 and 12).
+  - **A 1 fires or does what its setting says** (0xbd3e0), **a 2 turns it to face the actor** if it has more than 4 TU, whatever its setting.
+- **The turn reaction in OpenApoc:** it only handed out reactions to units that had the actor in their own seen list, which is the cone and the line, so a unit with a clear line but facing away did nothing. `Battle::giveInterruptChanceToUnits` now also turns such a unit (hostile, of a side that sees the actor, with the reaction value, not busy (standing in for 0xbd170, which isn't decoded), more than 4 TU, within 1200 and with a sight line, not already facing) with a turn mission, with no interrupt and no firing. Checked by `test_battle_ai`'s turn checks.
 
 ### Time units each turn (TACP.EXE 0xb9920)
 

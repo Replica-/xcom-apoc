@@ -2913,6 +2913,42 @@ void Battle::giveInterruptChanceToUnits(GameState &state, StateRef<BattleUnit> g
 			giveInterruptChanceToUnit(state, giver, {&state, u.second->id}, reactionValue);
 		}
 	}
+	// TACP.EXE 0xbd270, 0xbd3e0 (result 2 and 3): a unit that qualifies to react, whose side sees
+	// the actor, that has a clear line to it within range but doesn't have it in its view cone,
+	// turns to face it when it has more than 4 TU. It doesn't fire
+	for (auto &u : units)
+	{
+		auto &unit = *u.second;
+		if (unit.owner == giver->owner || unit.owner == currentActiveOrganisation ||
+		    unit.getAIType() == AIType::None || unit.getAIType() == AIType::Civilian ||
+		    !unit.isConscious() || unit.isBusy() || !unit.tileObject || !giver->tileObject ||
+		    unit.agent->type.id == "AGENTTYPE_CHRYSALIS" ||
+		    unit.agent->type.id == "AGENTTYPE_QUEENSPAWN" ||
+		    unit.agent->modified_stats.time_units <= 4 ||
+		    unit.owner->isRelatedTo(giver->owner) != Organisation::Relation::Hostile)
+		{
+			continue;
+		}
+		auto sideSees = visibleEnemies.find(unit.owner);
+		if (sideSees == visibleEnemies.end() || sideSees->second.find(giver) == sideSees->second.end() ||
+		    unit.visibleEnemies.find(giver) != unit.visibleEnemies.end() ||
+		    unit.agent->getReactionValue() <= reactionValue)
+		{
+			continue;
+		}
+		// Within 1200 of its eyes, with a sight line to the actor's eyes
+		if (BattleUnit::originalDistance(unit.getEyeLocation(), giver->getSightTarget()) >=
+		        BattleUnit::SIGHT_RANGE ||
+		    !unit.hasSightLineToUnit(*giver))
+		{
+			continue;
+		}
+		if (BattleUnitMission::getFacing(unit, giver->position) == unit.goalFacing)
+		{
+			continue;
+		}
+		unit.setMission(state, BattleUnitMission::turn(unit, giver->position));
+	}
 }
 
 void Battle::giveInterruptChanceToUnit(GameState &state, StateRef<BattleUnit> giver,
