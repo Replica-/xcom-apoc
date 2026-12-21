@@ -3,6 +3,7 @@
 #include "framework/framework.h"
 #include "framework/sound.h"
 #include "game/state/battle/ai/aitype.h"
+#include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/battledoor.h"
 #include "game/state/battle/battleexplosion.h"
 #include "game/state/battle/battlehazard.h"
@@ -2365,60 +2366,57 @@ void Battle::notifyAction(Vec3<int> location, StateRef<BattleUnit> actorUnit)
 	}
 }
 
+bool Battle::isLostOnAbort(GameState &state, BattleUnit &unit)
+{
+	// TACP.EXE 0x127f0 works this out for each unit of the side, for the count it shows and again
+	// when the abort goes ahead (the lost ones are killed with no killer, 0x60080)
+	if (unit.isUnconscious())
+	{
+		return true;
+	}
+	if (auto behavior = UnitAIBehavior::of(unit))
+	{
+		if (behavior->isAlert(state, unit))
+		{
+			return true;
+		}
+	}
+	// seen by a conscious unit hostile to it, either way round (0x21b30)
+	StateRef<BattleUnit> self(&state, unit.id);
+	for (auto &other : units)
+	{
+		if (!other.second->isConscious() || other.second->owner == unit.owner)
+		{
+			continue;
+		}
+		if (unit.owner->isRelatedTo(other.second->owner) != Organisation::Relation::Hostile &&
+		    other.second->owner->isRelatedTo(unit.owner) != Organisation::Relation::Hostile)
+		{
+			continue;
+		}
+		// in its seen list, or in sight of its eyes from the unit's (0x73780)
+		auto &seen = other.second->visibleUnits;
+		if (seen.find(self) != seen.end() ||
+		    (unit.tileObject && other.second->tileObject &&
+		     unit.hasSightLineToUnit(*other.second)))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 int Battle::killStrandedUnits(GameState &state, StateRef<Organisation> org, bool preview)
 {
 	int countKilled = 0;
 
 	for (auto &u : units)
 	{
-		if (u.second->owner != org || u.second->isDead())
+		if (u.second->owner != org || u.second->isDead() || u.second->retreated)
 		{
 			continue;
 		}
-		// Find closest exit
-		float distanceToExit = FLT_MAX;
-		for (auto &e : exits)
-		{
-			float distance = glm::length(u.second->position - (Vec3<float>)e);
-			if (distance < distanceToExit)
-			{
-				distanceToExit = distance;
-			}
-		}
-		// Find closest enemy from org that sees us
-		float distanceToEnemy = FLT_MAX;
-		for (auto &owner : participants)
-		{
-			if (owner == org || owner->isRelatedTo(org) != Organisation::Relation::Hostile)
-			{
-				continue;
-			}
-			for (auto &spotted : visibleUnits.at(owner))
-			{
-				if (spotted.id != u.first)
-				{
-					continue;
-				}
-				// Org sees this unit
-				// Look for closest unit from this org
-				for (auto &e : units)
-				{
-					if (e.second->owner != owner || e.second->isDead())
-					{
-						continue;
-					}
-					float distance = glm::length(u.second->position - e.second->position);
-					if (distance < distanceToEnemy)
-					{
-						distanceToEnemy = distance;
-					}
-				}
-				// No need to look further, we already processed this org
-				break;
-			}
-		}
-		// Exit must be three times closer than enemy for escape to be possible
-		if (distanceToEnemy / 3.0f < distanceToExit)
+		if (isLostOnAbort(state, *u.second))
 		{
 			countKilled++;
 			if (!preview)

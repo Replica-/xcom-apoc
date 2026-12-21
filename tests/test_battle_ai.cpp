@@ -1309,6 +1309,37 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 		}
 		return true;
 	}
+	if (finish == 5)
+	{
+		// Aborting the mission leaves behind the units that are knocked out, alert, seen or with
+		// a sight line to a conscious hostile unit (TACP.EXE 0x127f0, 0x69750)
+		auto ai = UnitAIBehavior::of(*agent);
+		check(ai != nullptr, "the agent has the behaviour AI");
+		agent->visibleUnits.clear();
+		agent->visibleEnemies.clear();
+		alien->visibleUnits.clear();
+		alien->visibleEnemies.clear();
+		battle->visibleUnits.clear();
+		alien->agent->modified_stats.health = 0;
+		check(!battle->isLostOnAbort(*state, *agent), "an agent alone, with no one up, gets away");
+		check(!ai->isAlert(*state, *agent), "and is not alert");
+		alien->agent->modified_stats.health = alienHealth;
+		check(battle->isLostOnAbort(*state, *agent),
+		      "an agent with a sight line to a conscious alien is left behind");
+		alien->visibleUnits.clear();
+		alien->agent->modified_stats.health = 0;
+		agent->stunDamage = agent->agent->getHealth() + 1;
+		check(battle->isLostOnAbort(*state, *agent), "a knocked-out agent is left behind");
+		agent->stunDamage = 0;
+		ai->currentTarget = {state.get(), alien->id};
+		check(ai->isAlert(*state, *agent) && battle->isLostOnAbort(*state, *agent),
+		      "an agent with a target is alert and left behind");
+		ai->currentTarget = nullptr;
+		check(!battle->isLostOnAbort(*state, *agent), "once it has none it gets away again");
+		const int preview = battle->killStrandedUnits(*state, state->getPlayer(), true);
+		check(preview == 0, "and nothing is lost with a preview of the abort");
+		return true;
+	}
 	if (finish == 3)
 	{
 		// A raid is won with an alien still standing: it scores as a kill (0x2345c), once
@@ -2746,7 +2777,7 @@ int main(int argc, char **argv)
 				}
 			}
 		}
-		for (int finish = 0; finish < 5; finish++)
+		for (int finish = 0; finish < 6; finish++)
 		{
 			bool tested = false;
 			for (auto &b : buildings)

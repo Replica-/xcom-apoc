@@ -34,7 +34,8 @@ Notes for picking the work up again in a new session. Background is in `docs/ori
 
 - The countdown also waits on the on-screen message list (0x1b8e40 / 0x1b8e44, identified, not ported: OpenApoc's messages have their own timing).
 - Alien building raids (battle mission type 1, `Battle::isAlienBuildingObjective`): the objective rule (0x25590) is ported, with the original's tile lists, and so are the Dimension Gate's diagonal collapse (0x257c0, `collapseType` on the map part type) and the scoring of enemies left standing at such a win (0x2345c). The map part types come from the `battle_map_tilesets` extraction (not `common_gamestate`): re-run `OpenApoc_DataExtractor --Extractor.extract=battle_map_tilesets` after changing them. The test's gate section needs it (`finish == 4` in `runAlienBuilding`).
-- The AI's eye-to-eye line (0x68570 → 0x68f50), the map looks (0x75460) and the other callers of 0x73780 (0x129e7, 0x12cf5, 0xbd357) weren't ported or looked at.
+- **Abort mission (0x127f0, with the sight-line calls at 0x129e7 and 0x12cf5), ported:** `Battle::isLostOnAbort`, `UnitAIBehavior::isAlert` (0x69750). It replaced OpenApoc's exit-distance rule; see "Aborting the mission" in the doc. Not tried in a running game.
+- The AI's eye-to-eye line (0x68570 → 0x68f50), the map looks (0x75460) and the last caller of 0x73780 (0xbd357) weren't ported or looked at.
 - Earlier candidates still open:
   - checking in a live battle the movement flags that large and flying units pass, and the Hyperworm's single reaction bite (#1324), using `battle.state` in `D:\development\dosbox-x\tools`;
   - the old stuck-vehicle reports (#562, #789, #968, #989).

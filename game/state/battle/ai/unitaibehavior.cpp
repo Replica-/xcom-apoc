@@ -165,6 +165,57 @@ sp<AIMovement> moveTo(BattleUnit &u, AIMovement::Type type, Vec3<int> where)
 
 UnitAIBehavior::UnitAIBehavior() { type = Type::Behavior; }
 
+sp<UnitAIBehavior> UnitAIBehavior::of(BattleUnit &u)
+{
+	for (auto &ai : u.aiList.aiList)
+	{
+		if (ai->type == UnitAI::Type::Behavior)
+		{
+			return std::static_pointer_cast<UnitAIBehavior>(ai);
+		}
+	}
+	return nullptr;
+}
+
+bool UnitAIBehavior::isAlert(GameState &state, const BattleUnit &u) const
+{
+	// TACP.EXE 0x69750: a conscious unit in the unit's own seen list
+	for (auto &seen : u.visibleUnits)
+	{
+		if (seen->isConscious())
+		{
+			return true;
+		}
+	}
+	// a target (+0x258)
+	if (currentTarget)
+	{
+		return true;
+	}
+	// 0x66c40: a conscious unit hostile to this one, either way round, that this unit's side sees
+	// and that has this unit in its own seen list
+	auto &battle = *state.current_battle;
+	StateRef<BattleUnit> self(&state, u.id);
+	auto sideSees = battle.visibleUnits.find(u.owner);
+	if (sideSees != battle.visibleUnits.end())
+	{
+		for (auto &other : sideSees->second)
+		{
+			if (!other->isConscious() || other->visibleUnits.find(self) == other->visibleUnits.end())
+			{
+				continue;
+			}
+			if (u.owner->isRelatedTo(other->owner) == Organisation::Relation::Hostile ||
+			    other->owner->isRelatedTo(u.owner) == Organisation::Relation::Hostile)
+			{
+				return true;
+			}
+		}
+	}
+	// a hit not faced yet (+0x286), a held spot (+0x2a6), a step out (+0x2a8)
+	return hitSet || spotPasses > 0 || peekState != PeekState::None;
+}
+
 int UnitAIBehavior::targetScore(int distance, bool targetsUnit, bool current, bool ordered,
                                 bool hitUnit, bool threat)
 {

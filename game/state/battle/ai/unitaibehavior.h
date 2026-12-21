@@ -128,6 +128,12 @@ class UnitAIBehavior : public UnitAI
 	StateRef<BattleUnit> pickTarget(GameState &state, BattleUnit &u);
 	// The current target (the original's +0x258)
 	StateRef<BattleUnit> currentTarget;
+	// Whether the unit is alert (TACP.EXE 0x69750): it sees a conscious unit, has a target, is
+	// seen by a hostile unit its side sees (0x66c40), or has a hit, a held spot or a step out
+	// pending (+0x286, +0x2a6, +0x2a8)
+	bool isAlert(GameState &state, const BattleUnit &u) const;
+	// The behaviour AI of a unit, if it has one
+	static sp<UnitAIBehavior> of(BattleUnit &u);
 
 	// Being hit: where from and when (the original's hit count +0x286 and attacker +0x288). Kept
 	// even while the routine isn't running for the unit, as the original counts every hit

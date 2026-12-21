@@ -752,7 +752,7 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - **Smoke** is added when a looked-at voxel is in a tile other than the last looked-at one: the tile's byte holds the kind in its top two bits and a 6-bit density: 0 smoke (8 a point), 1 alien gas and 3 stun gas (4 a point). Kind 2, fire, runs the same code without setting the amount (0x73e4b reads a local, [esp+0x54], that only the other kinds set), so a tile on fire adds whatever the line added for smoke or gas last. Before any, the original adds whatever was on the stack, taken as nothing. So fire has no cost of its own, but repeats the last one. A byte of 0 adds nothing and leaves the last amount as it was.
   - **Reaching the end** means standing on the end voxel after a step. If that voxel is itself set (and looked at), the line still counts as reaching it; blocked earlier, it's a miss.
   - **Edges:** a line that goes below the ground fails. Tiles outside the map have no voxels, and add no smoke. A line starting off the map by less than a tile at x or y below 0 reads stale pointers and rows before a bitmap in the original; that isn't followed.
-  - **Used for** a unit seeing a unit (0x72743, `BattleUnit::calculateVisionToUnit`) and psi (0x87eb5, in `getPsiChanceForEquipment`: a target already seen is in reach, otherwise its eyes must be within 1200 and in the view cone, and the line must reach). The other callers (0x129e7 and 0x12cf5 after a hostility check, 0xbd357 after a distance check) weren't looked at; the AI's own eye-to-eye line (0x68570) is a different routine (0x68f50), and the map looks use another walk (0x75460), neither ported.
+  - **Used for** a unit seeing a unit (0x72743, `BattleUnit::calculateVisionToUnit`), psi (0x87eb5, in `getPsiChanceForEquipment`: a target already seen is in reach, otherwise its eyes must be within 1200 and in the view cone, and the line must reach) and aborting the mission (0x129e7 and 0x12cf5, see "Aborting the mission" below). The last caller (0xbd357, after a distance check) wasn't looked at; the AI's own eye-to-eye line (0x68570) is a different routine (0x68f50), and the map looks use another walk (0x75460), neither ported.
   - **Scale:** the walk is in the original's voxels, 40 up a tile. OpenApoc's battle voxel maps are 20 up, one per layer of the original's 2, so `TileMap::findSightLine` halves the height when it looks at a voxel.
   - **Psi after the change:** it used to need only a line from the muzzle to the target, at any distance and in any direction. A unit that has ducked behind low cover, so its eyes are below the cover, now can't use psi on what it doesn't already see.
   - **Smoke in OpenApoc** is stored per tile as the cost in the original's units (`Tile::sightHazardCost`, set by `BattleHazard::updateTileVisionBlock`), capped at 63 points.
@@ -762,6 +762,16 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - OpenApoc still looks at the map by its own method, not the original's block-by-block pass with its level counter.
   - The map looks' cost a tile of distance varies a little with the line's direction (48 straight, about 51 diagonally); their smoke uses the straight figure.
   - The sight line walk hasn't been tried in a running battle.
+
+### Aborting the mission (TACP.EXE 0x127f0, from 0x1108c and 0xb9d15)
+
+- **Who is left behind:** for each unit of the side with health left, 0x127f0 works out whether it is lost. It is if any of these holds:
+  - it is knocked out (stun at least its health);
+  - it is alert (0x69750: it has a conscious unit in its seen list, a target (+0x258), or a conscious hostile unit that its side sees has it in that unit's own seen list (0x66c40), or one of its hit count, hold or step-out states (+0x286, +0x2a6, +0x2a8) is set);
+  - a conscious unit hostile to it (either way round, 0x21b30) has it in its seen list;
+  - or a sight line (0x73780) from its eyes to such a unit's eyes reaches.
+- **The abort:** the count of lost units is shown, and on a yes each lost unit is killed with no killer (0x60080, called with -1 for the killer; the routine that handles a unit's death, read from its tile and score handling, not seen running). The others leave: the unit's slot is freed (its id is moved to +2 and the id word set to -1), and the outcome is worked out again (0x23190), ending the battle when it is decided.
+- **OpenApoc before:** a unit was lost when the nearest enemy that saw it was less than three times as far as the nearest exit. There is no exit in the original's rule at all, and a unit knocked out or alert, or one an enemy has a line to without having seen it yet, was not lost. `Battle::isLostOnAbort` follows the original now, with `UnitAIBehavior::isAlert` for 0x69750 (the AI's own target, hit, hold and step-out state stand in for +0x258, +0x286, +0x2a6 and +0x2a8). Checked by the "abort" checks of `test_battle_ai`.
 
 ### Ducking behind cover (TACP.EXE 0x65d70, 0x6a730, 0x69070)
 

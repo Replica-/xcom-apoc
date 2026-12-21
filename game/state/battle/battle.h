@@ -267,6 +267,11 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// Notify about action happening
 	void notifyAction(Vec3<int> location = {-1, -1, -1}, StateRef<BattleUnit> actorUnit = nullptr);
 
+	// Whether aborting the mission leaves the unit behind to die (TACP.EXE 0x127f0): it is knocked
+	// out, or alert (0x69750), or seen by a conscious hostile unit, or has a sight line to one
+	bool isLostOnAbort(GameState &state, BattleUnit &unit);
+	// Kills the units of the organisation that an abort leaves behind, and returns how many; with
+	// `preview` only counts them
 	int killStrandedUnits(GameState &state, StateRef<Organisation> org, bool preview = false);
 	void abortMission(GameState &state);
 	void checkMissionEnd(GameState &state, bool retreated, bool forceReCheck = false);
