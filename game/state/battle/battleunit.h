@@ -931,13 +931,6 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 
 	// Calculate unit's vision to terrain
 	void calculateVisionToTerrain(GameState &state);
-	// Calculate unit's vision to LBs checking every one independently
-	// Figure out a center tile of a block and check if it's visible (no collision)
-	void calculateVisionToLosBlocks(GameState &state, std::set<int> &discoveredBlocks,
-	                                std::set<int> &blocksToCheck);
-	// Calculate unit's vision to LBs using "shotgun" approach:
-	// Shoot 25 beams and include everything that was passed through into list of visible blocks
-	void calculateVisionToLosBlocksLazy(GameState &state, std::set<int> &discoveredBlocks);
 	// Calculate vision to every other unit
 	void calculateVisionToUnits(GameState &state);
 	// Return if unit sees unit

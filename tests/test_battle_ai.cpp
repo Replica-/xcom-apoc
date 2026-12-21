@@ -281,6 +281,36 @@ bool runSight(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<B
 					check(!sees(*state, *agent, alien), "doesn't see it once turned away from it");
 					place(*state, *battle, agent, p, d);
 					alien->setPosition(*state, map.getTile(far)->getRestingPosition(), true);
+
+					// The map looks (0x74050, 0x75460): from the block centres in the map data
+					bool centresInside = true;
+					for (auto &lb : battle->losBlocks)
+					{
+						centresInside = centresInside && lb->contains(lb->centre);
+					}
+					check(centresInside, "every block's centre from the map data is inside it");
+					auto &seen = battle->visibleBlocks.at(agent->owner);
+					std::fill(seen.begin(), seen.end(), false);
+					agent->refreshUnitVision(*state);
+					int own = battle->getLosBlockID(p.x, p.y, p.z);
+					int others = 0;
+					bool inRange = true;
+					for (int i = 0; i < (int)seen.size(); i++)
+					{
+						if (!seen[i] || i == own)
+						{
+							continue;
+						}
+						others++;
+						auto &lb = *battle->losBlocks[i];
+						// The nearest tile of a block it showed is within what the walk can cost
+						int dx = std::max({lb.start.x - p.x, 0, p.x - (lb.end.x - 1)});
+						int dy = std::max({lb.start.y - p.y, 0, p.y - (lb.end.y - 1)});
+						inRange = inRange && std::max(dx, dy) <= 26;
+					}
+					check(seen[own], "the block it stands in is seen");
+					check(others > 0, "it sees other blocks of the map from there");
+					check(inRange, "no block beyond the walk's reach is shown");
 					return true;
 				}
 			}

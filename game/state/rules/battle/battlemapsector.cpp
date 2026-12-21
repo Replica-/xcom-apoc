@@ -23,6 +23,7 @@ sp<BattleMapSector::LineOfSightBlock> BattleMapSector::LineOfSightBlock::clone(V
 
 	b->start = start + shift;
 	b->end = end + shift;
+	b->centre = centre + shift;
 
 	b->ai_patrol_priority = ai_patrol_priority;
 	b->ai_target_priority = ai_target_priority;

@@ -182,9 +182,13 @@ SightLineResult TileMap::findSightLine(Vec3<float> from, Vec3<float> to, int lim
 	// The walk is in the original's voxels, 40 up a tile; OpenApoc's maps have 20, each the
 	// original's layer of 2
 	const int zDivisor = std::max(1, 40 / std::max(1, voxelMapSize.z));
+	// The first slot of the original's (ground, left wall, right wall, feature) with a voxel set
+	int hitSlot = -1;
 	auto isSet = [&](Vec3<int> originalPoint) {
 		Vec3<int> point = {originalPoint.x, originalPoint.y, originalPoint.z / zDivisor};
 		const Tile *t = this->getTile(point / tileSize);
+		bool found = false;
+		hitSlot = -1;
 		for (auto &obj : t->intersectingObjects)
 		{
 			if (!obj->hasVoxelMap(true) || obj == ignoredObject ||
@@ -200,15 +204,23 @@ SightLineResult TileMap::findSightLine(Vec3<float> from, Vec3<float> to, int lim
 			auto voxelMap = obj->getVoxelMap(voxelPos / tileSize, true);
 			if (voxelMap && voxelMap->getBit(voxelPos % tileSize))
 			{
-				return true;
+				int slot = obj->type == TileObject::Type::Ground      ? 0
+				           : obj->type == TileObject::Type::LeftWall  ? 1
+				           : obj->type == TileObject::Type::RightWall ? 2
+				                                                      : 3;
+				hitSlot = found ? std::min(hitSlot, slot) : slot;
+				found = true;
 			}
 		}
-		return false;
+		return found;
 	};
 	auto enterCost = [&](Vec3<int> tile) { return this->getTile(tile)->sightHazardCost; };
 	const Vec3<float> originalScale = {tileSizef.x, tileSizef.y, tileSizef.z * zDivisor};
-	return walkSightLine(Vec3<int>{from * originalScale}, Vec3<int>{to * originalScale}, size,
-	                     startCost, limit, isSet, enterCost, recordTiles);
+	auto result = walkSightLine(Vec3<int>{from * originalScale}, Vec3<int>{to * originalScale},
+	                            size, startCost, limit, isSet, enterCost, recordTiles);
+	// The walk stops at the first voxel set, so the last one it asked about is the one it hit
+	result.hitSlot = result.blocked ? hitSlot : -1;
+	return result;
 }
 
 bool TileMap::hasTileLine(Vec3<float> from, Vec3<float> to) const

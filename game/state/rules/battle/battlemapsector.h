@@ -35,6 +35,8 @@ class BattleMapSector : public StateObject<BattleMapSector>
 		Vec3<int> start = {0, 0, 0};
 		// Exclusive upper boundary
 		Vec3<int> end = {0, 0, 0};
+		// The tile the original aims at when it looks at the block from afar (TACP.EXE 0x74050)
+		Vec3<int> centre = {0, 0, 0};
 
 		int ai_patrol_priority = 0;
 		int ai_target_priority = 0;

@@ -53,7 +53,10 @@ struct LineOfSightData
 	uint16_t end_x;
 	uint16_t end_y;
 	uint16_t end_z;
-	uint8_t unknown02[6];
+	// Where the original looks at the block from afar: a tile near its middle (TACP.EXE 0x74050)
+	uint16_t centre_x;
+	uint16_t centre_y;
+	uint16_t centre_z;
 	// Neighbouring blocks (TACP.EXE 0xa4857): the block's index in its sector, then link values
 	// for walkers and flyers
 	struct

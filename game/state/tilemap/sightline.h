@@ -29,6 +29,12 @@ struct SightLineResult
 	// Where it met it, in voxels, and the tile the line was in before it
 	Vec3<int> hitVoxel = {0, 0, 0};
 	Vec3<int> hitTile = {0, 0, 0};
+	// What kind of part it was, as the original's slot: 0 ground, 1 left wall, 2 right wall, 3
+	// feature; set by TileMap::findSightLine, -1 when it isn't known
+	int hitSlot = -1;
+	// The voxel it met was in a tile the line hadn't looked at before (that tile is the last of
+	// tiles, when they are recorded)
+	bool hitNewTile = false;
 	// What the line has cost so far
 	int cost = 0;
 	// The tiles it looked at, in order
@@ -182,6 +188,7 @@ SightLineResult walkSightLine(Vec3<int> from, Vec3<int> to, Vec3<int> mapSize, i
 			{
 				result.blocked = true;
 				result.hitVoxel = p;
+				result.hitNewTile = tile != prevTile;
 				// The tile the line was in before it, on each axis it was still moving up in
 				result.hitTile = tile;
 				if (prevTile.x < tile.x)

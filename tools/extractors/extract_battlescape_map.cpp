@@ -395,6 +395,7 @@ InitialGameStateExtractor::extractMapSectors(GameState &state, const UString &ma
 					int z_max = std::max(ldata.begin_z, ldata.end_z);
 					los_block->start = {x_min, y_min, z_min};
 					los_block->end = {x_max + 1, y_max + 1, z_max + 1};
+					los_block->centre = {ldata.centre_x, ldata.centre_y, ldata.centre_z};
 					los_block->ai_patrol_priority = ldata.ai_patrol_priority;
 					los_block->ai_target_priority = ldata.ai_target_priority;
 					bool walkerLink = false;

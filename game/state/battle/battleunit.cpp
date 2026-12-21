@@ -339,23 +339,6 @@ void BattleUnit::refreshUnitVisibility(GameState &state)
 	}
 }
 
-namespace
-{
-// The longest sight line, in tiles, that findCollision may run before smoke is counted: the line
-// is in range (its original distance is under the range), and the length is scaled so that smoke
-// thins it at the original's rate, about 48 of the original's units a tile.
-unsigned sightLineRange(Vec3<float> from, Vec3<float> to, int range)
-{
-	int d = BattleUnit::originalDistance(from, to);
-	float length = glm::length(to - from);
-	if (d <= 0)
-	{
-		return (unsigned)std::max(1, range / 48);
-	}
-	return (unsigned)std::max(1.0f, ceilf(length * (float)range / (float)d));
-}
-} // namespace
-
 int BattleUnit::originalDistance(Vec3<float> from, Vec3<float> to)
 {
 	int a = (int)std::abs((to.x - from.x) * 24.0f);
@@ -461,53 +444,75 @@ bool BattleUnit::isWithinVision(Vec3<float> point, int range)
 
 void BattleUnit::calculateVisionToTerrain(GameState &state)
 {
+	// TACP.EXE 0x74050: every block of the map the side hasn't seen is looked at from the unit's
+	// eyes, in a tile near its middle (the tile in the map data, 24 across, 15 of 40 up), with
+	// the sight range (1200) and the view cone, and then with the sight line (0x75460, the same
+	// walk as 0x73780). The original looks at the blocks of the levels next to the unit's, and
+	// the others in turn on later passes. A refresh here is made when the unit moves or turns
+	// rather than all the time, so all levels are looked at.
 	auto &battle = *state.current_battle;
-
-	static const int lazyLimit = 5 * 9;
-	std::set<int> discoveredBlocks;
+	auto &map = *battle.map;
 	auto &visibleBlocks = battle.visibleBlocks.at(owner);
+	std::set<int> discoveredBlocks;
 
-	// Update unit's vision of los block he's standing in
+	// The unit's own block is seen
+	const int ownBlock = battle.getLosBlockID(position.x, position.y, position.z);
+	if (!visibleBlocks.at(ownBlock))
 	{
-		auto idx = battle.getLosBlockID(position.x, position.y, position.z);
-		if (!visibleBlocks.at(idx))
-		{
-			visibleBlocks.at(idx) = true;
-			discoveredBlocks.insert(idx);
-		}
+		visibleBlocks.at(ownBlock) = true;
+		discoveredBlocks.insert(ownBlock);
 	}
 
-	auto blocksToCheck = std::set<int>();
-	int totalChecks = 0;
-	// Calc los to other blocks we haven't seen yet
+	const auto eyes = getEyeLocation();
 	for (int idx = 0; idx < (int)visibleBlocks.size(); idx++)
 	{
-		// Block already seen
-		if (visibleBlocks.at(idx))
+		if (visibleBlocks.at(idx) || discoveredBlocks.count(idx))
 		{
 			continue;
 		}
-
-		totalChecks++;
-		blocksToCheck.insert(idx);
-		if (totalChecks >= lazyLimit)
+		auto &l = *battle.losBlocks.at(idx);
+		auto centre = l.centre;
+		if (!l.contains(centre))
 		{
-			break;
+			// Data without the original's centre
+			centre = (l.start + l.end - Vec3<int>{1, 1, 1}) / 2;
 		}
-	}
-
-	if (totalChecks >= lazyLimit)
-	{
-		calculateVisionToLosBlocksLazy(state, discoveredBlocks);
-	}
-	else
-	{
-		calculateVisionToLosBlocks(state, discoveredBlocks, blocksToCheck);
+		const Vec3<float> aim = {centre.x + 0.5f, centre.y + 0.5f, centre.z + 15.0f / 40.0f};
+		if (!isWithinVision(aim, SIGHT_RANGE))
+		{
+			continue;
+		}
+		auto r = map.findSightLine(eyes, aim, SIGHT_RANGE, 0, mapPartSet, tileObject, true);
+		// Each tile the line enters that is in another block shows that block (0x75c19). A line
+		// stopped by a wall or the ground doesn't show the tile it hit; one stopped by a feature
+		// shows the tile it was in before
+		auto tiles = r.tiles;
+		if (r.blocked && r.hitNewTile)
+		{
+			tiles.pop_back();
+			if (r.hitSlot == 3)
+			{
+				tiles.push_back(r.hitTile);
+			}
+		}
+		for (auto &t : tiles)
+		{
+			if (!map.isTileInBounds(t))
+			{
+				continue;
+			}
+			int b = battle.getLosBlockID(t.x, t.y, t.z);
+			if (b >= 0 && b != ownBlock && !visibleBlocks.at(b))
+			{
+				discoveredBlocks.insert(b);
+			}
+		}
 	}
 
 	// Reveal all discovered blocks
 	for (auto &idx : discoveredBlocks)
 	{
+		visibleBlocks.at(idx) = true;
 		auto l = battle.losBlocks.at(idx);
 		for (int x = l->start.x; x < l->end.x; x++)
 		{
@@ -516,145 +521,6 @@ void BattleUnit::calculateVisionToTerrain(GameState &state)
 				for (int z = l->start.z; z < l->end.z; z++)
 				{
 					battle.setVisible(owner, x, y, z);
-				}
-			}
-		}
-	}
-}
-
-void BattleUnit::calculateVisionToLosBlocks(GameState &state, std::set<int> &discoveredBlocks,
-                                            std::set<int> &blocksToCheck)
-{
-	auto eyesPos = getEyeLocation();
-	auto &battle = *state.current_battle;
-	auto &map = *battle.map;
-
-	auto &visibleBlocks = battle.visibleBlocks.at(owner);
-	for (auto &idx : blocksToCheck)
-	{
-		// Get block and its center
-		auto &l = *battle.losBlocks.at(idx);
-		auto centerXY = Vec3<int>{(l.start.x + l.end.x) / 2, (l.start.y + l.end.y) / 2, 0};
-		// Set target to center
-		bool targetFound = false;
-		auto target = centerXY;
-		// Set target's Z to our level (or closest possible)
-		int posZ = position.z;
-		if (posZ >= l.start.z && posZ < l.end.z)
-		{
-			target.z = posZ;
-		}
-		else if (posZ < l.start.z)
-		{
-			target.z = l.start.z;
-		}
-		else
-		{
-			target.z = l.end.z - 1;
-		}
-		// Try to target center of LOS block (on our Z level)
-		if (isWithinVision(target))
-		{
-			targetFound = true;
-		}
-		// Try to target point within that is closest to our sight's middlepoint
-		else
-		{
-			// Get point in the middle of our sight forward
-			int dist = facing.x != 0 && facing.y != 0 ? sightRange() / 72 / 2 : sightRange() / 48 / 2;
-			auto sightMiddleXY = (Vec3<int>)position;
-			sightMiddleXY.x += facing.x * dist;
-			sightMiddleXY.y += facing.y * dist;
-			// Get point closest to that point
-			target.x =
-			    std::abs(l.start.x - sightMiddleXY.x) < std::abs(l.end.x - 1 - sightMiddleXY.x)
-			        ? l.start.x
-			        : l.end.x - 1;
-			target.y =
-			    std::abs(l.start.y - sightMiddleXY.y) < std::abs(l.end.y - 1 - sightMiddleXY.y)
-			        ? l.start.y
-			        : l.end.y - 1;
-			if (posZ >= l.start.z && posZ < l.end.z)
-			{
-				target.z = posZ;
-			}
-			else if (posZ < l.start.z)
-			{
-				target.z = l.start.z;
-			}
-			else
-			{
-				target.z = l.end.z - 1;
-			}
-			// Try to target that point
-			if (isWithinVision(target))
-			{
-				targetFound = true;
-			}
-		}
-
-		// If target is found then we can try to los to this block
-		if (targetFound)
-		{
-			Vec3<float> point = {target.x + 0.5f, target.y + 0.5f, target.z + 0.5f};
-			auto c = map.findCollision(eyesPos, point, mapPartSet, tileObject, true, false,
-			                           sightLineRange(eyesPos, point, sightRange()));
-
-			// FIXME: Handle collisions with left/right/ground that prevent seeing inside
-			// If going positive on axes, we must shorten our beam a little bit, so that if
-			// collision was with a wall or ground, it would not consider a block as seen
-
-			if (!c.outOfRange && (!c || l.contains(c.position)))
-			{
-				visibleBlocks.at(idx) = true;
-				discoveredBlocks.insert(idx);
-			}
-		}
-	}
-}
-
-void BattleUnit::calculateVisionToLosBlocksLazy(GameState &state, std::set<int> &discoveredBlocks)
-{
-	auto eyesPos = getEyeLocation();
-	auto &battle = *state.current_battle;
-	auto &map = *battle.map;
-
-	auto &visibleBlocks = battle.visibleBlocks.at(owner);
-	auto &tileToLosBlock = battle.tileToLosBlock;
-
-	// Rays fanned across the vision cone (TACP.EXE 0x63100: about 76 degrees to either side of the
-	// facing) at nine angles up and down, each as long as the sight range in its direction.
-	// First value is multiplier for XY part of vector, second value is vector's Z
-	static const std::vector<Vec2<float>> zTarget = {{0.18f, 1.0f},  {1.0f, 1.0f},  {1.0f, 0.55f},
-	                                                 {1.0f, 0.18f},  {1.0f, 0.0f},  {1.0f, -0.18f},
-	                                                 {1.0f, -0.55f}, {1.0f, -1.0f}, {0.18f, -1.0f}};
-	const float facingAngle = atan2f((float)facing.y, (float)facing.x);
-	const int range = sightRange();
-
-	for (int z = 0; z < 9; z++)
-	{
-		for (int xy = 0; xy < 9; xy++)
-		{
-			float angle = facingAngle + glm::radians(-76.0f + 19.0f * xy);
-			Vec3<float> targetVector = {cosf(angle) * zTarget.at(z).x,
-			                            sinf(angle) * zTarget.at(z).x, zTarget.at(z).y};
-			targetVector = glm::normalize(targetVector);
-			// Length that reaches the sight range in the original's distance
-			float unit = (float)originalDistance({0.0f, 0.0f, 0.0f}, targetVector * 100.0f) / 100.0f;
-			targetVector *= unit > 0.0f ? (float)range / unit : (float)range / 48.0f;
-
-			auto c = map.findCollision(eyesPos, eyesPos + targetVector, mapPartSet, tileObject,
-			                           true, false, (unsigned)ceilf(glm::length(targetVector)),
-			                           true);
-
-			for (auto &t : c.passedTiles)
-			{
-				auto idx = tileToLosBlock.at(t.z * battle.size.x * battle.size.y +
-				                             t.y * battle.size.x + t.x);
-				if (!visibleBlocks.at(idx))
-				{
-					visibleBlocks.at(idx) = true;
-					discoveredBlocks.insert(idx);
 				}
 			}
 		}

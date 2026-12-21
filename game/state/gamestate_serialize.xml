@@ -745,6 +745,7 @@
     <name>BattleMapSector::LineOfSightBlock</name>
     <member>start</member>
     <member>end</member>
+    <member>centre</member>
     <member>ai_patrol_priority</member>
     <member>ai_target_priority</member>
     <member>spawn_type</member>
