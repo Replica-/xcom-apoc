@@ -123,9 +123,10 @@ int main(int argc, char **argv)
 			printf("Failed to start a new game from %s\n", gamestate.c_str());
 			return EXIT_FAILURE;
 		}
+		state->startGame();
+		// After startGame, which seeds from the clock when the SeedRng feature is on
 		const char *seed = std::getenv("OPENAPOC_SEED");
 		state->rng.seed(seed ? std::strtoull(seed, nullptr, 10) : 424242ULL);
-		state->startGame();
 	}
 	else if (!state->loadGame(savePath))
 	{

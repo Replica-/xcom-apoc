@@ -848,6 +848,15 @@ bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
 		goalIsJunction = scenery && scenery->type->tile_type == SceneryTileType::TileType::Road &&
 		                 scenery->type->road_type == SceneryTileType::RoadType::Junction;
 	}
+	// A vehicle that is already on the junction has nothing to wait to enter. Two vehicles inside
+	// one, a car leaving it and a bike crossing it, would otherwise each hold the other up for
+	// ever (the goal of a vehicle leaving by a tile's edge is that edge, still in the tile)
+	const Vec3<int> myTile = {(int)floorf(position.x), (int)floorf(position.y),
+	                          (int)floorf(position.z)};
+	if (myTile == goalTile)
+	{
+		goalIsJunction = false;
+	}
 	const float myDistance = glm::length(Vec2<float>{goal.x - position.x, goal.y - position.y});
 
 	for (auto &pair : state.vehicles)

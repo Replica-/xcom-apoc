@@ -244,3 +244,9 @@ add_test(NAME ${TEST} COMMAND ${TEST}
 set(TEST test_battle_ai)
 add_executable(${TEST} ${TEST}.cpp)
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
+
+# Two road vehicles in one junction must not hold each other up for ever, run by hand on a new
+# game.
+set(TEST test_traffic_junction)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
