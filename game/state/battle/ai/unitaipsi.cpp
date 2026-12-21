@@ -143,10 +143,11 @@ int UnitAIPsi::score(GameState &state, BattleUnit &u, BattleUnit &target, PsiSta
 	if (!current)
 	{
 		s = 1000 * std::max(0, energy - initiationCost(status)) / energy;
-		// 0x87c60 with its sight check: no line between the units' eyes, or too little energy,
-		// gives 0
+		// 0x87c60 with its flag set (0x9222f): no eye-to-eye line (0x68570) between the units,
+		// or too little energy, gives 0
 		s = s *
-		    u.getPsiChanceForEquipment(StateRef<BattleUnit>(&state, target.id), status, bender) /
+		    u.getPsiChanceForEquipment(StateRef<BattleUnit>(&state, target.id), status, bender,
+		                               true) /
 		    100;
 	}
 	s = s * std::max(0, energy - upkeepCost(status)) / energy;

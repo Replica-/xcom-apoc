@@ -512,9 +512,11 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	Vec3<float> getMuzzleLocation(BodyState bodyState) const;
 
 	// Psi
-	// Get chance of psi attack to succeed
+	// Get chance of psi attack to succeed. The computer's scoring of a psi attack asks the
+	// original's routine (TACP.EXE 0x87c60) for the eye-to-eye line of the AI (0x68570) instead
+	// of the unit's sight (eyeLine)
 	int getPsiChanceForEquipment(StateRef<BattleUnit> target, PsiStatus status,
-	                             StateRef<AEquipmentType> item);
+	                             StateRef<AEquipmentType> item, bool eyeLine = false);
 	// Starts attacking target, returns if attack successful
 	bool startAttackPsi(GameState &state, StateRef<BattleUnit> target, PsiStatus status,
 	                    StateRef<AEquipmentType> item);

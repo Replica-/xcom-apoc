@@ -1089,7 +1089,7 @@ bool BattleUnit::hasLineToPosition(Vec3<float> targetPosition, bool useLOS) cons
 }
 
 int BattleUnit::getPsiChanceForEquipment(StateRef<BattleUnit> target, PsiStatus status,
-                                         StateRef<AEquipmentType> item)
+                                         StateRef<AEquipmentType> item, bool eyeLine)
 {
 	if (status == PsiStatus::NotEngaged)
 	{
@@ -1114,9 +1114,19 @@ int BattleUnit::getPsiChanceForEquipment(StateRef<BattleUnit> target, PsiStatus 
 		return 0;
 	}
 	// TACP.EXE 0x87c60: a unit it already sees is in reach. Otherwise the target's eyes must be
-	// in range and in the view cone, and the sight line (0x73780) must reach them
-	if (!visibleUnits.count(target) &&
-	    !(isWithinVision(target->getSightTarget(), sightRange()) && hasSightLineToUnit(*target)))
+	// in range and in the view cone, and the sight line (0x73780) must reach them. With the flag
+	// (0x9222f, the computer's choice) only the eye-to-eye line (0x68570) is asked, which is
+	// 4/5 of each unit's height up and has no range or cone
+	if (eyeLine)
+	{
+		if (!hasEyeLineToUnit(*target))
+		{
+			return 0;
+		}
+	}
+	else if (!visibleUnits.count(target) &&
+	         !(isWithinVision(target->getSightTarget(), sightRange()) &&
+	           hasSightLineToUnit(*target)))
 	{
 		return 0;
 	}
