@@ -26,6 +26,7 @@
 #include "library/strings.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <glm/glm.hpp>
 #include <map>
 
@@ -110,12 +111,33 @@ int main(int argc, char **argv)
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	Framework fw("OpenApoc", false);
 	auto state = mksp<GameState>();
-	if (!state->loadGame(savePath))
+	if (savePath == "new")
+	{
+		// A new game from the mod's data, for when no save reproduces a problem. The seed is the
+		// last positional-free setting: OPENAPOC_SEED in the environment, or 424242
+		auto common = config().getString("Framework.Data") + "/mods/base/data/submods/"
+		                                                     "org.openapoc.base/difficulty0";
+		auto gamestate = config().getString("Framework.Data") + "/mods/base/base_gamestate";
+		if (!state->loadGame(common) || !state->loadGame(gamestate))
+		{
+			printf("Failed to start a new game from %s\n", gamestate.c_str());
+			return EXIT_FAILURE;
+		}
+		const char *seed = std::getenv("OPENAPOC_SEED");
+		state->rng.seed(seed ? std::strtoull(seed, nullptr, 10) : 424242ULL);
+		state->startGame();
+	}
+	else if (!state->loadGame(savePath))
 	{
 		printf("Failed to load %s\n", savePath.c_str());
 		return EXIT_FAILURE;
 	}
 	state->initState();
+	if (savePath == "new")
+	{
+		// Sets the current city and gives the player a base with its craft
+		state->fillPlayerStartingProperty();
+	}
 
 	int failures = 0;
 	for (auto &c : state->cities)
@@ -383,8 +405,9 @@ int main(int argc, char **argv)
 				agentStillHours.erase(a.first);
 			}
 		}
-		printf("%d min: %d vehicles and %d people outside with orders haven't moved\n", (h + 1) * 10,
-		       stillV, stillA);
+		printf("%d min: %d vehicles and %d people outside with orders haven't moved (of %d and %d "
+		       "outside at the start of the period)\n",
+		       (h + 1) * 10, stillV, stillA, (int)vehicleStart.size(), (int)agentStart.size());
 		fflush(stdout);
 	}
 
@@ -446,6 +469,15 @@ int main(int argc, char **argv)
 		printf("    home %s, passengers %d, cargo %d, goal {%.2f,%.2f,%.2f}\n",
 		       v.homeBuilding ? v.homeBuilding.id.c_str() : "-", v.getPassengers(),
 		       (int)v.cargo.size(), v.goalPosition.x, v.goalPosition.y, v.goalPosition.z);
+		if (v.type->isGround())
+		{
+			printf("    facing %.2f, stalled %u ticks, held up by traffic: %s, waypoints %d, "
+			       "avoids from {%d,%d,%d}\n",
+			       v.facing, v.trafficStallTicks,
+			       v.heldUpByTraffic(*state, v.goalPosition) ? "yes" : "no",
+			       (int)v.goalWaypoints.size(), v.roadAvoidFrom.x, v.roadAvoidFrom.y,
+			       v.roadAvoidFrom.z);
+		}
 	}
 	for (auto &e : agentStillHours)
 	{
