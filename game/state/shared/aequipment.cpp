@@ -298,13 +298,17 @@ void AEquipment::startFiring(WeaponAimingMode fireMode, bool instant)
 	aimingMode = fireMode;
 }
 
-static sp<AEquipment> getAutoreloadAmmoType(const AEquipment &weapon)
+static sp<AEquipment> getAutoreloadAmmoType(GameState &state, const AEquipment &weapon)
 {
 	LogAssert(weapon.type->type == AEquipmentType::Type::Weapon);
 	LogAssert(weapon.getPayloadType() != weapon.type);
 
-	// Check if the auto-reload option is disabled
-	if (!Options::optionAutoReload.get())
+	// The auto-reload options are about the player's own squad. The computer's units reload
+	// whatever they are set to, as in the original: the last ammunition first, then any that
+	// fits (TACP.EXE 0x578e0)
+	auto unit = state.current_battle ? weapon.ownerAgent->unit : StateRef<BattleUnit>{};
+	const bool computer = unit && unit->isAIControlled(state);
+	if (!computer && !Options::optionAutoReload.get())
 	{
 		return nullptr;
 	}
@@ -320,7 +324,7 @@ static sp<AEquipment> getAutoreloadAmmoType(const AEquipment &weapon)
 		}
 	}
 	// Otherwise find any possible ammo on the agent
-	if (!config().getBool("OpenApoc.NewFeature.LoadSameAmmo"))
+	if (computer || !config().getBool("OpenApoc.NewFeature.LoadSameAmmo"))
 	{
 		for (const auto &ammoType : weapon.type->ammo_types)
 		{
@@ -362,7 +366,7 @@ void AEquipment::loadAmmo(GameState &state, sp<AEquipment> ammoItem)
 			LogError("Trying to auto-reload a weapon not in agent inventory!?");
 			return;
 		}
-		ammoItem = getAutoreloadAmmoType(*this);
+		ammoItem = getAutoreloadAmmoType(state, *this);
 	}
 	// No ammo was found in the inventory
 	if (!ammoItem)

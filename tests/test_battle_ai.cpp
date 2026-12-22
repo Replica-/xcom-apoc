@@ -2735,6 +2735,107 @@ bool runRaidOrders(const UString &orgId, int seconds)
 	check(turnOrders > 0, "the raid runs with turn orders and no crash");
 	return true;
 }
+// The computer's units reload an emptied gun from their own clips even with the auto-reload
+// option off, as the original does (TACP.EXE 0x578e0); the player's follow the option
+void runReload()
+{
+	auto state = loadState();
+	if (!state)
+	{
+		check(false, "loaded the game");
+		return;
+	}
+	StateRef<Organisation> org{state.get(), "ORG_MEGAPOL"};
+	StateRef<Building> building;
+	for (auto &b : state->current_city->buildings)
+	{
+		if (b->owner == org && b->battle_map)
+		{
+			building = {state.get(), b};
+			break;
+		}
+	}
+	std::list<StateRef<Agent>> playerAgents;
+	for (auto &a : state->agents)
+	{
+		if (a.second->type->role == AgentType::Role::Soldier &&
+		    a.second->owner == state->getPlayer())
+		{
+			playerAgents.emplace_back(state.get(), a.first);
+		}
+	}
+	StateRef<Vehicle> playerCraft;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->owner == state->getPlayer())
+		{
+			playerCraft = {state.get(), v.first};
+			break;
+		}
+	}
+	org->current_relations[state->getPlayer()] = -100.0f;
+	Battle::beginBattle(*state, false, org, playerAgents, nullptr, nullptr, nullptr, playerCraft,
+	                    building);
+	if (!state->current_battle)
+	{
+		check(false, "a raid starts to test reloading in");
+		return;
+	}
+	state->current_battle->setMode(Battle::Mode::RealTime);
+	Battle::enterBattle(*state);
+
+	// Empties the unit's right-hand gun, leaves it one clip in the pack and asks it to reload
+	auto reloads = [&](sp<BattleUnit> u)
+	{
+		auto gun = u->agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+		if (!gun || gun->type->ammo_types.empty())
+		{
+			auto type = StateRef<AEquipmentType>{state.get(),
+			                                     "AEQUIPMENTTYPE_MARSEC_M4000_MACHINE_GUN"};
+			if (gun)
+			{
+				u->agent->removeEquipment(*state, gun);
+			}
+			gun = u->agent->addEquipmentByType(*state, type, EquipmentSlotType::RightHand, true);
+		}
+		// A clip added while the gun is empty goes straight into it, not into the pack
+		if (gun)
+		{
+			gun->ammo = 1;
+		}
+		if (!gun ||
+		    !u->agent->addEquipmentByType(*state, *gun->type->ammo_types.begin(),
+		                                  EquipmentSlotType::General, true))
+		{
+			check(false, "gave the unit a gun and a clip");
+			return false;
+		}
+		gun->ammo = 0;
+		gun->loadAmmo(*state);
+		return gun->ammo > 0;
+	};
+	sp<BattleUnit> mine, theirs;
+	for (auto &u : state->current_battle->units)
+	{
+		(u.second->owner == state->getPlayer() ? mine : theirs) = u.second;
+	}
+	if (!mine || !theirs)
+	{
+		check(false, "both sides are in the raid");
+		return;
+	}
+	const bool option = config().getBool("OpenApoc.NewFeature.AutoReload");
+	// Any clip that fits will do for the player's agent here
+	const bool sameAmmo = config().getBool("OpenApoc.NewFeature.LoadSameAmmo");
+	config().set("OpenApoc.NewFeature.LoadSameAmmo", false);
+	config().set("OpenApoc.NewFeature.AutoReload", false);
+	check(reloads(theirs), "a guard reloads with auto-reload off");
+	check(!reloads(mine), "the player's agent doesn't with auto-reload off");
+	config().set("OpenApoc.NewFeature.AutoReload", true);
+	check(reloads(mine), "the player's agent does with it on");
+	config().set("OpenApoc.NewFeature.AutoReload", option);
+	config().set("OpenApoc.NewFeature.LoadSameAmmo", sameAmmo);
+}
 } // namespace
 
 int main(int argc, char **argv)
@@ -2870,6 +2971,9 @@ int main(int argc, char **argv)
 		}
 		check(tested, "found a building to test it in");
 	}
+
+	printf("== reloading: the computer's units don't depend on the auto-reload option\n");
+	runReload();
 
 	printf("== base defence: aliens where they start don't keep the battle going\n");
 	check(runBaseDefense(), "found a base to defend");
