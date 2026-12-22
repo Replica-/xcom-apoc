@@ -1360,6 +1360,20 @@ void BattleView::render()
 		return;
 	}
 
+	// The selection box, under the panels
+	if (selectBoxDragging)
+	{
+		const Vec2<float> a = selectBoxStart;
+		const Vec2<float> c = selectBoxEnd;
+		const Vec2<float> b{c.x, a.y};
+		const Vec2<float> d{a.x, c.y};
+		auto &r = *fw().renderer;
+		r.drawLine(a, b, strategyViewBoxColour, strategyViewBoxThickness);
+		r.drawLine(b, c, strategyViewBoxColour, strategyViewBoxThickness);
+		r.drawLine(c, d, strategyViewBoxColour, strategyViewBoxThickness);
+		r.drawLine(d, a, strategyViewBoxColour, strategyViewBoxThickness);
+	}
+
 	baseForm->render();
 	debugOverlay->render();
 
@@ -2875,6 +2889,56 @@ void BattleView::orderSelect(StateRef<BattleUnit> u, bool inverse, bool additive
 	}
 }
 
+void BattleView::selectUnitsInBox(Vec2<float> from, Vec2<float> to, bool additive)
+{
+	const Vec2<float> a = screenToViewCoords(from);
+	const Vec2<float> b = screenToViewCoords(to);
+	const Vec2<float> min{std::min(a.x, b.x), std::min(a.y, b.y)};
+	const Vec2<float> max{std::max(a.x, b.x), std::max(a.y, b.y)};
+
+	std::list<StateRef<BattleUnit>> found;
+	for (auto &entry : state->current_battle->units)
+	{
+		auto &u = entry.second;
+		if (u->owner != battle.currentPlayer || !u->tileObject || u->isDead() ||
+		    u->isUnconscious() || u->retreated || u->moraleState != MoraleState::Normal ||
+		    !u->agent->type->allowsDirectControl)
+		{
+			continue;
+		}
+		// Units on floors that are cut away can't be seen, so can't be boxed
+		if (getViewMode() == TileViewMode::Isometric && u->position.z >= (float)getZLevel())
+		{
+			continue;
+		}
+		// Any of feet, middle or head inside the box will do
+		const float height = (float)u->getCurrentHeight() / 40.0f;
+		for (const float part : {0.0f, 0.5f, 1.0f})
+		{
+			const Vec2<float> p = tileToOffsetScreenCoords(
+			    Vec3<float>{u->position.x, u->position.y, u->position.z + height * part});
+			if (p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y)
+			{
+				found.emplace_back(&*state, entry.first);
+				break;
+			}
+		}
+	}
+	if (found.empty())
+	{
+		return;
+	}
+	if (!additive)
+	{
+		battle.battleViewSelectedUnits.clear();
+	}
+	// Added to the front one at a time, so go backwards to leave the first one leading
+	for (auto it = found.rbegin(); it != found.rend(); ++it)
+	{
+		orderSelect(*it, false, true);
+	}
+}
+
 void BattleView::orderTeleport(Vec3<int> target, bool right)
 {
 	if (battle.battleViewSelectedUnits.empty())
@@ -3045,8 +3109,53 @@ void BattleView::eventOccurred(Event *e)
 			}
 		}
 	}
+	// A left button held on the map is either a click or a selection box, so it is only
+	// acted on once released, wherever the mouse is by then
+	if (selectBoxPending)
+	{
+		if (e->type() == EVENT_MOUSE_MOVE)
+		{
+			if (Event::isPressed(e->mouse().Button, Event::MouseButton::Left))
+			{
+				selectBoxEnd = {(float)e->mouse().X, (float)e->mouse().Y};
+				const Vec2<float> moved = selectBoxEnd - selectBoxStart;
+				if (std::abs(moved.x) > SELECT_BOX_THRESHOLD ||
+				    std::abs(moved.y) > SELECT_BOX_THRESHOLD)
+				{
+					selectBoxDragging = true;
+				}
+			}
+			else
+			{
+				// The release never reached us
+				selectBoxPending = selectBoxDragging = false;
+			}
+		}
+		else if (e->type() == EVENT_MOUSE_UP &&
+		         Event::isPressed(e->mouse().Button, Event::MouseButton::Left))
+		{
+			const bool dragged = selectBoxDragging;
+			selectBoxPending = selectBoxDragging = false;
+			if (dragged)
+			{
+				selectBoxEnd = {(float)e->mouse().X, (float)e->mouse().Y};
+				selectUnitsInBox(selectBoxStart, selectBoxEnd, modifierLCtrl || modifierRCtrl);
+			}
+			else
+			{
+				handleMouseDown(e);
+			}
+			return;
+		}
+		else if (e->type() == EVENT_WINDOW_DEACTIVATE || e->type() == EVENT_FINGER_MOVE)
+		{
+			// A finger drag scrolls the map
+			selectBoxPending = selectBoxDragging = false;
+		}
+	}
+
 	// Exclude mouse down events that are over the form
-	if (eventWithin || activeTab->eventIsWithin(e) || baseForm->eventIsWithin(e))
+	if (eventWithin ||activeTab->eventIsWithin(e) || baseForm->eventIsWithin(e))
 	{
 		// We pass this event so that scroll can work
 		if (e->type() != EVENT_MOUSE_MOVE)
@@ -3082,6 +3191,18 @@ void BattleView::eventOccurred(Event *e)
 			}
 			break;
 		case EVENT_MOUSE_DOWN:
+			if (activeTab != notMyTurnTab &&
+			    Event::isPressed(e->mouse().Button, Event::MouseButton::Left) &&
+			    (selectionState == BattleSelectionState::Normal ||
+			     selectionState == BattleSelectionState::NormalAlt ||
+			     selectionState == BattleSelectionState::NormalCtrl ||
+			     selectionState == BattleSelectionState::NormalCtrlAlt))
+			{
+				selectBoxPending = true;
+				selectBoxDragging = false;
+				selectBoxStart = selectBoxEnd = {(float)e->mouse().X, (float)e->mouse().Y};
+				return;
+			}
 			if (handleMouseDown(e))
 			{
 				return;

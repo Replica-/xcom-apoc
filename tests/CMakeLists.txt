@@ -228,6 +228,16 @@ endif()
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_Forms
 		OpenApoc_GameState OpenApoc_GameUI)
 
+# test_box_select drags selection boxes over a battle; it needs a window, so it is run by hand
+set(TEST test_box_select)
+add_executable(${TEST} ${TEST}.cpp)
+if(MINGW)
+	find_package(SDL2 CONFIG REQUIRED)
+	target_link_libraries(${TEST} SDL2::SDL2main SDL2::SDL2)
+endif()
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_Forms
+		OpenApoc_GameState OpenApoc_GameUI)
+
 # test_projectile_save saves and loads with shots in flight in the alien dimension (#1307, #1106)
 set(TEST test_projectile_save)
 add_executable(${TEST} ${TEST}.cpp)

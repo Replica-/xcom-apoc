@@ -158,6 +158,14 @@ class BattleView : public BattleTileView
 	bool modifierRAlt = false;
 	bool modifierLCtrl = false;
 	bool modifierRCtrl = false;
+
+	// Drag-to-select: the left button is down on the map, and whether it has moved far enough
+	// to be a box rather than a click. Screen positions.
+	static constexpr float SELECT_BOX_THRESHOLD = 8.0f;
+	bool selectBoxPending = false;
+	bool selectBoxDragging = false;
+	Vec2<float> selectBoxStart = {0.0f, 0.0f};
+	Vec2<float> selectBoxEnd = {0.0f, 0.0f};
 	int leftThrowDelay = 0;
 	int rightThrowDelay = 0;
 	int actionImpossibleDelay = 0;
@@ -227,6 +235,9 @@ class BattleView : public BattleTileView
 	void orderCancelPsi();
 	void orderPsiAttack(StateRef<BattleUnit> u, PsiStatus status, bool right);
 	void orderSelect(StateRef<BattleUnit> u, bool inverse = false, bool additive = false);
+	// Selects the player's units drawn inside the box (screen positions), up to six;
+	// additive keeps the current selection
+	void selectUnitsInBox(Vec2<float> from, Vec2<float> to, bool additive);
 	void orderFire(Vec3<int> target, WeaponStatus status = WeaponStatus::FiringBothHands,
 	               bool modifier = false);
 	void orderFire(StateRef<BattleUnit> u, WeaponStatus status = WeaponStatus::FiringBothHands,
