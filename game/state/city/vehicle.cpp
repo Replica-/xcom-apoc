@@ -12,6 +12,7 @@
 #include "game/state/city/building.h"
 #include "game/state/city/city.h"
 #include "game/state/city/roadroutes.h"
+#include "game/state/city/roadtraffic.h"
 #include "game/state/city/scenery.h"
 #include "game/state/city/vehiclemission.h"
 #include "game/state/city/vequipment.h"
@@ -832,7 +833,7 @@ Vec3<float> Vehicle::laneOffset() const
 	return Vec3<float>{-heading.y, heading.x, 0.0f} * ROAD_LANE_OFFSET;
 }
 
-bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal) const
+bool Vehicle::heldUpWithoutRoutes(GameState &state, Vec3<float> goal) const
 {
 	Vec2<float> move = {goal.x - position.x, goal.y - position.y};
 	if (glm::length(move) < 0.0001f)
@@ -1022,6 +1023,153 @@ int Vehicle::roadExitSide(Vec3<int> tile, int entrySide, Vec3<int> next) const
 	}
 	// Turning round on this tile, or going straight on as far as is known
 	return tile == roadTurnRoundTile ? entrySide : RoadRoutes::opposite(entrySide);
+}
+
+bool Vehicle::roadTrafficRecord(RoadTrafficVehicle &r) const
+{
+	auto routes = RoadRoutes::get();
+	if (!routes || !drivesRoadRoutes(*this))
+	{
+		return false;
+	}
+	// A vehicle standing where it was put has no side it came in by yet: it is taken to be
+	// going straight the way it faces
+	const Vec3<int> roadTile = roadTileOf(*city->map, position);
+	int roadEntrySide = this->roadEntrySide;
+	if (roadEntrySide < 0 || this->roadTile != roadTile)
+	{
+		const auto h = facingToXY(facing);
+		const int headSide = std::abs(h.x) > std::abs(h.y) ? (h.x > 0 ? 1 : 3) : (h.y > 0 ? 2 : 0);
+		roadEntrySide = RoadRoutes::opposite(headSide);
+	}
+	const auto ahead = roadTilesAhead(3);
+	if (ahead.empty() || ahead[0] != roadTile || !isRoadTile(*city->map, roadTile))
+	{
+		return false;
+	}
+	const Vec3<int> next = ahead.size() > 1 ? ahead[1] : NO_TILE;
+	const int exitSide = roadExitSide(roadTile, roadEntrySide, next);
+	if (exitSide < 0)
+	{
+		return false;
+	}
+	// The route across this tile is the side in plus 4 times the side out (0xd6a00); the hill
+	// routes (+16 and +32) count as the flat ones, which the original's table has no rows for
+	r.active = true;
+	r.onRoad = true;
+	r.city = 0;
+	r.tile = roadTile;
+	r.route = roadEntrySide + 4 * exitSide;
+	r.heading = exitSide;
+	// How far along its route, 4 to a point: as for where it is drawn
+	float done = 0.0f;
+	const Vec3<int> goalTile = roadTileOf(*city->map, goalPosition);
+	if (exitSide != roadEntrySide)
+	{
+		auto fromEdge = [this, roadTile](int side)
+		{
+			switch (side)
+			{
+				case 0:
+					return position.y - roadTile.y;
+				case 1:
+					return roadTile.x + 1.0f - position.x;
+				case 2:
+					return roadTile.y + 1.0f - position.y;
+				default:
+					return position.x - roadTile.x;
+			}
+		};
+		const float fromEntry = fromEdge(roadEntrySide);
+		done = fromEntry < 0.5f ? fromEntry : 1.0f - fromEdge(exitSide);
+	}
+	else
+	{
+		const float toGoal =
+		    glm::length(Vec2<float>{goalPosition.x - position.x, goalPosition.y - position.y});
+		done = 1.0f - (sameColumn(goalTile, roadTile) ? toGoal + 0.5f : toGoal - 0.5f);
+	}
+	done = std::min(std::max(done, 0.0f), 1.0f);
+	r.progress = static_cast<int>(done * RoadTraffic::routeLength(r.route) * 4.0f);
+	// The next tile and the route across it
+	const bool nextIsRoad = next.x >= 0 && RoadRoutes::sideOf(roadTile, next) >= 0 &&
+	                        isRoadTile(*city->map, next);
+	r.nextTile = nextIsRoad ? next : roadTile;
+	if (nextIsRoad)
+	{
+		const int nextEntry = RoadRoutes::opposite(exitSide);
+		const Vec3<int> after = ahead.size() > 2 ? ahead[2] : NO_TILE;
+		const int afterSide = after.x >= 0 ? RoadRoutes::sideOf(next, after) : -1;
+		const int nextExit = afterSide >= 0 ? afterSide : RoadRoutes::opposite(nextEntry);
+		r.nextRoute = nextEntry + 4 * nextExit;
+		r.nextHeading = nextExit;
+	}
+	else
+	{
+		r.nextRoute = -1;
+		r.nextHeading = exitSide;
+	}
+	r.speed = static_cast<int>(currentSpeed + 0.5f);
+	r.fullSpeed = static_cast<int>(getSpeed());
+	r.aimSpeed = roadAim;
+	r.held = roadHeld;
+	return true;
+}
+
+bool Vehicle::heldUpByTraffic(GameState &state, Vec3<float> goal, float target)
+{
+	roadHeld = false;
+	roadAim = static_cast<int>(target);
+	if (!RoadRoutes::get())
+	{
+		return heldUpWithoutRoutes(state, goal);
+	}
+	// The vehicles that could matter are those near it; the rules look at the tiles it is on and
+	// goes to
+	std::vector<RoadTrafficVehicle> all;
+	size_t me = 0;
+	bool found = false;
+	int slot = 0;
+	for (auto &pair : state.vehicles)
+	{
+		auto &other = *pair.second;
+		slot++;
+		RoadTrafficVehicle record;
+		if (&other == this)
+		{
+			if (!roadTrafficRecord(record))
+			{
+				return heldUpWithoutRoutes(state, goal);
+			}
+			record.slot = slot;
+			record.aimSpeed = roadAim;
+			record.held = false;
+			me = all.size();
+			found = true;
+			all.push_back(record);
+		}
+		else if (other.city == city && other.tileObject && other.type->isGround() &&
+		         std::abs(other.position.x - position.x) < 4.0f &&
+		         std::abs(other.position.y - position.y) < 4.0f &&
+		         std::abs(other.position.z - position.z) < 2.0f && other.roadTrafficRecord(record))
+		{
+			record.slot = slot;
+			all.push_back(record);
+		}
+	}
+	if (!found)
+	{
+		return false;
+	}
+	RoadTraffic::update(all, me,
+	                    [this](Vec3<int> tile)
+	                    {
+		                    bool junction = false;
+		                    return isRoadTile(*city->map, tile, &junction) && junction;
+	                    });
+	roadAim = all[me].aimSpeed;
+	roadHeld = all[me].held;
+	return roadHeld && roadAim == 0;
 }
 
 int Vehicle::roadSpeedLimit() const
@@ -1458,10 +1606,17 @@ class GroundVehicleMover : public VehicleMover
 			// a straight road and finds another way, and elsewhere waits again (0x329d0). A vehicle
 			// turning round is in the other lane, so nothing on its way holds it back. Without
 			// the original's routes it drives on instead.
+			bool trafficRan = false;
 			if (ticksToMove > 0 && vehicle.goalPosition != vehicle.position &&
 			    !state.skipTurboCalculations && vehicle.roadTile != vehicle.roadTurnRoundTile)
 			{
-				if (!vehicle.heldUpByTraffic(state, vehicle.goalPosition))
+				// The speed it would go at, which the traffic rules can lower (0x31fd0)
+				const float fullSpeed = vehicle.getSpeed();
+				const int limit = vehicle.roadSpeedLimit();
+				const float wanted =
+				    limit > 0 && (float)limit < fullSpeed ? (float)limit : fullSpeed;
+				trafficRan = true;
+				if (!vehicle.heldUpByTraffic(state, vehicle.goalPosition, wanted))
 				{
 					vehicle.trafficStallTicks = 0;
 				}
@@ -1490,8 +1645,12 @@ class GroundVehicleMover : public VehicleMover
 			{
 				const float fullSpeed = vehicle.getSpeed();
 				const int limit = vehicle.roadSpeedLimit();
-				const float target =
-				    limit > 0 && (float)limit < fullSpeed ? (float)limit : fullSpeed;
+				float target = limit > 0 && (float)limit < fullSpeed ? (float)limit : fullSpeed;
+				// Traffic ahead can slow it to a crawl, short of stopping (0x32190, 0x324b0)
+				if (trafficRan && vehicle.roadHeld && (float)vehicle.roadAim < target)
+				{
+					target = (float)vehicle.roadAim;
+				}
 				vehicle.aimSpeed = target;
 				if (state.skipTurboCalculations)
 				{

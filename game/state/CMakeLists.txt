@@ -43,6 +43,7 @@ set (GAMESTATE_SOURCE_FILES
 	city/facility.cpp
 	city/research.cpp
 	city/roadroutes.cpp
+	city/roadtraffic.cpp
 	city/scenery.cpp
 	city/vehicle.cpp
 	city/vehiclemission.cpp
@@ -133,6 +134,7 @@ set (GAMESTATE_HEADER_FILES
 	city/facility.h
 	city/research.h
 	city/roadroutes.h
+	city/roadtraffic.h
 	city/scenery.h
 	city/vehicle.h
 	city/vehiclemission.h

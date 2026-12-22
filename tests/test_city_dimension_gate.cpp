@@ -208,19 +208,19 @@ static bool test_road_traffic(sp<GameState> state)
 		LogError("Expected a northbound car 4.5/32 of a tile east of the centre, got {0}", lane);
 		ok = false;
 	}
-	if (!follower->heldUpByTraffic(*state, goal))
+	if (!follower->heldUpWithoutRoutes(*state, goal))
 	{
 		LogError("Expected the car behind to wait for the one ahead");
 		ok = false;
 	}
-	if (leader->heldUpByTraffic(*state, goal + Vec3<float>{0.0f, -0.5f, 0.0f}))
+	if (leader->heldUpWithoutRoutes(*state, goal + Vec3<float>{0.0f, -0.5f, 0.0f}))
 	{
 		LogError("Expected the car in front to drive on");
 		ok = false;
 	}
 	// Oncoming traffic is in the other lane
 	leader->facing = (float)M_PI;
-	if (follower->heldUpByTraffic(*state, goal))
+	if (follower->heldUpWithoutRoutes(*state, goal))
 	{
 		LogError("Expected oncoming traffic not to hold a car up");
 		ok = false;

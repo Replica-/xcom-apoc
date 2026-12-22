@@ -475,7 +475,7 @@ int main(int argc, char **argv)
 			printf("    facing %.2f, stalled %u ticks, held up by traffic: %s, waypoints %d, "
 			       "avoids from {%d,%d,%d}\n",
 			       v.facing, v.trafficStallTicks,
-			       v.heldUpByTraffic(*state, v.goalPosition) ? "yes" : "no",
+			       v.heldUpByTraffic(*state, v.goalPosition, v.getSpeed()) ? "yes" : "no",
 			       (int)v.goalWaypoints.size(), v.roadAvoidFrom.x, v.roadAvoidFrom.y,
 			       v.roadAvoidFrom.z);
 		}

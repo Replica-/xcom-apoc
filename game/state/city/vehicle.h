@@ -72,6 +72,7 @@ class Organisation;
 class VehicleMission;
 class Building;
 class GameState;
+struct RoadTrafficVehicle;
 class ResearchTopic;
 class TileObjectProjectile;
 class VEquipment;
@@ -233,7 +234,19 @@ class Vehicle : public StateObject<Vehicle>,
 	unsigned trafficStallTicks = 0;
 	// Whether road traffic ahead holds this road vehicle back from moving towards 'goal', as in
 	// the original game (UFO2P.EXE 0x32000, 0x32190, 0x324b0)
-	bool heldUpByTraffic(GameState &state, Vec3<float> goal) const;
+	// 'target' is the speed it would go at otherwise. It runs the original's rules (roadtraffic.h)
+	// and sets roadAim and roadHeld; returns true if the vehicle has to stop. Without the
+	// original's routes it keeps to a simpler rule of its own
+	bool heldUpByTraffic(GameState &state, Vec3<float> goal, float target);
+	// The speed the traffic rules leave the vehicle to go at (the original's +0x102) and whether
+	// they hold it up (+0x104), as of its last update (not saved)
+	int roadAim = 0;
+	bool roadHeld = false;
+	// The original's record of the vehicle for the traffic rules; false if it isn't on a road
+	// route
+	bool roadTrafficRecord(RoadTrafficVehicle &record) const;
+	// The simpler rule used without the original's routes
+	bool heldUpWithoutRoutes(GameState &state, Vec3<float> goal) const;
 	// Where a road vehicle is drawn: in the right-hand lane of its heading (UFO2P.EXE 0xd50a0)
 	Vec3<float> laneOffset() const;
 

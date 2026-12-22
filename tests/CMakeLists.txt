@@ -3,7 +3,7 @@ PROJECT (OpenApoc_Tests CXX C)
 set (TEST_LIST test_rect test_voxel test_tilemap test_rng test_images
 		test_unicode test_colour test_backtrace test_strings
 		test_gravlift_lineoffire test_zero_cost_map_part test_squad_assignment
-		test_sight_line test_tile_line)
+		test_sight_line test_tile_line test_road_traffic)
 
 foreach(TEST ${TEST_LIST})
 		add_executable(${TEST} ${TEST}.cpp)
@@ -242,11 +242,5 @@ add_test(NAME ${TEST} COMMAND ${TEST}
 # The original's battle AI (duck and pop from cover) in a real battle; needs the full game data,
 # so it is run by hand.
 set(TEST test_battle_ai)
-add_executable(${TEST} ${TEST}.cpp)
-target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
-
-# Two road vehicles in one junction must not hold each other up for ever, run by hand on a new
-# game.
-set(TEST test_traffic_junction)
 add_executable(${TEST} ${TEST}.cpp)
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
