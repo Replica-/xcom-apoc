@@ -723,6 +723,9 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 
 	// Called to notify unit he's under fire
 	void notifyUnderFire(GameState &state, Vec3<int> position, bool visible);
+	// The units around that haven't spotted this one turn to face it as it fires, as in the
+	// original (TACP.EXE 0x9e960)
+	void alertToGunfire(GameState &state);
 	// Called to notify unit he's hit
 	void notifyHit(Vec3<int> position);
 

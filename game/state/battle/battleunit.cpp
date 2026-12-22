@@ -2,6 +2,7 @@
 #define _USE_MATH_DEFINES
 #endif
 #include "game/state/battle/battleunit.h"
+#include "game/state/battle/gunfire.h"
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/sound.h"
@@ -4235,6 +4236,11 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 		}
 	}
 
+	if (weaponFired)
+	{
+		alertToGunfire(state);
+	}
+
 	// Cancel firing (unless zerking):
 	// - If turn based
 	// - If fired weapon at ground - stop firing that hand
@@ -5121,6 +5127,50 @@ void BattleUnit::notifyUnderFire(GameState &state, Vec3<int> position, bool visi
 		sendAgentEvent(state, GameEventType::AgentUnderFire, true);
 	}
 	aiList.notifyUnderFire(position);
+}
+
+void BattleUnit::alertToGunfire(GameState &state)
+{
+	if (!tileObject)
+	{
+		return;
+	}
+	const StateRef<BattleUnit> shooter = {&state, id};
+	const Vec3<int> shooterTile = position;
+	// The line runs from half the shooter's height to the listener's eyes
+	const Vec3<float> from = {position.x, position.y, position.z + getCurrentHeight() / 2 / 40.0f};
+	for (auto &pair : state.current_battle->units)
+	{
+		auto &u = *pair.second;
+		if (&u == this || !u.tileObject || !u.agent)
+		{
+			continue;
+		}
+		GunfireListener listener;
+		listener.conscious = u.isConscious();
+		listener.otherSide = u.owner != owner;
+		listener.knowsShooter =
+		    state.current_battle->visibleUnits[u.owner].find(shooter) !=
+		    state.current_battle->visibleUnits[u.owner].end();
+		listener.tile = u.position;
+		listener.playerUnit = u.owner == state.getPlayer();
+		listener.atRest = u.missions.empty() && !u.isMoving() && !u.isAttacking();
+		listener.spitter = u.agent->type.id == "AGENTTYPE_SPITTER";
+		if (!turnsToGunfire(listener, shooterTile) ||
+		    (listener.tile.x == shooterTile.x && listener.tile.y == shooterTile.y) ||
+		    !tileObject->map.hasTileLine(from, u.getSightTarget()))
+		{
+			continue;
+		}
+		static const Vec2<int> directions[8] = {{0, -1}, {1, -1}, {1, 0},  {1, 1},
+		                                        {0, 1},  {-1, 1}, {-1, 0}, {-1, -1}};
+		const auto direction = directions[facingTowards({listener.tile.x, listener.tile.y},
+		                                                {shooterTile.x, shooterTile.y})];
+		if (direction != u.goalFacing)
+		{
+			u.addMission(state, BattleUnitMission::turn(u, direction, true));
+		}
+	}
 }
 
 void BattleUnit::notifyHit(Vec3<int> position) { aiList.notifyHit(position); }
