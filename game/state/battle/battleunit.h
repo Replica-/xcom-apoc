@@ -497,9 +497,10 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// The same, giving the point of the target the line reaches: its centre if it can,
 	// else another part of its body (TileObjectBattleUnit::getAimPoints)
 	bool findLineToUnit(const sp<BattleUnit> unit, bool useLOS, Vec3<float> *point) const;
-	// True if no unit of this unit's side (or a neutral one) is in the line of fire to the target;
-	// map parts in the way don't count, as the shot just hits them
-	bool hasUnitLineToUnit(const sp<BattleUnit> unit) const;
+	// Whether the unit would fire at the target despite who else a shot at aim would catch, by
+	// the original's judgement (TACP.EXE 0x635e0) and the behaviour setting; map parts in the way
+	// don't count, as the shot just hits them
+	bool hasUnitLineToUnit(GameState &state, const sp<BattleUnit> unit, Vec3<float> aim) const;
 	// Clear LOF means no friendly fire and no map part in between
 	// Clear LOS means nothing in between
 	bool hasLineToPosition(Vec3<float> targetPosition, bool useLOS = false) const;

@@ -3,7 +3,7 @@ PROJECT (OpenApoc_Tests CXX C)
 set (TEST_LIST test_rect test_voxel test_tilemap test_rng test_images
 		test_unicode test_colour test_backtrace test_strings
 		test_gravlift_lineoffire test_zero_cost_map_part test_squad_assignment
-		test_sight_line test_tile_line test_road_traffic test_gunfire)
+		test_sight_line test_tile_line test_road_traffic test_gunfire test_shot_line)
 
 foreach(TEST ${TEST_LIST})
 		add_executable(${TEST} ${TEST}.cpp)
@@ -248,6 +248,12 @@ add_test(NAME ${TEST} COMMAND ${TEST}
 		${CMAKE_SOURCE_DIR}/data/mods/base/data/submods/org.openapoc.base/difficulty0
 		${CMAKE_SOURCE_DIR}/data/mods/base/base_gamestate ${CMAKE_BINARY_DIR}
 		--Framework.CD=${CD_PATH} --Framework.Data=${CMAKE_SOURCE_DIR}/data)
+
+# The end of the game: each alien building in turn to the victory; needs the full game data, so
+# it is run by hand.
+set(TEST test_campaign_end)
+add_executable(${TEST} ${TEST}.cpp)
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_GameState)
 
 # The original's battle AI (duck and pop from cover) in a real battle; needs the full game data,
 # so it is run by hand.

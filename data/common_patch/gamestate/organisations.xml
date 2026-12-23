@@ -7,6 +7,7 @@
 		<entry>AGENTTYPE_ANTHROPOD</entry>
 		<entry>AGENTTYPE_SPITTER</entry>
 		<entry>AGENTTYPE_SKELETOID</entry>
+		<entry>AGENTTYPE_POPPER</entry>
 	  </guard_types_reinforcements>
 	  <!-- Aliens do not spawn security -->
       <!--

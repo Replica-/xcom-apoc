@@ -271,7 +271,7 @@ Counts are approximate. The types are:
       - **Filler phase** (0xb1a00): any sector with `max` left that fits, the same countdown, no size preference. One that can't be placed is never picked again; once that happens with the map full, the phase ends.
       - **Placing** (0xb1ae0): one random spot, else the first free one scanning x, then y, then z. There's no rule about neighbours.
       - **Before:** OpenApoc's random fill was never used. Every map placed mandatory sectors in a fixed order (only the largest when stacked), then every other sector from largest to smallest up to its `max`, each at a uniformly random free spot.
-      - **Now:** at the original's size, maps are laid out this way. The original accepts a map with empty chunks; OpenApoc then falls back to its own layout, which `createBattle` already did when the original's size failed. Not ported: the 2×2 sector rule that closes entrances (0xb2170), which only runs when 0xd5060 is set and looks unused.
+      - **Now:** at the original's size, maps are laid out this way. The original accepts a map with empty chunks; OpenApoc then falls back to its own layout, which `createBattle` already did when the original's size failed. **Entrance sides (0xb2170), also ported:** in an alien building other than the last (0xd5060 is the current city, 1 being the alien dimension), a map side that a sector of 2×2 chunks lies on is closed to X-COM. The flags start from the map's own (`building.dat` +0x18, `allow_entrance`) and go to the battle, which picks X-COM's side from those left (0xa3fd0). Every alien building has one such sector, its main chamber, so on its 3×3 map two sides are closed. OpenApoc keeps this in `Battle::closedEntranceSides`.
   - (D) Units spawn in blocked spots or too close together. Partly fixed: X-COM now enters from one side of the map, enemies start away from it, and units take the original's tiles, as in the original; see "Where units start a battle" in section 4. The original also packs a squad onto neighbouring free tiles, so units starting close together is faithful.
   - (D) UFO doors don't open and close automatically (#1351). Fixed for the Bomber and Escort; the other six UFOs' doors already worked.
     - The UFO map parts carry the same door flags as building doors. In `maps/51ufo1`, left wall parts 43 and 44 and right wall parts 38 and 39 are closed doors (`is_door` and `is_door_closed` set, 6-frame animations, door sound 4) that change to the open parts 45 and 40.
@@ -613,6 +613,10 @@ Read from the code, not watched in the original. The city program equips guards 
 
 A real-time raid on General Metro's car factory with four agents left standing still. In the original (DOSBox-X, shots counted at the gunfire routine 0x9e960) six guards came to the squad's floor; all four still up after the first exchange kept firing, 40 shots to X-COM's 62, and two agents went down. In OpenApoc, four runs: the guards came to the squad and fired too, and put agents down in three of them. Not compared: how fast they arrive or how accurately they shoot. One OpenApoc sniper stopped firing with X-COM still in view, out of ammunition. The original's guards can run out too: they reload only from their own clips, two to four of them, from the same table OpenApoc reads (UFO2P.EXE 0x13acfc).
 
+### Guards' weapons (UFO2P.EXE 0xb5430)
+
+Read from the code. A guard's weapons come from row `tech + week - 1` (0-11) of the human equipment table at 0x13acfc, where `tech` is the organisation's byte +6, and **3 rows higher if the aliens have taken the organisation over** (byte +0x11, set at 0x6feb7 and 0x7add2, cleared at 0x7ae56). OpenApoc reads the same table and raises `tech_level` each week. Fixed: it had no bonus for `takenOver` (`Organisation::getEquipmentLevel`, checked in `test_original_rules`). Not watched in a battle in either game.
+
 ### Units the battle creates, by difficulty (TACP.EXE 0x1fb07, 0x1fef6)
 
 Units the battle creates itself (aliens, other organisations' units and civilians) have their stats raised by the difficulty `d`, 0–4 (UFO2P.EXE 0xe0c9c, passed to TACP.EXE). X-COM's agents are not changed.
@@ -735,9 +739,21 @@ A unit hit by an Entropy Pod (payload 27, power 18) gains that power as enzyme i
   - aggressive fires if its fire mode isn't 0 and 0xbd6b0 passes, and never carries on moving.
 - **OpenApoc** made every reacting unit fire at an enemy it could hit, whatever its setting (`UnitAIDefault`, which decides reactions for both sides).
   - **Now:** in turn-based play, an evasive unit reacting on the other side's turn doesn't fire. It only turns to face the enemy, as in the original. The player can still order it to fire during the interruption. Real-time play is unchanged.
-  - **Already matched:** a cease-fire unit doesn't fire, and no setting fires through its own side's units, which is the evasive rule. The normal and aggressive settings' looser friendly-fire limits weren't ported.
+  - **Already matched:** a cease-fire unit doesn't fire, and no setting fires through its own side's units, which is the evasive rule. The normal and aggressive settings' looser limits are now ported too: see "Firing with friends in the line" below.
   - **Not ported:** carrying on a move during a reaction. OpenApoc units don't keep an unfinished path from their own turn, so there's nothing to carry on.
   - Checked in a real battle by `tests/test_ready_weapon.cpp`: during the other side's turn, an armed X-COM agent in sight of an alien fires at it when aggressive or normal, and holds its fire when evasive.
+
+### Firing with friends in the line (TACP.EXE 0x635e0, 0x60f0e)
+
+Before a unit fires at another unit, the original counts who else the shot would catch: every other live unit of its side or seen by its side, the target included, that is nearer than twice the target's distance, close enough to the line for its width, height and the shooter's accuracy, and reached by the eye line. Each takes the shooter organisation's attitude to it away from a score starting at 0, so catching hostiles raises it and friends (attitude above 50) lower it. Then:
+
+- evasive fires only if no friend would be caught;
+- normal fires if no friend would be, or the score is 0 or more;
+- aggressive fires if the score is above -100.
+
+OpenApoc held fire whenever the first unit in the line was anyone not hostile. **Now** it uses the original's rule (`game/state/battle/shotline.h`, matching the original on 3000 cases run in an emulator, `test_shot_line`), so normal and aggressive units, X-COM's included, can hit friends and civilians. Berserk units don't check, and a brainsucker's host isn't counted. Not watched in a battle.
+
+**A unit whose gun is empty** and has no clips counts as unarmed in the original's behaviour routines (0x614c0 wants a loaded weapon in a hand), and no AI routine picks up or swaps to another. OpenApoc's port already does the same: normal units stop popping out, evasive ones go to their spot and aggressive ones still go after their target.
 
 ### Sight (TACP.EXE 0x72530 units, 0x74050 the map, 0x73780 the line)
 - **Distances** are in the original's own units: 24 a tile across and 40 a level up. 0x1f1f0 measures them: with a and b the distances across and c up, d = 2 max(a, b) + min(a, b), and the distance is max(d, 2c) + min(d, 2c) / 2.
@@ -1104,6 +1120,13 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
 ### End of the game (0x60bd0, 0x60c50, 0x60c80)
 
 - **Victory** (0x60c50, called at 0xb4ae0) comes from winning the raid on the alien building whose function is 9. In `ALBUILD.BLD` that is building 9, the only one with function 9, and OpenApoc already marks exactly that building as the victory one.
+- **The ending can be completed** (`test_campaign_end`, run by hand): recovering two kinds of UFO lets X-COM research and build the Bio-Transport; a visit to the alien dimension opens its research; then each of the ten alien buildings is researched, raided and its objective destroyed in turn, and the tenth wins the game. The test takes the defenders off the map, so it says nothing about how hard the fights are, or about labs, money or the flight there.
+- **Alien reinforcements (TACP.EXE 0x24640, UFO2P.EXE 0xb50a0).** Only on alien dimension raids.
+  - The intervals match: 40, 35, 12, 30, 20, 10, 18, 20, 10 and 5 seconds for the ten buildings in order.
+  - The original brings **one** unit each time. It goes to one pad (a square of ground parts 208 to 211, all intact), on the first of its four tiles that's free. It's an Anthropod, Skeletoid, Spitter or Popper, of a kind that has already been in this battle. A battle holds 60 units, and only a dead alien's place is reused.
+  - In turn-based mode the timer moves 400 of its ticks (about 11 seconds) each round.
+  - **Fixed:** OpenApoc brought four at once on any spawn tile, never a Popper, up to 36 living aliens, and moved the timer 4 seconds a turn.
+  - Still different: the original looks for a pad from a random point on the map, so its choice isn't quite even between pads.
 - **Defeat by debt:** at the end of the weekly finances (0x94f5d), X-COM loses if its balance is below −5000. The message reads "Due to bad debts…".
 - **Defeat by losing every base:** when a base is destroyed (0xb3e44), X-COM loses if it has no base left.
 - **End screens:** the titles are "THE ALIENS ARE DEFEATED" and "X-COM IS DEFEATED". Both screens add "Final Score> " and the total score.

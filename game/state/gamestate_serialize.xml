@@ -694,6 +694,7 @@
     <member>scoreBeforeSkirmish</member>
     <member>reinforcementsInterval</member>
     <member>ticksUntilNextReinforcement</member>
+    <member>closedEntranceSides</member>
     <member>battleViewZLevel</member>
     <member>battleViewScreenCenter</member>
     <member>battleViewGroupMove</member>

@@ -1257,6 +1257,25 @@ BattleMap::fillMap(std::vector<std::list<std::pair<Vec3<int>, sp<BattleMapPart>>
 	b->reinforcementsInterval = reinforcementsInterval * TICKS_PER_SECOND;
 	b->ticksUntilNextReinforcement = reinforcementsInterval * TICKS_PER_SECOND;
 
+	// As in the original game (UFO2P.EXE 0xb2170): in an alien building other than the last,
+	// X-COM can't come in from a map side that a sector of 2x2 chunks lies on
+	if (mission_location_building && mission_location_building->city.id == "CITYMAP_ALIEN" &&
+	    !mission_location_building->victory)
+	{
+		for (int i = 0; i < (int)sec_map.size(); i++)
+		{
+			auto &sector = sec_map[i];
+			if (!sector || sector->size.x != 2 || sector->size.y != 2)
+			{
+				continue;
+			}
+			const int x = i % size.x, y = i / size.x % size.y;
+			// North, east, south and west, as in Battle::getSpawnBlockSides
+			b->closedEntranceSides |= (y == 0 ? 1 : 0) | (x + 2 == size.x ? 2 : 0) |
+			                          (y + 2 == size.y ? 4 : 0) | (x == 0 ? 8 : 0);
+		}
+	}
+
 	for (int x = 0; x < size.x; x++)
 	{
 		for (int y = 0; y < size.y; y++)

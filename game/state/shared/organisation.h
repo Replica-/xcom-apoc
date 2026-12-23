@@ -171,6 +171,9 @@ class Organisation : public StateObject<Organisation>
 	float updateRelations(StateRef<Organisation> &playerOrg);
 
 	int getGuardCount(GameState &state) const;
+	// The human equipment set level its units are armed from: tech_level, three higher once the
+	// aliens have taken it over, up to the last set
+	int getEquipmentLevel(const GameState &state) const;
 	StateRef<Building> pickRandomBuilding(GameState &state, StateRef<City> city) const;
 
 	void takeOver(GameState &state, bool forced = false);

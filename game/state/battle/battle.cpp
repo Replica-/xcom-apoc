@@ -964,6 +964,11 @@ void Battle::initialUnitSpawn(GameState &state)
 				allowedSides |= s.second;
 			}
 		}
+		// Kept open if nothing else would be left, as on a map too small for its big sector
+		if (allowedSides & ~closedEntranceSides)
+		{
+			allowedSides &= ~closedEntranceSides;
+		}
 		xcomSide = pickSquadSide(allowedSides, usedSides, randBoundsInclusive(state.rng, 0, 3));
 	}
 	// As in the original game (TACP.EXE 0xa4e20): in an alien Spawning Chamber the Queenspawn
@@ -2249,7 +2254,8 @@ void Battle::updateTBBegin(GameState &state)
 
 	if (reinforcementsInterval > 0 && currentActiveOrganisation == locationOwner)
 	{
-		ticksUntilNextReinforcement -= TICKS_PER_TURN;
+		// The original moves its timers on 400 of its ticks each turn (TACP.EXE 0xb6f80)
+		ticksUntilNextReinforcement -= 400 * TICKS_MULTIPLIER;
 		while (ticksUntilNextReinforcement <= 0)
 		{
 			ticksUntilNextReinforcement += reinforcementsInterval;
@@ -2661,50 +2667,85 @@ void Battle::spawnReinforcements(GameState &state)
 	{
 		return;
 	}
+	// The original's reinforcements (TACP.EXE 0x24640): one unit at a time.
+	// It holds 60 units in a battle, and only a dead alien's place can be reused
+	static const int ORIGINAL_UNIT_SLOTS = 60;
 	int countUnits = 0;
+	// Only the kinds that have been in this battle, alive or dead, can arrive
+	std::set<UString> presentTypes;
 	for (auto &u : units)
 	{
-		if (u.second->owner != locationOwner || u.second->retreated || u.second->isDead())
+		if (u.second->owner == locationOwner)
 		{
-			continue;
+			presentTypes.insert(u.second->agent->type.id);
+			if (u.second->isDead())
+			{
+				continue;
+			}
 		}
 		countUnits++;
 	}
-	if (countUnits >= MAX_UNITS_PER_SIDE)
+	if (countUnits >= ORIGINAL_UNIT_SLOTS)
 	{
 		return;
 	}
-	std::set<Vec3<int>> reinforcementLocations;
+	std::vector<StateRef<AgentType>> types;
+	for (auto &t : locationOwner->guard_types_reinforcements)
+	{
+		if (presentTypes.find(t.id) != presentTypes.end())
+		{
+			types.push_back(t);
+		}
+	}
+	if (types.empty())
+	{
+		return;
+	}
+	// A pad is a square of ground parts 208 to 211; a destroyed part puts it out of use
+	std::map<Vec3<int>, int> padParts;
 	for (auto &mp : map_parts)
 	{
 		if (!mp->type->reinforcementSpawner || mp->destroyed)
 		{
 			continue;
 		}
-		Vec3<int> pos = mp->position;
+		for (int i = 0; i < 4; i++)
+		{
+			if (ends_with(mp->type.id, format("GD_{0}", 208 + i)))
+			{
+				padParts[mp->position] = i;
+			}
+		}
+	}
+	std::vector<Vec3<int>> pads;
+	for (auto &p : padParts)
+	{
+		auto has = [&](int x, int y, int part) {
+			auto it = padParts.find(p.first + Vec3<int>{x, y, 0});
+			return it != padParts.end() && it->second == part;
+		};
+		if (p.second == 0 && has(1, 0, 1) && has(0, 1, 2) && has(1, 1, 3))
+		{
+			pads.push_back(p.first);
+		}
+	}
+	if (pads.empty())
+	{
+		return;
+	}
+	auto pad = pickRandom(state.rng, pads);
+	// The unit takes the first free tile of the pad, and doesn't come if there is none
+	for (auto &offset : {Vec3<int>{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}})
+	{
+		auto pos = pad + offset;
 		if (map->getTile(pos)->getUnitIfPresent(true, true))
 		{
 			continue;
 		}
-		reinforcementLocations.insert(pos);
-	}
-	if (reinforcementLocations.empty())
-	{
+		auto type = pickRandom(state.rng, types);
+		spawnUnit(state, locationOwner, type, {pos.x + 0.5f, pos.y + 0.5f, pos.z + 0.1f}, {0, 0},
+		          type->bodyType->getFirstAllowedState());
 		return;
-	}
-	// FIXME: Proper spawning algorithm for reinforcements, for now spawn 4 randoms
-	for (int i = 0; i < 4; i++)
-	{
-		auto pos = pickRandom(state.rng, reinforcementLocations);
-		reinforcementLocations.erase(pos);
-		auto type = pickRandom(state.rng, locationOwner->guard_types_reinforcements);
-		auto u = state.current_battle->spawnUnit(state, locationOwner, type,
-		                                         {pos.x + 0.5f, pos.y + 0.5f, pos.z + 0.1f}, {0, 0},
-		                                         type->bodyType->getFirstAllowedState());
-		if (++countUnits >= MAX_UNITS_PER_SIDE)
-		{
-			break;
-		}
 	}
 }
 

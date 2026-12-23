@@ -187,6 +187,8 @@ class Battle : public std::enable_shared_from_this<Battle>
 	int reinforcementsInterval = 0;
 	// RF timer
 	int ticksUntilNextReinforcement = 0;
+	// Map sides X-COM can't come in from, see getSpawnBlockSides
+	int closedEntranceSides = 0;
 
 	// Turn end allowed by current org
 	bool turnEndAllowed = false;

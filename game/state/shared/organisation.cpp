@@ -9,6 +9,7 @@
 #include "game/state/city/vehiclemission.h"
 #include "game/state/gameevent.h"
 #include "game/state/gamestate.h"
+#include "game/state/rules/aequipmenttype.h"
 #include "game/state/rules/city/baselayout.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "library/strings.h"
@@ -26,6 +27,21 @@ int Organisation::getGuardCount(GameState &state) const
 {
 	return std::min(
 	    20, randBoundsInclusive(state.rng, average_guards * 75 / 100, average_guards * 125 / 100));
+}
+
+int Organisation::getEquipmentLevel(const GameState &state) const
+{
+	// UFO2P.EXE 0xb5430: 3 is added for a taken over organisation (byte +0x11) and the sum is
+	// held within the table's twelve rows
+	int lastLevel = 1;
+	for (auto &es : state.equipment_sets)
+	{
+		if (es.second->type == EquipmentSet::Type::Human)
+		{
+			lastLevel = std::max(lastLevel, es.second->min_score);
+		}
+	}
+	return std::min(tech_level + (takenOver ? 3 : 0), lastLevel);
 }
 
 StateRef<Building> Organisation::pickRandomBuilding(GameState &state, StateRef<City> city) const

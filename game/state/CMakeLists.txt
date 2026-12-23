@@ -124,6 +124,7 @@ set (GAMESTATE_HEADER_FILES
 	battle/battlemappart.h
 	battle/battlescanner.h
 	battle/battleunit.h
+	battle/shotline.h
 	battle/battleunitmission.h
 
 	city/agentmission.h

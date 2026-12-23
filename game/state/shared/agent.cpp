@@ -254,9 +254,9 @@ StateRef<Agent> AgentGenerator::createAgent(GameState &state, StateRef<Organisat
 		// Every human org but civilians and player gets equipment based on tech level
 		else if (org != state.getCivilian())
 		{
-			initialEquipment =
-			    EquipmentSet::getForType(state, EquipmentSet::Type::Human, org->tech_level)
-			        ->generateEquipmentList(state);
+			initialEquipment = EquipmentSet::getForType(state, EquipmentSet::Type::Human,
+			                                            org->getEquipmentLevel(state))
+			                       ->generateEquipmentList(state);
 		}
 	}
 	else

@@ -2,6 +2,7 @@
 #define _USE_MATH_DEFINES
 #endif
 #include "game/state/battle/battleunit.h"
+#include "game/state/battle/shotline.h"
 #include "game/state/battle/gunfire.h"
 #include "framework/configfile.h"
 #include "framework/framework.h"
@@ -1093,16 +1094,60 @@ bool BattleUnit::findLineToUnit(const sp<BattleUnit> unit, bool useLOS, Vec3<flo
 	return false;
 }
 
-bool BattleUnit::hasUnitLineToUnit(const sp<BattleUnit> unit) const
+bool BattleUnit::hasUnitLineToUnit(GameState &state, const sp<BattleUnit> unit,
+                                   Vec3<float> aim) const
 {
-	auto muzzleLocation = getMuzzleLocation();
-	auto targetPosition = unit->tileObject->getVoxelCentrePosition();
-	auto cUnitObj =
-	    tileObject->map.findCollision(muzzleLocation, targetPosition, unitSet, tileObject);
-	auto cUnit = cUnitObj ? std::static_pointer_cast<TileObjectBattleUnit>(cUnitObj.obj)->getUnit()
-	                      : nullptr;
-	return !cUnit || owner->isRelatedTo(cUnit->owner) == Organisation::Relation::Hostile ||
-	       cUnit->brainSucker;
+	// A berserk unit doesn't care, and a brainsucker on a friend has to be shot off
+	if (moraleState == MoraleState::Berserk || unit->brainSucker)
+	{
+		return true;
+	}
+	// TACP.EXE 0x635e0 judges who else the shot would catch and the behaviour setting says
+	// whether to fire anyway (0x60f0e). Its positions are 24 a tile across and 40 a level up
+	auto original = [](Vec3<float> p)
+	{
+		return Vec3<int>{static_cast<int>(p.x * 24), static_cast<int>(p.y * 24),
+		                 static_cast<int>(p.z * 40)};
+	};
+	auto eyes = [](const BattleUnit &u)
+	{
+		return u.position +
+		       Vec3<float>{0.0f, 0.0f, (float)(u.getCurrentHeight() * 4 / 5) / 40.0f};
+	};
+	auto weapon = agent->getFirstItemInSlot(EquipmentSlotType::RightHand);
+	if (!weapon || weapon->type->type != AEquipmentType::Type::Weapon)
+	{
+		weapon = agent->getFirstItemInSlot(EquipmentSlotType::LeftHand);
+	}
+	int dispersion = 0;
+	if (weapon && weapon->type->type == AEquipmentType::Type::Weapon)
+	{
+		dispersion = 100 - weapon->getAccuracy(current_body_state, current_movement_state,
+		                                       fire_aiming_mode);
+	}
+	const auto muzzle = original(getMuzzleLocation());
+	const auto aimPoint = original({aim.x, aim.y, eyes(*unit).z});
+	const Vec3<int> tile = position;
+	const int reach = 2 * shotTileDistance(Vec3<int>{unit->position} - tile);
+	const auto &seen = state.current_battle->visibleUnits[owner];
+	ShotTally tally;
+	for (auto &entry : state.current_battle->units)
+	{
+		auto &u = *entry.second;
+		if (&u == this || u.isDead() || u.retreated || !u.tileObject || u.brainSucker ||
+		    (u.owner != owner && !seen.count({&state, entry.first})) ||
+		    shotTileDistance(Vec3<int>{u.position} - tile) >= reach)
+		{
+			continue;
+		}
+		if (shotLineCrosses(muzzle, aimPoint, dispersion, original(u.position),
+		                    u.getCurrentHeight(), u.isLarge() ? 2 : 1) &&
+		    tileObject->map.hasTileLine(getMuzzleLocation(), eyes(u)))
+		{
+			tally.add(static_cast<int>(owner->getRelationTo(u.owner)));
+		}
+	}
+	return tally.allows(originalBehaviour());
 }
 
 bool BattleUnit::hasLineFromPosition(Vec3<float> from, Vec3<float> targetPosition) const
@@ -3891,7 +3936,9 @@ bool BattleUnit::updateAttackingRunCanFireChecks(GameState &state, unsigned int 
 			    state.current_battle->visibleEnemies[owner].end())
 			{
 				targetTile = targetUnit->position;
-				targetMIA = targetMIA && !hasUnitLineToUnit(targetUnit);
+				targetMIA =
+				    targetMIA && !hasUnitLineToUnit(state, targetUnit,
+				                                    targetUnit->tileObject->getVoxelCentrePosition());
 			}
 			if (targetMIA)
 			{
@@ -4170,12 +4217,12 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 			{
 				// As in the original game (TACP.EXE 0xbd3e0 only checks TU and, for explosives,
 				// the blast on its own side): a unit fires at a target it can see even if map
-				// parts are in the way, and the shot hits them (#357). It still holds fire if a
-				// unit of its own side is in the line.
+				// parts are in the way, and the shot hits them (#357). Friends in the line are
+				// weighed by hasUnitLineToUnit.
 				if (targetingMode == TargetingMode::Unit &&
 				    (state.current_battle->visibleEnemies[owner].find(targetUnit) ==
 				         state.current_battle->visibleEnemies[owner].end() ||
-				     !hasUnitLineToUnit(targetUnit)))
+				     !hasUnitLineToUnit(state, targetUnit, targetPosAdjusted)))
 				{
 					// No LOF to target unit
 					// Raise targetMIA flag, so that we start tracking how long is it MIA

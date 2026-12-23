@@ -1266,6 +1266,20 @@ void testRelations(GameState &state)
 	      "a relation that has fallen out of its long-term band is 'formerly'");
 	megapol->current_relations = savedCurrent;
 	megapol->long_term_relations = savedLongTerm;
+
+	// UFO2P.EXE 0xb5430: a taken over organisation's units are armed three levels higher, up to
+	// the last of the twelve sets
+	const int savedLevel = megapol->tech_level;
+	const bool savedTakenOver = megapol->takenOver;
+	megapol->takenOver = false;
+	megapol->tech_level = 2;
+	check(megapol->getEquipmentLevel(state) == 2, "guards are armed at their owner's tech level");
+	megapol->takenOver = true;
+	check(megapol->getEquipmentLevel(state) == 5, "and three higher once it is taken over");
+	megapol->tech_level = 11;
+	check(megapol->getEquipmentLevel(state) == 12, "but no higher than the last set");
+	megapol->tech_level = savedLevel;
+	megapol->takenOver = savedTakenOver;
 }
 
 void testVehiclePurchase(GameState &state)
