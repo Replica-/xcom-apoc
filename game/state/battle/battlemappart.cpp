@@ -1275,10 +1275,20 @@ void BattleMapPart::updateFalling(GameState &state, unsigned int ticks)
 				case TileObject::Type::Unit:
 				{
 					auto u = std::static_pointer_cast<TileObjectBattleUnit>(obj)->getUnit();
-					// FIXME: Ensure falling damage is correct
-					u->applyDamage(state, FALLING_MAP_PART_DAMAGE_TO_UNIT,
-					               {&state, "DAMAGETYPE_FALLING_OBJECT"}, BodyPart::Helmet,
-					               DamageSource::Impact);
+					// As in the original game (TACP.EXE 0x845ff): the part's speed x 4 x its size,
+					// give or take a fifth, on the body, or on the head of a unit lying down. The
+					// speed, in 40ths of a level an original tick, is what the fall so far gives
+					// at the original's 0.484 (0xe31bc), which it halves
+					const float fallen = fallingSpeed * fallingSpeed /
+					                     (2.0f * FALLING_ACCELERATION_MAP_PART * TICK_SCALE) /
+					                     VELOCITY_SCALE_BATTLE.z * 40.0f;
+					const int speed = std::max(1, (int)sqrtf(0.242f * fallen));
+					const int damage =
+					    speed * type->size * 4 * randBoundsInclusive(state.rng, 80, 120) / 100;
+					u->applyDamage(state, damage, {&state, "DAMAGETYPE_FALLING_OBJECT"},
+					               u->current_body_state == BodyState::Prone ? BodyPart::Helmet
+					                                                         : BodyPart::Body,
+					               DamageSource::Blast);
 					break;
 				}
 				default:

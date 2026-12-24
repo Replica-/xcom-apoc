@@ -3,6 +3,8 @@
 #endif
 
 #include "game/state/city/vehicle.h"
+#include "game/state/city/steer.h"
+#include "game/state/hitside.h"
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
@@ -271,6 +273,10 @@ class FlyingVehicleMover : public VehicleMover
 		{
 			return;
 		}
+		if (steerFromThreats(state))
+		{
+			return;
+		}
 		// Don't idle every frame
 		if (vehicle.ticksAutoActionAvailable > state.gameTime.getTicks())
 		{
@@ -314,211 +320,190 @@ class FlyingVehicleMover : public VehicleMover
 			}
 		}
 
-		// Step 03: Find projectiles to dodge
-		// FIXME: Read vehicle engagement rules, instead for now chance to dodge is
-		// flat 100% / 80% / 50% / 10% depending on behavior
-		// and passives don't dodge at all
-		int dodge = 0;
-		switch (vehicle.attackMode)
+	}
+
+	// Whether a loaded weapon has the point within its firing arc (0x5b900), or there is none
+	bool weaponBears(Vec3<float> point) const
+	{
+		const auto facing = vehicle.type->directionToVector(vehicle.direction);
+		const auto gap = point - vehicle.position;
+		const float flat = sqrtf(gap.x * gap.x + gap.y * gap.y);
+		const float across =
+		    flat > 0.0f ? glm::angle(glm::normalize(Vec2<float>{facing.x, facing.y}),
+		                             Vec2<float>{gap.x, gap.y} / flat)
+		                : 0.0f;
+		const float climb = atan2f(std::abs(gap.z), flat);
+		bool armed = false;
+		for (auto &e : vehicle.equipment)
 		{
-			case Vehicle::AttackMode::Aggressive:
-				dodge = 10;
-				break;
-			case Vehicle::AttackMode::Standard:
-				dodge = 50;
-				break;
-			case Vehicle::AttackMode::Defensive:
-				dodge = 80;
-				break;
-			case Vehicle::AttackMode::Evasive:
-				dodge = 100;
-				break;
-		}
-		if (not vehicle.missions.empty() &&
-		    vehicle.missions.front().targetBuilding == vehicle.homeBuilding)
-		{
-			return;
-		}
-		if (vehicle.type->aggressiveness > 0 && randBoundsExclusive(state.rng, 0, 100) < dodge)
-		{
-			for (auto &p : state.current_city->projectiles)
+			if (e->type->type != EquipmentSlotType::VehicleWeapon ||
+			    (e->type->max_ammo > 0 && e->ammo <= 0))
 			{
-				// Step 02.01: Figure out if projectile can theoretically hit the vehicle
+				continue;
+			}
+			armed = true;
+			if (across <= (float)e->type->firing_arc_1 * (float)M_PI / 8.0f &&
+			    climb <= (float)e->type->firing_arc_2 * (float)M_PI / 8.0f)
+			{
+				return true;
+			}
+		}
+		return !armed;
+	}
 
-				// FIXME: Do not dodge projectiles that are too low damage vs us?
-				// Is this also in rules of engagement?
-				// Do not dodge our own projectiles we just fired
-				if (p->age < 32.0f && p->firerVehicle == vehicle.shared_from_this())
+	// As in the original game (UFO2P.EXE 0x38e10, called from 0x3d5b4 before each step is planned):
+	// with armed enemies about, a craft makes for the best of 8 points around it instead of where
+	// it was going, and plans again after each step. Nothing in the original looks at shots coming
+	// in. Returns whether it set off.
+	bool steerFromThreats(GameState &state)
+	{
+		if (vehicle.missions.empty() || !vehicle.tileObject ||
+		    vehicle.health < vehicle.type->crash_health)
+		{
+			return false;
+		}
+		auto &mission = vehicle.missions.front();
+		const bool isAlien = vehicle.owner == state.getAliens();
+		sp<Vehicle> attacked;
+		Vec3<int> goal;
+		switch (mission.type)
+		{
+			case VehicleMission::MissionType::AttackVehicle:
+				if (!mission.targetVehicle || !mission.targetVehicle->tileObject)
 				{
-					continue;
+					return false;
 				}
-				// Find distance from vehicle to projectile path
-				// Vehicle position relative to projectile
-				auto point = vehicle.position - p->position;
-				// Final projectile position before expiry (or 1 second passes)
-				auto line =
-				    glm::normalize(p->velocity) *
-				    std::min(glm::length(p->velocity) * (float)TICKS_PER_SECOND / (float)TICK_SCALE,
-				             p->lifetime - p->age) /
-				    p->velocityScale;
-				if (glm::length(line) == 0.0f)
+				attacked = mission.targetVehicle.getSp();
+				goal = attacked->position;
+				break;
+			case VehicleMission::MissionType::GotoLocation:
+			case VehicleMission::MissionType::GotoBuilding:
+			case VehicleMission::MissionType::GotoPortal:
+			case VehicleMission::MissionType::Patrol:
+			case VehicleMission::MissionType::AttackBuilding:
+				if (mission.currentPlannedPath.empty())
 				{
-					continue;
+					return false;
 				}
-				auto lineNorm = glm::normalize(line);
-				auto pointNorm = glm::normalize(point);
-				float angle = glm::angle(lineNorm, pointNorm);
-				float distanceToHit = glm::length(point) * cosf(angle);
-				Vec3<float> hitPoint = {0.0f, 0.0f, 0.0f};
-				if (angle > M_PI_2)
+				goal = mission.currentPlannedPath.back();
+				break;
+			default:
+				return false;
+		}
+		const Vec3<int> tile = vehicle.position;
+		if (goal == tile)
+		{
+			return false;
+		}
+		// X-COM's craft only do it on an order to attack (0x3d508)
+		if (vehicle.owner == state.getPlayer() && !attacked)
+		{
+			return false;
+		}
+		auto target = vehicle.fireTarget.lock();
+		// Others than the aliens go straight on while none of their weapons bears on what they are
+		// up against, so as to turn towards it (0x3de60)
+		auto against = attacked ? attacked : target;
+		if (!isAlien && against && against->tileObject && !against->crashed &&
+		    !weaponBears(against->position))
+		{
+			return false;
+		}
+		// The distance the attack mode keeps (table 0x12d8c0)
+		int keep = 5;
+		if (!isAlien)
+		{
+			switch (vehicle.attackMode)
+			{
+				case Vehicle::AttackMode::Evasive:
+					keep = 20;
+					break;
+				case Vehicle::AttackMode::Defensive:
+					keep = 12;
+					break;
+				case Vehicle::AttackMode::Standard:
+					keep = 8;
+					break;
+				case Vehicle::AttackMode::Aggressive:
+					keep = 4;
+					break;
+			}
+		}
+		// The rule itself is checked against the original's code in tests/test_steer.cpp
+		SteerRequest request;
+		request.tile = {tile.x, tile.y};
+		request.goal = {goal.x, goal.y};
+		request.facing = eighthOf(vehicle.facing);
+		request.keep = keep;
+		request.onlyTarget = !isAlien && vehicle.attackMode == Vehicle::AttackMode::Evasive;
+		request.hardHit = isAlien && vehicle.recentDamage > vehicle.health / 10;
+		// Nobody further off can matter
+		const int reach = std::max(30, 2 * keep + 4);
+		std::vector<SteerCraft> others;
+		for (auto &entry : state.vehicles)
+		{
+			auto &other = entry.second;
+			if (other->city != vehicle.city || !other->tileObject ||
+			    other == vehicle.shared_from_this())
+			{
+				continue;
+			}
+			SteerCraft s;
+			s.tile = {(int)other->position.x, (int)other->position.y};
+			if (steerDistance(request.tile, s.tile) > reach)
+			{
+				continue;
+			}
+			s.hostile =
+			    vehicle.owner->isRelatedTo(other->owner) == Organisation::Relation::Hostile;
+			s.armed = Vehicle::isArmed(*other);
+			s.crashed = other->crashed || other->falling;
+			s.arrived = other->missions.empty();
+			s.firedOnUs = vehicle.ticksFiredOn > 0;
+			s.attacked = other == attacked;
+			s.target = other == target;
+			others.push_back(s);
+		}
+		int score[8], radius = 0;
+		if (!steerScores(request, others, score, radius))
+		{
+			return false;
+		}
+		auto &map = vehicle.tileObject->map;
+		FlyingVehicleTileHelper helper{map, vehicle};
+		auto from = vehicle.tileObject->getOwningTile();
+		bool found = false;
+		Vec3<int> bestTile;
+		// The best direction it can take a step in, towards the goal's level if it can
+		for (int tries = 0; tries < 8 && !found; tries++)
+		{
+			const int i = steerBest(score);
+			score[i] = std::numeric_limits<int>::min();
+			const int climb = goal.z > tile.z ? 1 : (goal.z < tile.z ? -1 : 0);
+			for (int z : {climb, 0})
+			{
+				const Vec3<int> next = {tile.x + STEER_RING[i].x, tile.y + STEER_RING[i].y,
+				                        tile.z + z};
+				if (map.tileIsValid(next) && next.z >= 2 &&
+				    helper.canEnterTile(from, map.getTile(next)))
 				{
-					// Projectile going the other way, it can only hit us now or never
-					// So hit point is where projectile is now, which is 0, 0, 0
-					// Which we've set above, so we do nothing
-				}
-				else if (distanceToHit > glm::length(line))
-				{
-					// Projectile won't reach us for a full right triangle to be formed
-					// So hit point is where projectile will expire
-					hitPoint = line;
-				}
-				else
-				{
-					// Otherwise hit point forms a right triangle with 0, 0, 0 and our point
-					// Which means we need to find one of the sides in a right triangle,
-					// where we know angle adjacent and hypotenuse, so it's simple
-					hitPoint = lineNorm * distanceToHit;
-				}
-				// Find furthest distance from vehicle that can be hit
-				auto size = vehicle.type->size.begin()->second;
-				float maxSize = std::max(size.x, size.y) * 1.41f / 2.0f;
-				if (glm::length(point - hitPoint) > maxSize)
-				{
-					continue;
-				}
-
-				// Step 02.02: Figure out which direction to dodge in
-
-				// Rotate space so that we see where the hit point is
-				// Calculate change-of-basis matrix
-				glm::mat3 transform = {};
-				if (pointNorm.x == 0 && pointNorm.z == 0)
-				{
-					if (pointNorm.y < 0) // rotate 180 degrees
-						transform =
-						    glm::mat3(glm::vec3(-1.0f, 0.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f),
-						              glm::vec3(0.0f, 0.0f, 1.0f));
-					// else if lineNorm.y >= 0, leave transform as the identity matrix.
-				}
-				else
-				{
-					auto new_y = pointNorm;
-					auto new_z = glm::normalize(glm::cross(new_y, Vec3<float>{0.0f, 1.0f, 0.0f}));
-					auto new_x = glm::normalize(glm::cross(new_y, new_z));
-
-					transform = glm::mat3(new_x, new_y, new_z);
-				}
-				// The point on which we hit our craft
-				// (Craft at 0,0,0, forward facing matching positive Y axis)
-				// So, +x = hit on right side, +z = hit on top etc.)
-				auto hitPointRel = (hitPoint - point) * transform;
-				// Rule:
-				//   - if hit within 0.125f we can dodge either way on this axis
-				//   - otherwise it doesn't matter, since projectile is too close to our center
-				bool dodgeLeft = hitPointRel.x > -0.125f;
-				bool dodgeRight = hitPointRel.x < 0.125f;
-				bool dodgeDown = hitPointRel.z > -0.125f;
-				bool dodgeUp = hitPointRel.z < 0.125f;
-
-				// Step 02.03: Figure out which tile we can dodge into
-
-				// We need to figure out what's "left" and what's "right" here
-				// Rule:
-				//   At least Pi/2 should be between vector we'll take and the projectile vector
-				//   Otherwise we think we'll be moving too slow to dodge (basically moving
-				//   backwards into projectile or forwards alongside it and still getting hit)
-				auto point2d = glm::normalize(Vec2<float>{point.x, point.y});
-				// Use the vehicle's owning tile (integer) as the base so offsets don't get
-				// truncated toward zero and collapse onto the vehicle's own tile near 0
-				auto ownTile = vehicle.tileObject->getOwningTile()->position;
-				// Gather all allowed dodge locations according to the rules above
-				std::list<Vec3<int>> possibleDodgeLocations;
-				for (int x = -1; x <= 1; x++)
-				{
-					for (int y = -1; y <= 1; y++)
-					{
-						// Check if this is left/right unless going up/down strictly
-						if (x != 0 || y != 0)
-						{
-							// Angle between vector to us and vector towards location
-							auto angle = glm::angle(point2d, glm::normalize(Vec2<float>{x, y}));
-							// Whether this location lies to our right side
-							bool right =
-							    asinf(glm::angle(point2d,
-							                     glm::normalize(point2d + Vec2<float>{x, y}))) >= 0;
-							// Can't dodge this way at all
-							if ((right && !dodgeRight) || (!right && !dodgeLeft))
-							{
-								continue;
-							}
-							// Angle too small
-							if (angle < M_PI_2 || angle > 1.5f * (float)M_PI_2)
-							{
-								continue;
-							}
-							// Dodging horizontally
-							possibleDodgeLocations.emplace_back(ownTile.x + x, ownTile.y + y,
-							                                    ownTile.z);
-						}
-						// Dodging vertically
-						if (dodgeUp)
-						{
-							possibleDodgeLocations.emplace_back(ownTile.x + x, ownTile.y + y,
-							                                    ownTile.z + 1);
-						}
-						if (dodgeDown)
-						{
-							possibleDodgeLocations.emplace_back(ownTile.x + x, ownTile.y + y,
-							                                    ownTile.z - 1);
-						}
-					}
-				}
-
-				// Step 02.04: Pick a dodge location that is valid for our vehicle to move into
-				// right now
-
-				std::list<Vec3<int>> dodgeLocations;
-				for (auto &targetPos : possibleDodgeLocations)
-				{
-					if (!vehicle.tileObject->map.tileIsValid(targetPos))
-					{
-						continue;
-					}
-					auto tFrom = vehicle.tileObject->getOwningTile();
-					auto tTo = tFrom->map.getTile(targetPos);
-					if (FlyingVehicleTileHelper{vehicle.tileObject->map, vehicle}.canEnterTile(
-					        tFrom, tTo))
-					{
-						dodgeLocations.emplace_back(targetPos);
-					}
-				}
-				if (!dodgeLocations.empty())
-				{
-					auto targetPos = pickRandom(state.rng, dodgeLocations);
-
-					if (!vehicle.missions.empty())
-					{
-						// Will need new path after moving
-						vehicle.missions.front().currentPlannedPath.clear();
-					}
-					auto dodgeMission = VehicleMission::gotoLocation(state, vehicle, targetPos);
-					dodgeMission.currentPlannedPath.emplace_front(targetPos);
-					dodgeMission.currentPlannedPath.emplace_front(vehicle.position);
-					vehicle.addMission(state, dodgeMission);
-					return;
+					bestTile = next;
+					found = true;
+					break;
 				}
 			}
 		}
+		if (!found)
+		{
+			return false;
+		}
+		// Will need new path after moving
+		mission.currentPlannedPath.clear();
+		auto steer = VehicleMission::gotoLocation(state, vehicle, bestTile);
+		steer.currentPlannedPath.emplace_front(bestTile);
+		steer.currentPlannedPath.emplace_front(vehicle.position);
+		vehicle.addMission(state, steer);
+		return true;
 	}
 
 	void update(GameState &state, unsigned int ticks) override
@@ -3522,11 +3507,20 @@ void Vehicle::update(GameState &state, unsigned int ticks)
 		}
 	}
 
+	// A craft with a teleporter jumps away when it has lost over 15% of the health it has left since
+	// its last update (0x58890)
+	if (recentDamage > health * 15 / 100 && health >= type->crash_health && tileObject &&
+	    !crashed && !falling && !sliding && !carriedByVehicle && hasTeleporter())
+	{
+		jumpAway(state);
+	}
+
 	// Moving
 	if (this->mover)
 	{
 		this->mover->update(state, ticks);
 	}
+	recentDamage = 0;
 
 	// Animation and firing (not on turbo)
 	auto vehicleTile = this->tileObject;
@@ -4080,6 +4074,44 @@ int Vehicle::getRetreatThreshold() const
 	return type->health * percent / 100;
 }
 
+void Vehicle::jumpAway(GameState &state)
+{
+	// As in the original game (UFO2P.EXE 0x3c620): up to 10 tries at a clear spot within 25 tiles,
+	// on any level off the ground. It carries on with its orders from there.
+	auto &map = tileObject->map;
+	FlyingVehicleTileHelper helper{map, *this};
+	for (int i = 0; i < 10; i++)
+	{
+		const Vec3<int> spot = {(int)position.x + randBoundsInclusive(state.rng, -25, 25),
+		                        (int)position.y + randBoundsInclusive(state.rng, -25, 25),
+		                        randBoundsInclusive(state.rng, 1, 9)};
+		if (!map.tileIsValid(spot) || !helper.canEnterTile(nullptr, map.getTile(spot)))
+		{
+			continue;
+		}
+		setPosition(Vec3<float>(spot) + Vec3<float>{0.5f, 0.5f, 0.5f});
+		goalPosition = position;
+		goalWaypoints.clear();
+		velocity = {0.0f, 0.0f, 0.0f};
+		currentSpeed = 0.0f;
+		facing = goalFacing;
+		ticksToTurn = 0;
+		angularVelocity = 0.0f;
+		turnFrom = -1;
+		turnTo = -1;
+		if (!missions.empty())
+		{
+			missions.front().currentPlannedPath.clear();
+		}
+		updateSprite(state);
+		if (state.city_common_sample_list && state.city_common_sample_list->teleport)
+		{
+			fw().soundBackend->playSample(state.city_common_sample_list->teleport, position);
+		}
+		return;
+	}
+}
+
 void Vehicle::checkDamagedRetreat(GameState &state)
 {
 	// As in the original game (UFO2P.EXE 0x586c0): a hit that leaves a craft with a home base
@@ -4133,7 +4165,8 @@ bool Vehicle::applyDamage(GameState &state, int damage, float armour, bool &soun
 	{
 		if (this->shield > 0)
 		{
-			damage -= this->shield;
+			// The shot that breaks a shield does its full damage: the original sets the shield to 0
+			// before it takes it off (UFO2P.EXE 0x57b0f)
 			this->shield = 0;
 
 			// destroy the shield modules
@@ -4154,15 +4187,16 @@ bool Vehicle::applyDamage(GameState &state, int damage, float armour, bool &soun
 		damage -= (int)armour;
 		if (damage > 0)
 		{
-			bool wasBelowCrashThreshold = health <= type->crash_health;
+			bool wasBelowCrashThreshold = health < type->crash_health;
 			this->health -= damage;
+			this->recentDamage += damage;
 			if (this->health <= 0)
 			{
 				die(state, false, attacker);
 				soundHandled = true;
 				return true;
 			}
-			else if (!wasBelowCrashThreshold && health <= type->crash_health && !crashed)
+			else if (!wasBelowCrashThreshold && health < type->crash_health && !crashed)
 			{
 				if (type->type == VehicleType::Type::UFO)
 				{
@@ -4204,32 +4238,31 @@ bool Vehicle::handleCollision(GameState &state, Collision &c, bool &soundHandled
 	if (projectile)
 	{
 		stunTicksRemaining += projectile->stunTicks;
-		auto vehicleDir = glm::round(type->directionToVector(direction));
-		auto projectileDir = glm::normalize(projectile->velocity);
-		auto dir = vehicleDir + projectileDir;
-		dir = glm::round(dir);
-
-		auto armourDirection = VehicleType::ArmourDirection::Right;
-		if (dir.x == 0 && dir.y == 0 && dir.z == 0)
-		{
-			armourDirection = VehicleType::ArmourDirection::Front;
-		}
-		else if (dir * 0.5f == vehicleDir)
-		{
-			armourDirection = VehicleType::ArmourDirection::Rear;
-		}
-		// FIXME: vehicle Z != 0
-		else if (dir.z < 0)
-		{
-			armourDirection = VehicleType::ArmourDirection::Top;
-		}
-		else if (dir.z > 0)
+		// The side is where the shot lands, not the way it was going (UFO2P.EXE 0x5ba00), in voxels:
+		// 32 across a tile and 16 up a level
+		const Vec3<float> offset = c.position - tileObject->getCenter();
+		const int height = type->height;
+		// A flyer's shape is about its middle; a ground vehicle's or a wreck's stands on it
+		const int z = (int)floorf(offset.z * 16.0f + 0.01f) +
+		              (crashed || type->isGround() ? 0 : height / 2);
+		auto armourDirection = VehicleType::ArmourDirection::Front;
+		const bool flat = (z <= 0 || z >= height - 1) && tileObject->isHitInsideRim(c.position);
+		if (flat && z <= 0)
 		{
 			armourDirection = VehicleType::ArmourDirection::Bottom;
 		}
-		else if ((vehicleDir.x == 0 && dir.x != dir.y) || (vehicleDir.y == 0 && dir.x == dir.y))
+		else if (flat)
 		{
-			armourDirection = VehicleType::ArmourDirection::Left;
+			armourDirection = VehicleType::ArmourDirection::Top;
+		}
+		else
+		{
+			static const VehicleType::ArmourDirection sides[] = {
+			    VehicleType::ArmourDirection::Front, VehicleType::ArmourDirection::Right,
+			    VehicleType::ArmourDirection::Rear, VehicleType::ArmourDirection::Left};
+			armourDirection = sides[hitSide((int)floorf(offset.x * 32.0f + 0.01f),
+			                                -(int)floorf(offset.y * 32.0f + 0.01f),
+			                                eighthOf(facing))];
 		}
 
 		float armourValue = 0.0f;
@@ -4481,7 +4514,7 @@ sp<TileObjectProjectile> Vehicle::findClosestHostileMissile(GameState &state,
 	// Find the closest missile within the firing arc
 	float closestEnemyRange = std::numeric_limits<float>::max();
 	sp<TileObjectProjectile> closestEnemy;
-	for (auto &projectile : state.current_city->projectiles)
+	for (auto &projectile : city->projectiles)
 	{
 		// Can't shoot down projectiles w/o voxelMap
 		if (!projectile->voxelMapLof)
@@ -5112,8 +5145,11 @@ bool Vehicle::clearMissions(GameState &state, bool forced)
 {
 	for (auto it = missions.begin(); it != missions.end();)
 	{
+		// A craft still in a dimension gate isn't on the map yet, so it has to come out before
+		// it can do anything else
 		if (((*it).type == VehicleMission::MissionType::Land ||
-		     (*it).type == VehicleMission::MissionType::TakeOff) &&
+		     (*it).type == VehicleMission::MissionType::TakeOff ||
+		     ((*it).type == VehicleMission::MissionType::ArriveFromDimensionGate && !tileObject)) &&
 		    !forced)
 		{
 			it++;
@@ -5746,6 +5782,74 @@ Vec3<int> Vehicle::getPreferredPosition(Vec3<int> position) const
 Vec3<int> Vehicle::getPreferredPosition(int x, int y, int z) const
 {
 	return {x, y, type->isGround() ? z : (int)altitude};
+}
+
+Vec3<int> Vehicle::getChaseGoal(GameState &state, Vec3<int> targetTile, bool targetIsGround) const
+{
+	// UFO2P.EXE 0x59287: the target's column, or up to 2 tiles off when it is over it already
+	const Vec3<int> tile = tileObject->getOwningTile()->position;
+	const auto &map = *city->map;
+	Vec3<int> goal = targetTile;
+	if (tile.x == targetTile.x && tile.y == targetTile.y)
+	{
+		// The original may pick the spot it is on, and picks again the next update
+		for (int i = 0; i < 10 && goal.x == tile.x && goal.y == tile.y; i++)
+		{
+			goal.x = clamp(targetTile.x + randBoundsInclusive(state.rng, -2, 2), 0, map.size.x - 1);
+			goal.y = clamp(targetTile.y + randBoundsInclusive(state.rng, -2, 2), 0, map.size.y - 1);
+		}
+	}
+	// One level over a ground vehicle
+	if (targetIsGround)
+	{
+		goal.z = clamp(targetTile.z + 1, 1, map.size.z - 1);
+		return goal;
+	}
+	// Otherwise at the craft's own level, not the target's, or the nearest one where it has room,
+	// looking down first (0x3c370)
+	const Vec3<int> size = type->size.at(type->getVoxelMapFacing(facing));
+	auto clear = [&](int z)
+	{
+		if (z < 1 || z >= map.size.z)
+		{
+			return false;
+		}
+		const Vec3<int> corner = {goal.x - size.x / 2, goal.y - size.y / 2, z};
+		for (int x = corner.x; x < corner.x + size.x; x++)
+		{
+			for (int y = corner.y; y < corner.y + size.y; y++)
+			{
+				for (int level = z; level < z + size.z; level++)
+				{
+					if (!map.tileIsValid(x, y, level))
+					{
+						continue;
+					}
+					for (auto &o : map.getTile(x, y, level)->ownedObjects)
+					{
+						if (o->getType() == TileObject::Type::Scenery)
+						{
+							return false;
+						}
+					}
+				}
+			}
+		}
+		return true;
+	};
+	goal.z = std::min((int)altitude, map.size.z - 1);
+	for (int i = 0; i < 10; i++)
+	{
+		for (int z : {(int)altitude - i, (int)altitude + i})
+		{
+			if (clear(z))
+			{
+				goal.z = z;
+				return goal;
+			}
+		}
+	}
+	return goal;
 }
 
 void Vehicle::equipDefaultEquipment(GameState &state)

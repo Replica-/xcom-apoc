@@ -25,8 +25,8 @@ namespace OpenApoc
 // Returns 100% +- 25%, with a max of 20
 int Organisation::getGuardCount(GameState &state) const
 {
-	return std::min(
-	    20, randBoundsInclusive(state.rng, average_guards * 75 / 100, average_guards * 125 / 100));
+	// UFO2P.EXE 0xaf803, 0xaf906: the roll is on the percentage, rounded down after
+	return std::min(20, average_guards * randBoundsInclusive(state.rng, 75, 125) / 100);
 }
 
 int Organisation::getEquipmentLevel(const GameState &state) const

@@ -388,6 +388,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	unsigned int flyingSpeedModifier = 0;
 	// Freefalling
 	bool falling = false;
+	// The height a fall or jump began at, for the damage on landing; below 0 if not known
+	float fallStartZ = -1.0f;
 	// Launched (will check launch goal if falling, will travel by parabola if moving)
 	bool launched = false;
 	// A leaping Brainsucker that met this unit and didn't latch on drops past it (TACP.EXE 0x84c30)
@@ -788,8 +790,13 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	Vec3<float> getThrownItemLocation() const;
 
 	// Determine body part hit
-	BodyPart determineBodyPartHit(StateRef<DamageType> damageType, Vec3<float> cposition,
-	                              Vec3<float> direction);
+	// Which part a direct hit at a point lands on (TACP.EXE 0x631e0). Sets sixthSlot if it is the
+	// sixth slot of a unit without limbs
+	BodyPart determineBodyPartHit(GameState &state, Vec3<float> cposition, bool &sixthSlot) const;
+	// The rule itself, for a hit on a side (hitSide) at a height: 0 legs, 1 body, 2 left arm, 3 right
+	// arm, 4 head, 5 underneath, or -1 for the head or an arm at random. The stance is 0 standing,
+	// 1 kneeling, 2 lying down. Kinds 2 and up have a slot a side instead.
+	static int partHit(int side, int z, int height, int armorKind, int stance);
 
 	// Returns true if sound and doodad were handled by it
 	bool applyDamage(GameState &state, int power, StateRef<DamageType> damageType,

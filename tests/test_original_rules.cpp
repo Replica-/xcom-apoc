@@ -40,6 +40,8 @@
 #include "game/state/tilemap/tileobject_vehicle.h"
 #include "game/state/shared/doodad.h"
 #include "game/state/shared/organisation.h"
+#include "game/state/shared/projectile.h"
+#include "game/state/tilemap/collision.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -1023,28 +1025,28 @@ void testGasDoses(GameState &state)
 	gas.densityGas = true;
 	gas.damageType = {&state, "DAMAGETYPE_STUN_GAS"};
 	gas.power = 20;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(unit->stunDamage > 0 && unit->stunDamage <= 2 * 52 && agent->getHealth() == 1000,
 	      "stun gas stuns by at most density + 32 a second and does no damage");
 	unit->stunDamage = 250;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(unit->stunDamage == 250, "a stun gas dose that would pass 255 is skipped");
 
 	gas.damageType = {&state, "DAMAGETYPE_SMOKE"};
 	gas.power = 63;
 	unit->stunDamage = 0;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(unit->stunDamage <= 2 * 4 && agent->getHealth() == 1000,
 	      "smoke stuns by at most density/16 + 1 a second");
 	unit->stunDamage = 254;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(unit->stunDamage == 254 && agent->getHealth() >= 1000 - 2 * 2,
 	      "smoke at full stun does half its dose as damage instead");
 
 	gas.damageType = {&state, "DAMAGETYPE_TOXIN_A"};
 	gas.power = 10;
 	unit->stunDamage = 0;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(agent->getHealth() < 1000 && agent->getHealth() >= 1000 - 2 * 26,
 	      "alien gas does at most density + 16 damage a second");
 
@@ -1057,7 +1059,7 @@ void testGasDoses(GameState &state)
 	      "burning at 40 does at most 2 damage a second and drops to 36");
 	gas.damageType = {&state, "DAMAGETYPE_SMOKE"};
 	gas.power = 1;
-	gas.applyGasToUnit(state, ref, BodyPart::Body, 2);
+	gas.applyGasToUnit(state, ref, 2);
 	check(unit->burningStrength == 36 - 2 * 8, "smoke smothers burning by 8 a second");
 
 	// TACP.EXE 0xbae4e / 0xb95c2: in turn-based play the doses come with TU spent,
@@ -1206,6 +1208,272 @@ void testEntropyTargets(GameState &state)
 		none = !isTarget(t) && none;
 	}
 	check(none, "androids, Greys, the corporate boss, civilians and aliens aren't");
+}
+
+void testCraftDamage(GameState &state)
+{
+	std::cout << "Case: damage to craft\n";
+	StateRef<VehicleType> type{&state, "VEHICLETYPE_VALKYRIE_INTERCEPTOR"};
+	auto city = state.current_city;
+	auto craft = city->placeVehicle(state, type, state.getPlayer(), Vec3<float>{60.5f, 60.5f, 9.5f},
+	                                0.0f);
+	const int full = type->health;
+	craft->health = full;
+	craft->shield = 10;
+	craft->applyDamage(state, 9, 0.0f);
+	check(craft->shield == 1 && craft->health == full, "a shield takes a hit it can hold");
+	craft->applyDamage(state, 30, 5.0f);
+	check(craft->shield == 0 && craft->health == full - 25,
+	      "the hit that breaks it does its full damage, less the armour (0x57b0f)");
+	// The side is where the shot lands (0x5ba00), whichever way it was going
+	{
+		auto &armour = craft->type->armour;
+		const auto kept = armour;
+		using Side = VehicleType::ArmourDirection;
+		// Only one side is armoured at a time, against everything
+		auto stops = [&](Side side, Vec3<float> at)
+		{
+			for (auto s : {Side::Front, Side::Rear, Side::Left, Side::Right, Side::Top, Side::Bottom})
+			{
+				armour[s] = s == side ? 10000.0f : 0.0f;
+			}
+			craft->health = full;
+			craft->shield = 0;
+			Collision hit;
+			hit.projectile = mksp<Projectile>();
+			hit.projectile->damage = 10;
+			hit.projectile->velocity = {0.0f, 0.0f, -1.0f};
+			hit.position = craft->tileObject->getCenter() + at;
+			bool sound = false;
+			craft->handleCollision(state, hit, sound);
+			return craft->health == full;
+		};
+		craft->facing = 0.0f;
+		const float edge = (float)(type->height / 2) / 16.0f;
+		check(stops(Side::Front, {0.0f, -0.3f, 0.1f}) && stops(Side::Rear, {0.0f, 0.3f, 0.1f}) &&
+		          stops(Side::Right, {0.3f, 0.0f, 0.1f}) && stops(Side::Left, {-0.3f, 0.0f, 0.1f}),
+		      "a craft facing north has its front to the north and its right to the east");
+		check(stops(Side::Top, {0.1f, 0.1f, edge - 0.03f}) &&
+		          stops(Side::Bottom, {0.1f, 0.1f, -edge}),
+		      "its highest layer is the top and its lowest the bottom");
+		// The rim of the top: the outermost voxel of its shape on a diagonal
+		float rim = 0.0f;
+		for (int i = 1; i < 16; i++)
+		{
+			const Vec3<float> at = {i / 32.0f, i / 32.0f, edge - 0.03f};
+			if (craft->tileObject->isHitInsideRim(craft->tileObject->getCenter() + at))
+			{
+				rim = (i + 1) / 32.0f;
+			}
+		}
+		check(rim > 0.0f && !stops(Side::Top, {rim, rim, edge - 0.03f}),
+		      "at the rim of the top a hit is on the side");
+		armour = kept;
+		craft->health = full;
+	}
+	// 0x58890: over 15% of what it has left in one update sends one with a teleporter off
+	craft->equipment.clear();
+	craft->health = 200;
+	craft->recentDamage = 0;
+	craft->missions.clear();
+	StateRef<VEquipmentType> teleporter;
+	for (auto &e : state.vehicle_equipment)
+	{
+		if (e.second->teleporting)
+		{
+			teleporter = {&state, e.first};
+		}
+	}
+	if (!teleporter)
+	{
+		check(false, "there is a teleporter");
+		return;
+	}
+	auto jumps = [&](int damage)
+	{
+		craft->health = 200;
+		craft->setPosition(Vec3<float>{60.5f, 60.5f, 9.5f});
+		craft->goalPosition = craft->position;
+		craft->applyDamage(state, damage, 0.0f);
+		craft->update(state, 1);
+		return std::abs(craft->position.x - 60.5f) + std::abs(craft->position.y - 60.5f) > 1.5f;
+	};
+	check(!jumps(60), "a craft without a teleporter stays where a hard hit finds it");
+	auto item = mksp<VEquipment>();
+	item->type = teleporter;
+	craft->equipment.push_back(item);
+	check(!jumps(20), "with one, a light hit doesn't move it");
+	int jumped = 0;
+	bool near = true;
+	for (int i = 0; i < 20; i++)
+	{
+		jumped += jumps(60) ? 1 : 0;
+		near = near && std::abs(craft->position.x - 60.5f) <= 25.0f &&
+		       std::abs(craft->position.y - 60.5f) <= 25.0f;
+	}
+	check(jumped >= 17 && near, format("a hard one does, up to 25 tiles off ({0} of 20)", jumped));
+	craft->die(state, true);
+}
+
+// The part of a unit a shot hits (TACP.EXE 0x631e0)
+void testBodyParts(GameState &state)
+{
+	std::cout << "Case: body part hit\n";
+	auto agent = mksp<Agent>();
+	agent->type = {&state, "AGENTTYPE_X-COM_AGENT_HUMAN"};
+	auto unit = mksp<BattleUnit>();
+	unit->agent = {&state, agent};
+	unit->position = {10.5f, 10.5f, 1.0f};
+	unit->facing = {0, -1};
+	unit->current_body_state = BodyState::Standing;
+	auto hit = [&](float x, float y, float height)
+	{
+		bool sixth = false;
+		return unit->determineBodyPartHit(
+		    state,
+		    unit->position +
+		        Vec3<float>{x, y, height * (float)unit->getCurrentHeight() / 40.0f},
+		    sixth);
+	};
+	// Facing north; north is -y and east +x
+	check(hit(0.05f, -0.3f, 0.45f) == BodyPart::Legs && hit(0.05f, -0.3f, 0.55f) == BodyPart::Body,
+	      "standing, the lower half is the legs");
+	check(hit(0.05f, -0.3f, 0.75f) == BodyPart::Body && hit(0.05f, -0.3f, 0.85f) == BodyPart::Helmet,
+	      "and the top fifth the head");
+	check(hit(0.3f, 0.05f, 0.6f) == BodyPart::RightArm &&
+	          hit(-0.3f, 0.05f, 0.6f) == BodyPart::LeftArm &&
+	          hit(0.05f, 0.3f, 0.6f) == BodyPart::Body,
+	      "from its sides the arms are hit, from behind the body");
+	unit->facing = {1, 0};
+	check(hit(0.3f, 0.05f, 0.6f) == BodyPart::Body && hit(0.05f, 0.3f, 0.6f) == BodyPart::RightArm,
+	      "the sides turn with the unit");
+	unit->facing = {0, -1};
+	unit->current_body_state = BodyState::Kneeling;
+	check(hit(0.05f, -0.3f, 0.35f) == BodyPart::Legs &&
+	          hit(0.05f, -0.3f, 0.45f) == BodyPart::Body &&
+	          hit(0.05f, -0.3f, 0.8f) == BodyPart::Helmet,
+	      "kneeling, the legs are the lowest two fifths and the head the top quarter");
+	unit->current_body_state = BodyState::Prone;
+	bool sidesBody = true, backLegs = true, frontRest = true;
+	int heads = 0;
+	for (int i = 0; i < 3000; i++)
+	{
+		sidesBody = sidesBody && hit(0.3f, 0.05f, 0.5f) == BodyPart::Body;
+		backLegs = backLegs && hit(0.05f, 0.3f, 0.5f) == BodyPart::Legs;
+		auto part = hit(0.05f, -0.3f, 0.5f);
+		heads += part == BodyPart::Helmet ? 1 : 0;
+		frontRest = frontRest && part != BodyPart::Legs && part != BodyPart::Body;
+	}
+	check(sidesBody && backLegs, "prone, the legs are hit from behind and the body from the sides");
+	check(frontRest && heads > 850 && heads < 1150,
+	      format("and from the front the head a third of the time, else an arm ({0} of 3000)", heads));
+}
+
+void testCivilianCount(GameState &state)
+{
+	std::cout << "Case: number of civilians\n";
+	// Our map has a border of 20 tiles. Buildings of CITYMAP1.BLD: the first corner
+	// and the value at +0xc
+	struct Known
+	{
+		int x, y, value;
+	};
+	static const Known known[] = {{6, 7, 844},   {12, 13, 1359}, {6, 19, 1848},
+	                              {25, 3, 864},  {25, 11, 846},  {36, 7, 1722}};
+	sp<Building> sample;
+	int found = 0;
+	for (auto &b : state.current_city->buildings)
+	{
+		for (auto &k : known)
+		{
+			if (b->bounds.p0.x == k.x + 20 && b->bounds.p0.y == k.y + 20)
+			{
+				sample = b.getSp();
+				const int got = b->getFullValue();
+				found += got == k.value ? 1 : 0;
+				if (got != k.value)
+				{
+					std::cout << "    " << b.id << ": " << got << ", not " << k.value
+					          << "\n";
+				}
+			}
+		}
+	}
+	check(found == 6, format("a building's size is the original's ({0} of 6)", found));
+	if (!sample)
+	{
+		return;
+	}
+	const auto time = state.gameTime;
+	const auto function = sample->function;
+	const int size = sample->getFullValue();
+	int steps = 0;
+	for (int step : {250, 500, 750, 1000, 1500, 2000})
+	{
+		steps += size > step ? 1 : 0;
+	}
+	static const int shares[] = {0, 15, 30, 45, 60, 75, 90, 100, 120, 150};
+	auto at = [&](unsigned hour)
+	{
+		state.gameTime = GameTime(hour * TICKS_PER_HOUR);
+		return sample->getCivilianCount(state, 20);
+	};
+	sample->function = {&state, "BUILDINGFUNCTION_HOTEL"};
+	check(at(12) == std::min(20, 20 * shares[(steps + 6) * 9 / 15] / 100) &&
+	          at(10) == 20 * shares[(steps + 3) * 9 / 15] / 100 &&
+	          at(17) == 20 * shares[(steps + 1) * 9 / 15] / 100 &&
+	          at(2) == 20 * shares[steps * 9 / 15] / 100,
+	      "most at noon, then in working hours, the day and the night");
+	sample->function = {&state, "BUILDINGFUNCTION_TEMPLE_OF_SIRIUS"};
+	check(at(12) == 0, "none in the Temple of Sirius");
+	sample->function = function;
+	state.gameTime = time;
+	const int investment = sample->investment;
+	bool right = true;
+	const std::pair<int, UString> kinds[] = {
+	    {8, "UPPER_CLASS"}, {4, "TYPE_CIVILIAN"}, {3, "LOWER_CLASS"}};
+	for (auto &k : kinds)
+	{
+		sample->investment = k.first;
+		for (int i = 0; i < 50; i++)
+		{
+			right = right && sample->pickCivilianType(state).id.find(k.second) != UString::npos;
+		}
+	}
+	sample->investment = investment;
+	check(right, "rich, middling and poor buildings have their own kinds of people");
+	Building farm;
+	farm.function = {&state, "BUILDINGFUNCTION_ALIEN_FARM"};
+	Building food;
+	food.function = {&state, "BUILDINGFUNCTION_FOOD_CHAMBER"};
+	bool greys = true;
+	for (int i = 0; i < 200; i++)
+	{
+		const int count = food.getGreyCount(state, 20);
+		greys = greys && count >= 5 && count <= 15 && farm.getGreyCount(state, 20) == 0;
+	}
+	check(greys, "only the Food Chamber has Greys, a quarter to three quarters of the units");
+}
+
+void testGuardCount(GameState &state)
+{
+	std::cout << "Case: number of guards\n";
+	// UFO2P.EXE 0xaf803: the average times 75 to 125 per cent, rounded down, at most 20
+	StateRef<Organisation> megapol = {&state, "ORG_MEGAPOL"};
+	const int saved = megapol->average_guards;
+	megapol->average_guards = 4;
+	int counts[21] = {};
+	for (int i = 0; i < 5100; i++)
+	{
+		counts[megapol->getGuardCount(state)]++;
+	}
+	check(counts[3] + counts[4] + counts[5] == 5100 && counts[3] > 2250 && counts[4] > 2250 &&
+	          counts[5] < 200,
+	      format("an average of 4 gives 3 or 4 alike and 5 rarely ({0}, {1}, {2})", counts[3],
+	             counts[4], counts[5]));
+	megapol->average_guards = 40;
+	check(megapol->getGuardCount(state) == 20, "there are never more than 20");
+	megapol->average_guards = saved;
 }
 
 void testExplosionSpread()
@@ -2427,6 +2695,10 @@ int main(int argc, char **argv)
 	testTwoMedikits(*state);
 	testGasDoses(*state);
 	testSixthArmourSlot(*state);
+	testBodyParts(*state);
+	testCraftDamage(*state);
+	testGuardCount(*state);
+	testCivilianCount(*state);
 	testExplosionSpread();
 	testSightRules();
 	testTargetScore();

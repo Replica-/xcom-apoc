@@ -30,6 +30,11 @@ Notes for picking the work up again in a new session. Background is in `docs/ori
 - **The sight line walk (0x73780), ported (uncommitted).** `walkSightLine` in `game/state/tilemap/sightline.h`, `TileMap::findSightLine`, used by `BattleUnit::calculateVisionToUnit` and the psi chance (`hasSightLineToUnit`). Tile smoke is now also stored as the original's cost (`Tile::sightHazardCost`). Verified against the original's code run in Unicorn: `tools/re/sightline_golden.py` writes `tests/sightline_golden.inc` (600 lines, all agree), `test_sight_line` checks them (now in ctest). Not tried in a running battle. Psi now needs sight (a unit ducked behind cover can't use it), so `test_battle_ai`'s mind control scenario stands the agent up first.
 - Run the generator with `python tools/re/sightline_golden.py <flat TACP image> tests/sightline_golden.inc` (the image from `le_flatten.py`).
 
+- **Lethality, craft steering and guard numbers, ported (uncommitted, 2026-12-24).** Part hit by a shot (0x631e0), falls (0x85692), falling scenery (0x845ff), random part for gas and fire (0x7afce), steering round enemies (UFO2P.EXE 0x38e10, `steerFromThreats`; replaces the shot dodging), number of guards (UFO2P.EXE 0xaf803). Two crashes fixed: ordering a craft that is still inside a dimension gate, and an alien reinforcement left without a squad.
+- **Random comparison with the original's code (uncommitted, 2026-12-24).** `tools/re/hitside_golden.py <flat TACP> <flat UFO2P> tests/hitside_golden.inc` and `tools/re/steer_golden.py <flat UFO2P> tests/steer_golden.inc`, replayed by `test_hit_side` and `test_steer`. Also ported: craft armour sides and the armour order in the extractor (re-run `OpenApoc_DataExtractor --Extractor.extract=common_gamestate`), a broken shield letting the whole hit through, and the jump after a hard hit (0x58890). The solid shape check for top and bottom hits is `TileObject::isHitInsideRim`.
+- **Civilians and Greys (0xaf130, 0xaebea), ported (uncommitted).** `Building::getCivilianCount`, `pickCivilianType`, `getGreyCount`; `civilianPercent` on the building function comes from the extractor (`common_gamestate` again). A building's +0xc is the value of its parts when intact (tile byte +0xc, general tiles only).
+- `test_campaign_end` wins the whole endgame; `FIRST_BUILDING` and `LAST_BUILDING` limit which buildings are fought over, so runs can go side by side.
+
 ## Other loose ends (written up in the doc)
 
 - The countdown also waits on the on-screen message list (0x1b8e40 / 0x1b8e44, identified, not ported: OpenApoc's messages have their own timing).
@@ -43,3 +48,13 @@ Notes for picking the work up again in a new session. Background is in `docs/ori
 - Earlier candidates still open:
   - checking in a live battle the movement flags that large and flying units pass, and the Hyperworm's single reaction bite (#1324), using `battle.state` in `D:\development\dosbox-x\tools`;
   - the old stuck-vehicle reports (#562, #789, #968, #989; the saves don't load). `test_stuck_vehicles new <periods of 10 min> 0` starts a new game (`OPENAPOC_SEED` sets the seed, but runs still differ: something else is unseeded) and lists vehicles that haven't moved. In about 1 run in 15 of 24 simulated hours, road vehicles stuck at a ramp top: a car leaving a junction tile and a bike crossing it each held the other up in `Vehicle::heldUpByTraffic` (a vehicle's goal on a tile's edge is still in that tile). Fixed by looking at the tile a vehicle is entering, as the original does (UFO2P.EXE 0x32190 and 0x324b0 read the next tile of the route; 0x32000 queues behind a vehicle going the same way in the tile; 0x31fd0 runs the three for each vehicle): a goal on a tile's edge was floored, so for a vehicle going north or west it was still the tile it was leaving, and a vehicle already in a junction waited on one it wasn't entering, while one approaching a junction from the south or east didn't wait. Checked by `test_traffic_junction` (run by hand: common gamestate, gamestate) and 30 new games of 16 hours with no stuck vehicle (1 in 20 before). Not ported: the original's conflict is a table by direction (0xe6a30, by the two vehicles' directions) and its priority is the wait counter (+0x6e), then progress (+0x64), then the record order, instead of the dot-product tests here. Whether this is what the reports show is unknown; flyers (#968's Hawk, #989's Retaliator) don't use that rule.
+
+## A rare crash when a craft fires (fixed)
+
+`VEquipment::fire` and `findClosestHostileMissile` looked at `state.current_city`, the city in view, not the craft's own. With no city in view (the tests) it crashed whenever a police car saw an enemy. Both use the craft's city now.
+
+`test_city_dimension_gate` prints its seed: `TEST_SEED=n` replays a run (1798098930 was the one that crashed), and `tests/crashtrace.h` prints the addresses of a crash for `addr2line`.
+
+## Battles in buildings from the command line
+
+`SOAK=rt SOAK_BUILDING=BUILDING_THE_SENATE test_battle_ai` (with `SOAK_SECONDS`, `SOAK_SEED`) fights 8 Anthropods in a human building, or the crew of an alien one, and checks that civilians or Greys are there when the rule has some.

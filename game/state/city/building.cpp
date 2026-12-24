@@ -9,6 +9,7 @@
 #include "game/state/city/vehiclemission.h"
 #include "game/state/gameevent.h"
 #include "game/state/gamestate.h"
+#include "game/state/rules/agenttype.h"
 #include "game/state/rules/city/scenerytiletype.h"
 #include "game/state/shared/organisation.h"
 
@@ -1079,6 +1080,70 @@ int Building::getAverageConstitution() const
 		}
 	}
 	return (relevantTiles > 0) ? totalConst / relevantTiles : 0;
+}
+
+int Building::getFullValue() const
+{
+	int total = 0;
+	for (int x = bounds.p0.x; x < bounds.p1.x; x++)
+	{
+		for (int y = bounds.p0.y; y < bounds.p1.y; y++)
+		{
+			for (int z = 0; z < city->map->size.z; z++)
+			{
+				const auto tile = city->initial_tiles.find({x, y, z});
+				if (tile != city->initial_tiles.end() &&
+				    tile->second->tile_type == SceneryTileType::TileType::General)
+				{
+					total += tile->second->value;
+				}
+			}
+		}
+	}
+	return total;
+}
+
+int Building::getCivilianCount(const GameState &state, int units) const
+{
+	// Busiest at noon, then in working hours, then in the daytime
+	const int hour = state.gameTime.getHours();
+	int busy = hour == 12 ? 6 : (hour >= 9 && hour <= 15 ? 3 : (hour >= 6 && hour <= 18 ? 1 : 0));
+	const int size = getFullValue();
+	for (int step : {250, 500, 750, 1000, 1500, 2000})
+	{
+		busy += size > step ? 1 : 0;
+	}
+	busy = busy * function->civilianPercent / 100;
+	// Table 0x130730: percent of the units already there
+	static const int shares[] = {0, 15, 30, 45, 60, 75, 90, 100, 120, 150};
+	const int share = shares[std::max(0, std::min(9, busy * 9 / 15))];
+	return std::min(20, units * share / 100);
+}
+
+StateRef<AgentType> Building::pickCivilianType(GameState &state) const
+{
+	const UString kind = AgentType::getPrefix() + (investment >= 8   ? "UPPER_CLASS_"
+	                                               : investment >= 4 ? "CIVILIAN_"
+	                                                                 : "LOWER_CLASS_");
+	const auto &all = state.getCivilian()->guard_types_human;
+	std::list<StateRef<AgentType>> types;
+	for (auto &t : all)
+	{
+		if (t.id.compare(0, kind.length(), kind) == 0)
+		{
+			types.push_back(t);
+		}
+	}
+	return pickRandom(state.rng, types.empty() ? all : types);
+}
+
+int Building::getGreyCount(GameState &state, int units) const
+{
+	if (function->civilianPercent == 0)
+	{
+		return 0;
+	}
+	return units / 4 + randBoundsInclusive(state.rng, 0, units / 2);
 }
 
 bool Building::occupied() const

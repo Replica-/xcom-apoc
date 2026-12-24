@@ -191,6 +191,8 @@ class Vehicle : public StateObject<Vehicle>,
 	// Adjusts position by altitude preference
 	Vec3<int> getPreferredPosition(Vec3<int> position) const;
 	Vec3<int> getPreferredPosition(int x, int y, int z = 0) const;
+	// Where a craft going after another flies to
+	Vec3<int> getChaseGoal(GameState &state, Vec3<int> targetTile, bool targetIsGround) const;
 
 	void equipDefaultEquipment(GameState &state);
 
@@ -282,6 +284,8 @@ class Vehicle : public StateObject<Vehicle>,
 	// Ticks left of the mark a shot fired at this vehicle leaves: 35 updates (0x5a319, counted
 	// down at 0x57870; not saved)
 	unsigned ticksFiredOn = 0;
+	// Health lost since its last update (+0x162; not saved)
+	int recentDamage = 0;
 	// The craft this one last picked to fire at with no orders (+0x158, 0x58930; not saved).
 	// UFOs keep their distance from it, and the craft counts as chased.
 	wp<Vehicle> fireTarget;
@@ -404,6 +408,8 @@ class Vehicle : public StateObject<Vehicle>,
 	sp<TileObjectVehicle> findBestTarget(GameState &state);
 	// Whether a craft counts as armed: it has a weapon, or is the Overspawn (UFO2P.EXE 0x602a0)
 	static bool isArmed(const Vehicle &v);
+	// Teleports to a random spot near by, as a hard hit makes a craft with a teleporter do
+	void jumpAway(GameState &state);
 	// A UFO flies after the craft it picked to fire at, if that craft is armed (0x58eb0)
 	void updateUfoChase(GameState &state);
 	// The search radius of each attack mode, in tiles (0x12d94c), and a target's score

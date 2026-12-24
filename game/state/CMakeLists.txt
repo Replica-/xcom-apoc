@@ -136,6 +136,8 @@ set (GAMESTATE_HEADER_FILES
 	city/research.h
 	city/roadroutes.h
 	city/roadtraffic.h
+	city/steer.h
+	hitside.h
 	city/scenery.h
 	city/vehicle.h
 	city/vehiclemission.h

@@ -135,7 +135,7 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 	units.emplace_back(&state, u.id);
 
 	// If we have group AI - collect other units within range
-	if (u.getAIType() == AIType::Group && u.agent->type->allowsDirectControl)
+	if (u.getAIType() == AIType::Group && u.agent->type->allowsDirectControl && u.squadNumber >= 0)
 	{
 		// Collect all units within squad range
 		auto sft = u.shared_from_this();

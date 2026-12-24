@@ -920,6 +920,7 @@
     <member>falling</member>
     <member>launched</member>
     <member>launchGoal</member>
+    <member>fallStartZ</member>
     <member>bounced</member>
     <member>collisionIgnoredTicks</member>
     <member>velocity</member>
@@ -1113,6 +1114,7 @@
     <member>prestige</member>
     <member>infiltrationSpeed</member>
     <member>detectionWeight</member>
+    <member>civilianPercent</member>
     <member>spawnsUfos</member>
     <member>ufopaedia_entry</member>
   </object>

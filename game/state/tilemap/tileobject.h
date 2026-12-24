@@ -65,6 +65,11 @@ class TileObject : public std::enable_shared_from_this<TileObject>
 	virtual void removeFromMap();
 	virtual void addToDrawnTiles(Tile *tile);
 
+	// Whether a hit on the top or bottom of the object is on the flat of it and not at its rim:
+	// the next voxel out from the middle, along both axes, is still part of it (TACP.EXE 0x6342d,
+	// UFO2P.EXE 0x5baf9)
+	bool isHitInsideRim(Vec3<float> hit) const;
+
 	Tile *getOwningTile() const { return this->owningTile; }
 	std::vector<Tile *> getIntersectingTiles() const { return this->intersectingTiles; }
 

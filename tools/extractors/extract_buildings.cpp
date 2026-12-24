@@ -41,6 +41,7 @@ void InitialGameStateExtractor::extractBuildingFunctions(GameState &state) const
 		{
 			f->detectionWeight = buildingFunctionDetectionWeights[i];
 		}
+		f->civilianPercent = i < buildingFunctionCivilians.size() ? buildingFunctionCivilians[i] : 100;
 		auto id = format("{0}{1}", BuildingFunction::getPrefix(), canon_string(f->name));
 		auto ped = format("{0}{1}", UfopaediaEntry::getPrefix(), canon_string(f->name));
 		f->ufopaedia_entry = {&state, ped};

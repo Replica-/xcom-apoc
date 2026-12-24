@@ -305,49 +305,6 @@ Vec3<int> FlyingVehicleTileHelper::findTileToLandOn(GameState &, sp<TileObjectVe
 	return {-1, -1, -1};
 }
 
-Vec3<float> FlyingVehicleTileHelper::findSidestep(GameState &state, sp<TileObjectVehicle> vTile,
-                                                  sp<TileObjectVehicle> targetTile,
-                                                  float distancePref) const
-{
-	const int maxIterations = 6;
-	auto bestPosition = vTile->getPosition();
-	float closest = std::numeric_limits<float>::max();
-	std::uniform_real_distribution<float> offset(-1.0f, 1.0f);
-
-	for (int i = 0; i < maxIterations; i++)
-	{
-		float xOffset = offset(state.rng);
-		float yOffset = offset(state.rng);
-		auto newPosition = vTile->getPosition();
-		newPosition.x += xOffset;
-		newPosition.y += yOffset;
-
-		if (static_cast<int>(newPosition.z) < altitude)
-		{
-			newPosition.z += 1;
-		}
-		else if (static_cast<int>(newPosition.z) > altitude)
-		{
-			newPosition.z -= 1;
-		}
-		newPosition.x = glm::clamp(newPosition.x, 0.0f, map.size.x - 0.1f);
-		newPosition.y = glm::clamp(newPosition.y, 0.0f, map.size.y - 0.1f);
-		newPosition.z = glm::clamp(newPosition.z, 0.0f, map.size.z - 0.1f);
-
-		if (static_cast<Vec3<int>>(newPosition) != vTile->getOwningTile()->position &&
-		    canEnterTile(vTile->getOwningTile(), map.getTile(newPosition)))
-		{
-			float currentDist = glm::abs(distancePref - targetTile->getDistanceTo(newPosition));
-			if (currentDist < closest)
-			{
-				closest = currentDist;
-				bestPosition = newPosition;
-			}
-		}
-	}
-	return bestPosition;
-}
-
 VehicleMission VehicleMission::gotoLocation(GameState &state, Vehicle &v, Vec3<int> target,
                                             bool allowTeleporter, bool pickNearest,
                                             int attemptsToGiveUpAfter)
@@ -1178,98 +1135,9 @@ bool VehicleMission::getNextDestination(GameState &state, Vehicle &v, Vec3<float
 				}
 				else
 				{
-					auto &map = vTile->map;
-					FlyingVehicleTileHelper tileHelper(map, v);
-
-					float distancePreference = 5 * VELOCITY_SCALE_CITY.x;
-					if (this->type == MissionType::AttackVehicle && v.getFiringRange())
-					{
-						distancePreference = v.getFiringRange();
-
-						switch (v.attackMode)
-						{
-							case Vehicle::AttackMode::Aggressive:
-								distancePreference /= 4;
-								break;
-							case Vehicle::AttackMode::Standard:
-								distancePreference /= 3;
-								break;
-							case Vehicle::AttackMode::Defensive:
-								distancePreference /= 2;
-								break;
-							case Vehicle::AttackMode::Evasive:
-								distancePreference /= 1.5f;
-								break;
-						}
-					}
-
-					// Have LOS if first thing we hit is target vehicle or not scenery
-					bool haveLOS = true;
-					auto hitObject =
-					    vTile->map.findCollision(v.position, targetTile->getVoxelCentrePosition(),
-					                             sceneryVehicleSet, vTile, true);
-					if (hitObject)
-					{
-						if (hitObject.obj->getType() == TileObject::Type::Vehicle)
-						{
-							auto vehicle =
-							    std::static_pointer_cast<TileObjectVehicle>(hitObject.obj);
-							if (vehicle != targetTile)
-							{
-								haveLOS = false;
-							}
-						}
-						else if (hitObject.obj->getType() == TileObject::Type::Scenery)
-						{
-							haveLOS = false;
-						}
-					}
-
-					if (haveLOS && vTile->getDistanceTo(targetTile) < distancePreference)
-					{
-						// target is in range, we're done with pathing and start maneuvering
-						if (!currentPlannedPath.empty())
-						{
-							currentPlannedPath.clear();
-						}
-						// FIXME: Use vehicle engagement rules here, for now just face target
-						// with 33%
-						// chance
-						if (randBoundsExclusive(state.rng, 0, 100) < 33)
-						{
-							Vec2<float> targetFacingVector = {
-							    targetVehicle->position.x - v.position.x,
-							    targetVehicle->position.y - v.position.y};
-							if (targetFacingVector.x != 0 || targetFacingVector.y != 0)
-							{
-								targetFacingVector = glm::normalize(targetFacingVector);
-								float a1 = acosf(-targetFacingVector.y);
-								float a2 = asinf(targetFacingVector.x);
-								float angleToTarget = a2 >= 0 ? a1 : 2.0f * (float)M_PI - a1;
-								// Bring angle to one of directional alignments
-								int angleToTargetInt = angleToTarget / (float)M_PI * 4.0f + 0.5f;
-								angleToTarget = (float)angleToTargetInt * (float)M_PI / 4.0f;
-								if (destFacing != angleToTarget && v.ticksToTurn > 0)
-								{
-									LogWarning("Vehicle {0} facing target", v.name);
-									destFacing = angleToTarget;
-									return true;
-								}
-							}
-						}
-						auto newPosition =
-						    tileHelper.findSidestep(state, vTile, targetTile, distancePreference);
-						if (newPosition != vTile->getPosition())
-						{
-							destPos = newPosition;
-							return true;
-						}
-						return false;
-					}
-					else
-					{
-						setFollowPath(state, v);
-					}
+					// It always makes for the target (UFO2P.EXE 0x59287). What keeps it off is the
+					// steering round armed enemies (steerFromThreats) and its speed
+					setFollowPath(state, v);
 					if (!currentPlannedPath.empty())
 					{
 						currentPlannedPath.pop_front();
@@ -2695,7 +2563,11 @@ void VehicleMission::start(GameState &state, Vehicle &v)
 					// Back home a craft returns to base; in the alien city it heads for the
 					// first open alien building, or else wanders up to 5 tiles from the gate
 					// (UFO2P.EXE 0x6eef0)
-					if (v.city.id == "CITYMAP_HUMAN" && v.owner == state.getPlayer())
+					if (v.missions.size() > 1)
+					{
+						// It was given an order on the way through, which comes next
+					}
+					else if (v.city.id == "CITYMAP_HUMAN" && v.owner == state.getPlayer())
 					{
 						v.addMission(state, VehicleMission::gotoBuilding(state, v));
 					}
@@ -2902,18 +2774,10 @@ void VehicleMission::setFollowPath(GameState &state, Vehicle &v)
 			{
 				needRePath = true;
 			}
-			// Maneuver if path is empty and enemies nearby
+			// It never stops moving about (0x5922a picks a new point every update)
 			else if (currentPlannedPath.empty())
 			{
-				float range = v.getFiringRange();
-				if (range > 0.0f)
-				{
-					auto enemy = v.findClosestEnemy(state, v.tileObject);
-					if (enemy && enemy->getDistanceTo(v.position) < range)
-					{
-						needRePath = true;
-					}
-				}
+				needRePath = true;
 			}
 			// Pick a random point around target
 			if (needRePath)
@@ -2949,16 +2813,17 @@ void VehicleMission::setFollowPath(GameState &state, Vehicle &v)
 		}
 		else // isFlying
 		{
-			// If we're not aiming for target's location (adjusted by our preference)
-			// or we're not at planned location and with empty path
-			if (v.getPreferredPosition(targetTile->getOwningTile()->position) !=
-			        this->targetLocation ||
-			    (v.tileObject->getOwningTile()->position != targetLocation &&
-			     currentPlannedPath.empty()))
+			const auto position = v.tileObject->getOwningTile()->position;
+			const auto targetPosition = targetTile->getOwningTile()->position;
+			// Over the target it goes on to the point it picked nearby
+			const bool over = position.x == targetPosition.x && position.y == targetPosition.y;
+			if (currentPlannedPath.empty() ||
+			    (!over && (targetLocation.x != targetPosition.x ||
+			               targetLocation.y != targetPosition.y)))
 			{
-				// adjust the path if target moved or planned path didn't bring us to target
-				targetLocation = v.getPreferredPosition(targetTile->getOwningTile()->position);
-				setPathTo(state, v, this->targetLocation, getDefaultIterationCount(v), false);
+				targetLocation =
+				    v.getChaseGoal(state, targetPosition, targetVehicle->type->isGround());
+				setPathTo(state, v, targetLocation, getDefaultIterationCount(v), false);
 			}
 		}
 	}

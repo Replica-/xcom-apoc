@@ -46,6 +46,9 @@ class BuildingFunction : public StateObject<BuildingFunction>
 	int prestige = 0;
 	int infiltrationSpeed = 0;
 	int detectionWeight = 0;
+	// How many civilians a battle in one has, in percent (UFO2P.EXE 0xaf064). For an alien
+	// building, 0 if it has no Alien Greys
+	int civilianPercent = 100;
 	bool spawnsUfos = false;
 	StateRef<UfopaediaEntry> ufopaedia_entry;
 };
@@ -111,6 +114,15 @@ class Building : public StateObject<Building>, public std::enable_shared_from_th
 	void collapse(GameState &state);
 	void buildingPartChange(GameState &state, Vec3<int> part, bool intact);
 	int getAverageConstitution() const;
+	// The value of all its parts when intact: how big it is (+0xc)
+	int getFullValue() const;
+	// Civilians a battle in it gets, for the units already in the battle: X-COM's, aliens and
+	// guards (UFO2P.EXE 0xaf130)
+	int getCivilianCount(const GameState &state, int units) const;
+	// One of them: how well off they are goes by the building (0xaf181)
+	StateRef<AgentType> pickCivilianType(GameState &state) const;
+	// Alien Greys, which only the Food Chamber has (0xaebea)
+	int getGreyCount(GameState &state, int units) const;
 	bool isAlive() const;
 	bool occupied() const;
 

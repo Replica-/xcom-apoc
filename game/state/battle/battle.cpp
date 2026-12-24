@@ -2671,6 +2671,9 @@ void Battle::spawnReinforcements(GameState &state)
 	// It holds 60 units in a battle, and only a dead alien's place can be reused
 	static const int ORIGINAL_UNIT_SLOTS = 60;
 	int countUnits = 0;
+	// OpenApoc's squads also hold no more than 36 living units a side, and a unit left out of
+	// them can't be commanded
+	int countAlive = 0;
 	// Only the kinds that have been in this battle, alive or dead, can arrive
 	std::set<UString> presentTypes;
 	for (auto &u : units)
@@ -2682,10 +2685,14 @@ void Battle::spawnReinforcements(GameState &state)
 			{
 				continue;
 			}
+			if (!u.second->retreated)
+			{
+				countAlive++;
+			}
 		}
 		countUnits++;
 	}
-	if (countUnits >= ORIGINAL_UNIT_SLOTS)
+	if (countUnits >= ORIGINAL_UNIT_SLOTS || countAlive >= MAX_UNITS_PER_SIDE)
 	{
 		return;
 	}

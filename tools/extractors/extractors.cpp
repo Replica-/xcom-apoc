@@ -316,6 +316,17 @@ const std::vector<int> InitialGameStateExtractor::buildingFunctionDetectionWeigh
 	100, 100, 100, 100, 100, 100, 100, 100, 100
 };
 
+// UFO2P.EXE 0xaf064 for the human buildings; of the alien ones (39 on), only the Food Chamber has
+// Alien Greys (0xaebea)
+const std::vector<int> InitialGameStateExtractor::buildingFunctionCivilians = {
+//	0	 1	  2	   3    4    5    6    7    8    9
+	100, 125, 25,  75,  125, 25,  125, 75,  75,  125,
+	75,  125, 125, 100, 125, 75,  100, 100, 25,  25,
+	25,  75,  25,  25,  100, 75,  75,  75,  125, 100,
+	75,  100, 25,  25,  100, 125, 0,   0,   100, 0,
+	0,   100, 0,   0,   0,   0,   0,   0,   0
+};
+
 // clang-format on
 
 void InitialGameStateExtractor::extractCommon(GameState &state) const

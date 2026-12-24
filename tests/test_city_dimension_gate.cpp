@@ -16,6 +16,10 @@
 #include "game/state/rules/city/vehicletype.h"
 #include "game/state/city/vequipment.h"
 #include "game/state/rules/city/vequipmenttype.h"
+#include "tests/crashtrace.h"
+#include <cstdlib>
+#include <ctime>
+#include <set>
 #include <iostream>
 
 using namespace OpenApoc;
@@ -873,6 +877,145 @@ static bool test_flying_pace(sp<GameState> state)
 				ok = false;
 			}
 		}
+		// Where it flies to (0x59287): the target's column at its own level, near it once it is over
+		// it, and a level over a ground vehicle
+		{
+			const Vec3<int> own = craft->tileObject->getOwningTile()->position;
+			craft->altitude = Vehicle::Altitude::High;
+			const Vec3<int> away = own + Vec3<int>{12, 3, -4};
+			auto goal = craft->getChaseGoal(*state, away, false);
+			auto free = [&](Vec3<int> t)
+			{
+				for (auto &o : city->map->getTile(t)->ownedObjects)
+				{
+					if (o->getType() == TileObject::Type::Scenery)
+					{
+						return false;
+					}
+				}
+				return true;
+			};
+			int level = (int)craft->altitude;
+			while (level > 1 && !free({away.x, away.y, level}))
+			{
+				level--;
+			}
+			if (goal != Vec3<int>{away.x, away.y, level})
+			{
+				LogError("Expected a Valkyrie to chase to {0} at level {1}, got {2}", away, level,
+				         goal);
+				ok = false;
+			}
+			const Vec3<int> car = {away.x, away.y, 2};
+			goal = craft->getChaseGoal(*state, car, true);
+			if (goal != Vec3<int>{car.x, car.y, 3})
+			{
+				LogError("Expected a Valkyrie to go a level over a car at {0}, got {1}", car, goal);
+				ok = false;
+			}
+			std::set<std::pair<int, int>> spots;
+			for (int i = 0; i < 1000; i++)
+			{
+				goal = craft->getChaseGoal(*state, {own.x, own.y, 2}, false);
+				if (std::abs(goal.x - own.x) > 2 || std::abs(goal.y - own.y) > 2)
+				{
+					LogError("Expected a spot within 2 tiles of {0}, got {1}", own, goal);
+					ok = false;
+					break;
+				}
+				spots.insert({goal.x, goal.y});
+			}
+			if (spots.size() != 24)
+			{
+				LogError("Expected all 24 spots round a craft over its target, got {0}",
+				         spots.size());
+				ok = false;
+			}
+			craft->altitude = Vehicle::Altitude::Standard;
+		}
+		// Too close to an armed enemy, a craft attacking it makes for a point further off (0x38e10);
+		// far away it goes straight for it
+		{
+			for (auto &c : {std::pair<float, bool>{5.0f, true}, {25.0f, false}})
+			{
+				craft->setMission(*state, VehicleMission::attackVehicle(*state, *craft,
+				                                                        {state.get(), ufo}));
+				craft->setPosition(Vec3<float>{20.5f, 60.5f, 8.5f});
+				craft->goalPosition = craft->position;
+				craft->goalWaypoints.clear();
+				craft->facing = craft->goalFacing = (float)M_PI * 0.5f;
+				craft->direction = VehicleType::Direction::E;
+				craft->velocity = {1.0f, 0.0f, 0.0f};
+				ufo->setPosition(craft->position + Vec3<float>{c.first, 0.0f, 0.0f});
+				// One with nowhere to go is no threat until it fires
+				ufo->setMission(*state, VehicleMission::patrol(*state, *ufo));
+				// The first tile of a path is the one it is on
+				for (int i = 0; i < 3 && craft->goalPosition == craft->position; i++)
+				{
+					craft->update(*state, 1);
+				}
+				const float step = craft->goalPosition.x - 20.5f;
+				if (c.second ? step >= 0.0f : step <= 0.0f)
+				{
+					LogError("Expected a Valkyrie {0} tiles west of its target to step {1}, it "
+					         "stepped {2} tiles east",
+					         c.first, c.second ? "west" : "east", step);
+					ok = false;
+				}
+			}
+			// A minute's flight against a UFO that is after it: the more careful the attack mode, the
+			// further off the craft stays, and it never stops flying about
+			float lastGap = 1000.0f;
+			for (auto mode : {Vehicle::AttackMode::Defensive, Vehicle::AttackMode::Standard,
+			                  Vehicle::AttackMode::Aggressive})
+			{
+				craft->attackMode = mode;
+				for (auto &pair : {std::make_pair(craft, ufo), std::make_pair(ufo, craft)})
+				{
+					auto &v = pair.first;
+					v->setPosition(Vec3<float>{v == craft ? 50.5f : 60.5f, 60.5f, 9.5f});
+					v->goalPosition = v->position;
+					v->goalWaypoints.clear();
+					v->facing = v->goalFacing;
+					v->fireTarget = pair.second;
+					v->setMission(*state, VehicleMission::attackVehicle(*state, *v,
+					                                                    {state.get(), pair.second}));
+				}
+				float gaps = 0.0f, flown = 0.0f;
+				const int updates = 60 * TICKS_PER_SECOND / 4;
+				for (int i = 0; i < updates; i++)
+				{
+					const auto before = craft->position;
+					craft->health = craft->type->health;
+					ufo->health = ufo->type->health;
+					craft->update(*state, 4);
+					ufo->update(*state, 4);
+					flown += glm::length(craft->position - before);
+					gaps += glm::length(craft->position - ufo->position) / updates;
+				}
+				LogWarning("Dogfight, mode {0}: mean gap {1} tiles, {2} tiles flown", (int)mode, gaps,
+				           flown);
+				if (gaps >= lastGap || flown < 60.0f)
+				{
+					LogError("Expected a Valkyrie in mode {0} to keep closer than {1} tiles and to "
+					         "keep moving, it kept {2} and flew {3}",
+					         (int)mode, lastGap, gaps, flown);
+					ok = false;
+				}
+				lastGap = gaps;
+			}
+			craft->attackMode = Vehicle::AttackMode::Standard;
+			craft->setPosition(Vec3<float>{20.5f, 60.5f, 8.5f});
+			ufo->fireTarget.reset();
+			craft->fireTarget.reset();
+			ufo->missions.clear();
+			ufo->aimSpeed = 5.0f;
+			craft->goalPosition = craft->position;
+			craft->goalWaypoints.clear();
+			craft->facing = craft->goalFacing;
+			craft->setMission(*state, VehicleMission::attackVehicle(*state, *craft,
+			                                                        {state.get(), ufo}));
+		}
 		// A UFO keeps 5 tiles from the craft it picked to fire at (+0x158), and that craft, with no
 		// target of its own, counts as chased and goes at full speed
 		{
@@ -1254,6 +1397,7 @@ int main(int argc, char **argv)
 	}
 
 	OpenApoc::Framework fw("OpenApoc", false);
+	traceCrashes();
 
 	LogInfo("Loading common gamestate \"{0}\"", common_name);
 	auto state = OpenApoc::mksp<OpenApoc::GameState>();
@@ -1270,6 +1414,12 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 
+	// The game's own seed is the time too, but isn't shown. TEST_SEED replays a run
+	const auto seed = getenv("TEST_SEED") ? strtoull(getenv("TEST_SEED"), nullptr, 10)
+	                                      : (unsigned long long)std::time(nullptr);
+	LogWarning("Seed {0}", seed);
+	OpenApoc::config().set("OpenApoc.NewFeature.SeedRng", false);
+	state->rng.seed(seed);
 	state->startGame();
 	state->initState();
 

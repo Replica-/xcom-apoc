@@ -497,49 +497,26 @@ void BattleHazard::applyEffect(GameState &state)
 		{
 			StateRef<BattleUnit> u = {
 			    &state, std::static_pointer_cast<TileObjectBattleUnit>(obj)->getUnit()->id};
-			// Determine direction of hit
-			Vec3<float> velocity = -position;
-			velocity -= Vec3<float>{0.5f, 0.5f, 0.5f};
-			velocity += u->position;
-			if (velocity.x == 0.0f && velocity.y == 0.0f)
-			{
-				velocity.z = 1.0f;
-			}
-			// Determine whether to hit head, legs or torso
-			auto cposition = u->position;
-			// Hit torso
-			if (sqrtf(velocity.x * velocity.x + velocity.y * velocity.y) > std::abs(velocity.z))
-			{
-				cposition.z += (float)u->getCurrentHeight() / 2.0f / 40.0f;
-			}
-			// Hit head
-			else if (velocity.z < 0)
-			{
-				cposition.z += (float)u->getCurrentHeight() / 40.0f;
-			}
-			else
-			{
-				// Legs are default already
-			}
-			auto bodyPart = u->determineBodyPartHit(damageType, cposition, velocity);
 			if (densityGas)
 			{
 				// In turn-based play units take their doses as they spend TU instead
 				// (BattleUnit::applyGasDoses)
 				if (state.current_battle->mode == Battle::Mode::RealTime)
 				{
-					applyGasToUnit(state, u, bodyPart, TICKS_PER_HAZARD_UPDATE / TICKS_PER_SECOND);
+					applyGasToUnit(state, u, TICKS_PER_HAZARD_UPDATE / TICKS_PER_SECOND);
 				}
 				continue;
 			}
-			// Apply
-			u->applyDamage(state, power, damageType, bodyPart, DamageSource::Hazard);
+			// Fire burns a random part (TACP.EXE 0x7afce)
+			auto bodyPart = BodyPart::Body;
+			const bool sixthSlot = u->pickBlastSlot(state, bodyPart);
+			u->applyDamage(state, power, damageType, bodyPart, DamageSource::Hazard, nullptr,
+			               sixthSlot);
 		}
 	}
 }
 
-void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, BodyPart bodyPart,
-                                  int doses)
+void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, int doses)
 {
 	// As in the original game (TACP.EXE 0x7b090): every unit takes a dose from the gas on its tile
 	// once a second (every 36 ticks, 0x7ab69). A hazard update is 2 seconds, so 2 doses.
@@ -555,6 +532,15 @@ void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, B
 		{
 			return;
 		}
+		// Each dose is on a random part, but smoke is on the head of a unit with armour of kind 0
+		// (0x7b25d, 0x7b342)
+		auto bodyPart = BodyPart::Helmet;
+		bool sixthSlot = false;
+		if (damageType->effectType != DamageType::EffectType::Smoke ||
+		    unit->agent->type->armorKind != 0)
+		{
+			sixthSlot = unit->pickBlastSlot(state, bodyPart);
+		}
 		// Gas also smothers a burning unit: by 8 a second in smoke, 4 in other gas
 		unit->burningStrength =
 		    std::max(0, unit->burningStrength -
@@ -566,11 +552,12 @@ void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, B
 				const int dose = density / 16 + 1;
 				if (unit->stunDamage + dose < MAX_STUN)
 				{
-					unit->applyStunHit(state, dose, damageType, bodyPart);
+					unit->applyStunHit(state, dose, damageType, bodyPart, sixthSlot);
 				}
 				else
 				{
-					unit->applyDamage(state, dose / 2, damageType, bodyPart, DamageSource::Gas);
+					unit->applyDamage(state, dose / 2, damageType, bodyPart, DamageSource::Gas,
+					                  nullptr, sixthSlot);
 				}
 				break;
 			}
@@ -579,7 +566,7 @@ void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, B
 				const int dose = density + 32;
 				if (unit->stunDamage + dose < MAX_STUN)
 				{
-					unit->applyStunHit(state, dose, damageType, bodyPart);
+					unit->applyStunHit(state, dose, damageType, bodyPart, sixthSlot);
 				}
 				break;
 			}
@@ -588,7 +575,8 @@ void BattleHazard::applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, B
 				const int dose = density + 16;
 				if (unit->stunDamage + dose < MAX_STUN)
 				{
-					unit->applyDamage(state, dose, damageType, bodyPart, DamageSource::Gas);
+					unit->applyDamage(state, dose, damageType, bodyPart, DamageSource::Gas, nullptr,
+					                  sixthSlot);
 				}
 				break;
 			}

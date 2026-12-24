@@ -69,7 +69,7 @@ class BattleHazard : public std::enable_shared_from_this<BattleHazard>
 	void grow(GameState &state);
 	void applyEffect(GameState &state);
 	// The original's gas doses (one a second of real time) to a unit on this tile
-	void applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, BodyPart bodyPart, int doses);
+	void applyGasToUnit(GameState &state, StateRef<BattleUnit> unit, int doses);
 	void die(GameState &state, bool violently);
 	void dieAndRemove(GameState &state, bool violently);
 	void updateTileVisionBlock(GameState &state);

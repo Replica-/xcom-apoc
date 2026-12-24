@@ -13,7 +13,8 @@ namespace OpenApoc
 
 static const int TELEPORTER_SPREAD = 10;
 static const int DIMENSION_GATE_DELAY = TICKS_PER_SECOND / 2;
-static const int FOLLOW_BOUNDS_XY = 4;
+// As the original (UFO2P.EXE 0x5922a)
+static const int FOLLOW_BOUNDS_XY = 2;
 static const int FOLLOW_BOUNDS_Z = 1;
 static const int TARGET_BUILDING_DISTANCE_LIMIT = 30;
 static const float FOLLOW_RANGE =
@@ -57,9 +58,6 @@ class FlyingVehicleTileHelper : public CanEnterTileHelper
 	bool canLandOnTile(Tile *to) const;
 
 	Vec3<int> findTileToLandOn(GameState &, sp<TileObjectVehicle> vTile) const;
-
-	Vec3<float> findSidestep(GameState &state, sp<TileObjectVehicle> vTile,
-	                         sp<TileObjectVehicle> targetTile, float distancePref) const;
 };
 
 class GroundVehicleTileHelper : public CanEnterTileHelper

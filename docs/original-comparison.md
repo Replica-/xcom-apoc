@@ -617,6 +617,19 @@ A real-time raid on General Metro's car factory with four agents left standing s
 
 Read from the code. A guard's weapons come from row `tech + week - 1` (0-11) of the human equipment table at 0x13acfc, where `tech` is the organisation's byte +6, and **3 rows higher if the aliens have taken the organisation over** (byte +0x11, set at 0x6feb7 and 0x7add2, cleared at 0x7ae56). OpenApoc reads the same table and raises `tech_level` each week. Fixed: it had no bonus for `takenOver` (`Organisation::getEquipmentLevel`, checked in `test_original_rules`). Not watched in a battle in either game.
 
+### How many guards and civilians (UFO2P.EXE 0xaf7a0, 0xaf8f0, 0xaf130)
+
+Read from the code. The number of guards is `average × (75 + rand(0..50)) / 100`, rounded down, at most 20, for an owner hostile to X-COM or the reverse, and always in a raid on people. OpenApoc rolled evenly between the rounded ends, so an owner with an average of 4 sent 5 guards a third of the time instead of about 1 in 50. Fixed in `Organisation::getGuardCount`.
+
+**Civilians** (0xaf130, `Building::getCivilianCount`), in a battle against aliens in a human building only:
+- The number is a share of the units already in the battle (X-COM's, aliens and guards), at most 20 and 60 units in all: 0, 15, 30, 45, 60, 75, 90, 100, 120 or 150 per cent (0x130730).
+- The share goes up with the hour (12: 6 points, 9 to 15: 3, 6 to 18: 1) and the building's size (a point each over 250, 500, 750, 1000, 1500 and 2000 of the value of its parts when intact, word +0xc: the same sum over the map gives it for 67 of the 68 buildings of CITYMAP1.BLD), times a percentage for the kind of building (0xaf064: 125 for schools, offices, malls and slums, 25 for most factories and plants, 0 for the Temple of Sirius).
+- Who they are goes by the building's investment value (+0xcc): 8 and up upper class, 4 to 7 the ordinary civilians, below that lower class. No Androids.
+
+**Alien Greys** (0xaebea, `Building::getGreyCount`): only the Food Chamber has them, a quarter of the units in the battle plus up to half as many.
+
+**Before:** OpenApoc rolled around 10 for both, whatever the building, with any kind of civilian, and put Greys in every alien building with civilian spots.
+
 ### Units the battle creates, by difficulty (TACP.EXE 0x1fb07, 0x1fef6)
 
 Units the battle creates itself (aliens, other organisations' units and civilians) have their stats raised by the difficulty `d`, 0–4 (UFO2P.EXE 0xe0c9c, passed to TACP.EXE). X-COM's agents are not changed.
@@ -1043,15 +1056,13 @@ OpenApoc held fire whenever the first unit in the line was anyone not hostile. *
     - alien and stun gas skip a dose that would take stun to 255;
     - fire: damage of `(curve + 19) / 20`, 1 to 4, and it sets the unit burning.
     - Being in gas also burns out a burning unit faster: its burning counter (+0x82) drops by 8 in smoke and 4 in alien or stun gas.
-    - The body part is the head for kind-0 armour, otherwise random.
+    - The body part is random for each dose, except that smoke is on the head of a unit with kind-0 armour (0x7b25d, 0x7b342). Burning is on a random part too (0x7afce). An earlier version of these notes had all gas on the head for kind 0. `applyGasToUnit` now follows this.
   - **OpenApoc before** hit a unit with the gas's full density as a normal, rolled hit every other update (4 seconds). Now density gas gives the original's doses, two per 2-second update, as exact amounts (`DamageSource::Gas`).
   - **Not changed:**
     - Fire cells, and smoke rising from fire, keep OpenApoc's model (see "Burning units" below for what has changed).
-    - In real time the body part still comes from OpenApoc's hit direction.
   - **Turn-based** (0xbae4e, 0xb95c2–0xb9709): there is no clock, so a unit takes its doses as it spends time units. An action costing T of its M time units gives `(T × 400 / M) / 16` doses, rounded down with no carry-over. At the end of its side's turn a unit takes the same for its unused TU. A whole turn is 25 doses, as many as 25 seconds of real time. Each dose is a burning step and a gas dose (0x7b090). They stop once the unit is down, and then the action fails (0xbae90).
     - **OpenApoc before** dosed units in gas only when the gas's owner ended its turn, 8 doses, and burned units 4 steps a turn.
     - **Now:** `BattleUnit::applyGasDoses` runs from `spendTU`, `spendRemainingTU` and the end of the side's turn. Gas hazards no longer dose units in turn-based play, and burning only ticks with time in real time.
-    - The doses hit the body part OpenApoc works out from where the gas is.
 - **Burning units** (unit byte +0x82):
   - **Catching fire:** an incendiary blast stronger than 24 in a unit's tile sets it burning at that strength and deals `(strength + 19) / 20` at once (0x7d0c5–0x7d0f4). Standing in a fire cell deals `(curve + 19) / 20` a second, and if that hurts the unit it burns at the curve's value when that's more than it already has (0x7b1a3–0x7b21b).
   - **Burning** (0x7b0e7): once a second a burning unit takes `(strength + 19) / 20` damage through shields and armour, and the strength drops by 4. A blast of 100 burns for 25 seconds, from 5 damage a second down to 1. Smoke takes another 8 a second off it, alien and stun gas 4.
@@ -1061,9 +1072,18 @@ OpenApoc held fire whenever the first unit in the line was anyone not hostile. *
     - any incendiary hit that did damage set it alight.
   - **Now:** burning follows the original's strength (`BattleUnit::burningStrength`, which also sizes the flames sprite), and incendiary hits deal `(strength + 19) / 20` and set the unit alight above 24. Gas smothers burning units.
   - **Not changed:** OpenApoc's fire cells don't follow the original's curve. A unit hurt by one catches fire at OpenApoc's 40% chance, at strength 75, the curve's peak. Fire cells still do OpenApoc's 1–12 damage. A burning unit in the original also lights its own tile (0x7a3a0), which isn't done.
-- **Body parts:** the original numbers them 0 legs, 1 body, 2 left arm, 3 right arm, 4 head. These are OpenApoc's own `AGENT_ARMOR_BODY_PART_*` values for armour items, and gas always hits part 4.
+- **Body parts:** the original numbers them 0 legs, 1 body, 2 left arm, 3 right arm, 4 head. These are OpenApoc's own `AGENT_ARMOR_BODY_PART_*` values for armour items, and smoke hits part 4 on a kind-0 unit.
   - The agent type's natural armour is stored in that order (0x1fefe copies it slot by slot into the battle unit).
   - OpenApoc's extractor read it as head, body, right arm, left arm, legs, which swapped the legs and head and the two arms. It now reads it in the right order.
+- **The part a shot hits** (0x631e0, `BattleUnit::determineBodyPartHit`): from where on the unit the hit is, not the way the shot was going.
+  - Standing, below half its height is the legs and above four fifths the head. Kneeling, two fifths and three quarters. Between them, the side it is on decides: the front or back is the body, its right the right arm, its left the left arm.
+  - Lying down: from behind the legs, from a side the body, from the front the head one time in three and otherwise either arm.
+  - Kinds 2 and up have a slot for each side, one for the top and one for underneath.
+  - **Before:** OpenApoc took the top quarter as the head and the bottom quarter as the legs, for every stance and kind.
+  - **Checked** against the original's code on 4000 random hits (`tools/re/hitside_golden.py`, `test_hit_side`). Heights are whole voxels, rounded down.
+  - For kinds 2 and up a hit on the top or bottom layer counts as that slot only if the next voxel out along both axes is solid (0x6342d); at the rim it is the side (`TileObject::isHitInsideRim`).
+- **Falls** (0x85692): a fall of up to a level (40, plus 1) does nothing. Beyond it a unit takes `max(1, (fallen - 40) / 2)`, not rolled, on the body. Brainsuckers land unharmed (0x85656). OpenApoc had no fall damage.
+- **Falling scenery on a unit** (0x845ff): `speed × 4 × size × rand(80..120) / 100`, on the body, or the head of a prone unit. The speed is `sqrt(0.242 × fallen)`, at least 1. OpenApoc did a flat 50.
 - **Hits to a leg or an arm** (0x5f5f7, parts 0, 2 and 3): for kinds 0 and 1, the damage is capped at a third of the unit's maximum health. OpenApoc had no cap and now does.
 - **Fatal wounds** (0x5f5a8):
   - A hit over an eighth of the unit's maximum health causes a wound if `rand(0..100) < 100 × damage / maximum health`.
@@ -1237,7 +1257,29 @@ OpenApoc now matches the original's speed and bravery rules (`BattleUnit::proces
   - **The tables** (checked in the running original with the DOSBox-X debugger, read when 0x590ac runs: they match the exe file). Each mode's profile is 0x94 bytes from 0x12d8be. The chase byte (+0x47) is set only for mode 6, the UFOs'. The type bytes (+0x48, 34 vehicle types) list every type for modes 2, 3 and 6 and none for the others, so in practice only UFOs chase on their own. X-COM craft chase only when ordered (+0xcf = 1, or the group order at 0xd4e28 = 9).
   - **Order of checks:** a damaged craft heading home (+0x16a) and one following the craft it escorts (+0x16c, 0x591d3) do that instead of chasing. The target is picked again every update, so a chase ends when the pick changes or goes, and the craft carries on with what it was doing.
   - **Now:** `Vehicle::updateUfoChase`. A flying UFO whose pick (`fireTarget`) is armed (`Vehicle::isArmed`: a weapon, or the Overspawn) gets an AttackVehicle mission on it, in front of patrolling, going to a place or building, attacking a building or leaving through a portal. The mission is cancelled when the pick changes or isn't armed. UFOs re-pick every update even while chasing. OpenApoc's own Patrol rule (attack the closest enemy in firing range) no longer applies to UFOs. Ground craft and the other modes don't chase their picks; they fire and turn to face them, as before. `test_original_rules` checks it.
-  - **Not ported:** the exact flight goal (the target's tile, a random nearby tile when already over it, one level up for a ground target): OpenApoc's AttackVehicle mission keeps its own distance.
+  - **Where it flies** (0x59287): to the target's column. Over it already, to a random spot up to 2 tiles off each way. It stays at its own cruising level, or the nearest one with room for it (0x3c370: looking down from it, then up), and doesn't go to the target's. After a ground vehicle it goes one level over it.
+    - Nothing in the routine stops it at a distance. What keeps it off is the steering round enemies (below) and its speed.
+    - **Before:** OpenApoc stopped at a part of the firing range that depended on the attack mode, turned to the target with a made-up chance of 33%, and sidestepped at random.
+    - **Now:** `Vehicle::getChaseGoal`, for every flying craft with an AttackVehicle mission. `test_city_dimension_gate` checks the goals.
+    - The effect, in the test's one-minute dogfight with a UFO (mean gap in tiles, before and now): defensive 7.3 and 5.7, standard 5.9 and 5.0, aggressive 4.7 and 4.0. A defensive craft goes back and forth: it turns away, no weapon bears on the target, so it turns in again (0x3de60), and each about-turn slows it to 4 by the turning table. Both rules are the original's, but the result hasn't been compared in the running games.
+    - Simplified: a UFO keeps the level of its last goal in the original; here it goes to its cruising level.
+  - **Following a craft** (0x5922a): a new spot all the time, up to 2 tiles from the leader each way and a level up or down. OpenApoc used 4 tiles, and hovered once there unless an enemy was near.
+- **Steering round enemies** (0x38e10, called before each step is planned at 0x3d5b4 and 0x4016a): `steerFromThreats` in `vehicle.cpp`.
+  - The original has no dodging of shots. A craft with armed enemies about makes for one of 8 points round it, 4 or 5 tiles off, instead of its goal, and picks again after each step.
+  - **Who counts:** hostile armed craft within `2 × keep + 4` by 0x5cdc0's distance (`2 × max + min`), where keep is the mode's distance (12, 8, 4; UFOs 5). One that has arrived and has no order (+0x107) counts only if this craft was fired on. An evasive craft minds only its own target, within keep + 2 (22).
+  - **The score of a point:** the distance of each of those from it, minus its distance from the goal, minus 2 for each eighth of a turn needed. For the craft under attack, distance beyond `2 × keep + 4` counts for nothing more, and each step short of it costs 4.
+  - **Not** for a craft below its crash health, an X-COM craft without an order to attack, or (UFOs aside) one with a target that none of its loaded weapons bears on: that one goes straight on, which turns it round (0x3de60).
+  - **Before:** OpenApoc looked at shots coming in and dodged them with a made-up chance of 10, 50, 80 or 100% by attack mode. That is gone.
+  - Simplified: a point whose first step is blocked is passed over, where the original's path search decides; the step climbs or sinks towards the goal's level. Not compared side by side in the running games.
+  - A UFO that lost over a tenth of its health since its last update also counts enemies out to 30 by the same distance.
+  - **Checked** against the original's code on 3000 random skies (`tools/re/steer_golden.py`, `test_steer`; the rule is in `game/state/city/steer.h`).
+- **Damage to a craft** (0x57a80, side from 0x5ba00):
+  - The damage is rolled from half to one and a half times the weapon's.
+  - **Shield:** a hit it can hold is taken off it. One that breaks it does its full damage to the craft, as the shield is set to 0 before it is subtracted (0x57b0f). OpenApoc took the shield's last points off first.
+  - **Side:** by where on the craft the hit is, not the way the shot was going. The top and bottom voxel layers are the top and the bottom. Checked on 2000 random hits (`test_hit_side`). At the rim, they count as the side (0x5baf9), as for units.
+  - **Armour values:** the six in the vehicle table are front, rear, right, left, top, bottom. OpenApoc's extractor read them as rear, top, right, left, bottom, front, so a ground tank's thick front (17) was on its rear. Fixed in `tools/extractors/common/vehicle.h`; the `common_gamestate` extraction must be re-run.
+  - **Crash:** below the crash health, not at it.
+- **Teleporting out of trouble** (0x58890, 0x3c620): a craft with a working teleporter that lost over 15% of the health it has left since its last update, and isn't crashing, jumps by itself. It gets up to 10 tries at a clear tile within 25 tiles across, on levels 1 to 9, and carries on with its orders from there. This goes for every owner. OpenApoc never did it; now `Vehicle::jumpAway`.
 - **Aim-ahead** (0x59e20): `t = distance / projectile speed` updates, rounded down. A flyer's aim point moves on by its facing step (table 0xd7580) × t × speed / 4 across and its climb × t × speed / 8 up; a ground vehicle's along the road segment it is on. With t = 0 there's no lead.
 - **Now:**
   - `Vehicle::findBestTarget` picks the target this way, for craft with no attack order. Each update the craft fires every ready slot (`attackTargetWithAll`), not only the first.

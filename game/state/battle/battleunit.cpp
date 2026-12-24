@@ -2,6 +2,7 @@
 #define _USE_MATH_DEFINES
 #endif
 #include "game/state/battle/battleunit.h"
+#include "game/state/hitside.h"
 #include "game/state/battle/shotline.h"
 #include "game/state/battle/gunfire.h"
 #include "framework/configfile.h"
@@ -1547,22 +1548,20 @@ void BattleUnit::applyGasDoses(GameState &state, int timeUnits)
 			}
 		}
 	}
-	static const std::vector<BodyPart> bodyParts = {
-	    BodyPart::Legs, BodyPart::Body, BodyPart::LeftArm, BodyPart::RightArm, BodyPart::Helmet};
 	for (int dose = 0; dose < doses && isConscious(); dose++)
 	{
 		if (burningStrength > 0)
 		{
-			applyDamage(state, (burningStrength + 19) / 20, {&state, "DAMAGETYPE_INCENDIARY"},
-			            BodyPart::Body, DamageSource::Gas);
+			// On a random part (TACP.EXE 0x7afce)
+			auto part = BodyPart::Body;
+			const bool sixth = pickBlastSlot(state, part);
+			applyDamage(state, (burningStrength + 19) / 20, {&state, "DAMAGETYPE_INCENDIARY"}, part,
+			            DamageSource::Gas, nullptr, sixth);
 			burningStrength = std::max(0, burningStrength - BURNING_LOSS_PER_SECOND);
 		}
 		if (gas && isConscious())
 		{
-			// The head for kind-0 armour, otherwise a random part
-			auto part =
-			    agent->type->armorKind == 0 ? BodyPart::Helmet : pickRandom(state.rng, bodyParts);
-			gas->applyGasToUnit(state, {&state, id}, part, 1);
+			gas->applyGasToUnit(state, {&state, id}, 1);
 		}
 	}
 }
@@ -2226,43 +2225,93 @@ void BattleUnit::applyMoraleDamage(int moraleDamage, int psiAttackPower, GameSta
 	}
 }
 
-BodyPart BattleUnit::determineBodyPartHit(StateRef<DamageType> damageType, Vec3<float> cposition,
-                                          Vec3<float> direction)
+int BattleUnit::partHit(int side, int z, int height, int armorKind, int stance)
 {
-	BodyPart bodyPartHit = BodyPart::Body;
+	if (armorKind >= 2)
+	{
+		return z >= height ? 4 : (z <= 0 ? 5 : side);
+	}
+	static const int bySide[] = {1, 3, 1, 2};
+	if (stance >= 2)
+	{
+		// Lying down it is the end that's hit: the legs from behind, the head or an arm from the
+		// front
+		return side == 2 ? 0 : (side == 0 ? -1 : 1);
+	}
+	if (z < (stance == 0 ? height / 2 : height * 2 / 5))
+	{
+		return 0;
+	}
+	if (z > (stance == 0 ? height * 4 / 5 : height * 3 / 4))
+	{
+		return 4;
+	}
+	return bySide[side];
+}
 
-	// FIXME: Ensure body part determination is correct
-	// Assume top 25% is head, lower 25% is legs, and middle 50% is body/left/right
-	float altitude = (cposition.z - position.z) * 40.0f / (float)getCurrentHeight();
-	if (damageType->alwaysImpactsHead()) // gas deals damage to the head
+BodyPart BattleUnit::determineBodyPartHit(GameState &state, Vec3<float> cposition,
+                                          bool &sixthSlot) const
+{
+	// As in the original game (TACP.EXE 0x631e0): the height and the side of the unit the hit is
+	// on decide, not the way the shot was going
+	sixthSlot = false;
+	const Vec3<float> offset = cposition - position;
+	static const Vec2<int> facings[] = {{0, -1}, {1, -1}, {1, 0},  {1, 1},
+	                                    {0, 1},  {-1, 1}, {-1, 0}, {-1, -1}};
+	int turned = 0;
+	for (int i = 0; i < 8; i++)
 	{
-		bodyPartHit = BodyPart::Helmet;
-	}
-	else if (altitude > 0.75f)
-	{
-		bodyPartHit = BodyPart::Helmet;
-	}
-	else if (altitude < 0.25f)
-	{
-		bodyPartHit = BodyPart::Legs;
-	}
-	else
-	{
-		auto unitDir = glm::normalize(Vec3<float>{facing.x, facing.y, 0.0f});
-		auto projectileDir = glm::normalize(Vec3<float>{direction.x, direction.y, 0.0f});
-		auto cross = glm::cross(unitDir, projectileDir);
-		int angle =
-		    (int)((cross.z >= 0 ? -1 : 1) * glm::angle(unitDir, -projectileDir) / M_PI * 180.0f);
-		if (angle > 45 && angle < 135)
+		if (facings[i] == facing)
 		{
-			bodyPartHit = BodyPart::RightArm;
-		}
-		else if (angle < -45 && angle > -135)
-		{
-			bodyPartHit = BodyPart::LeftArm;
+			turned = i;
 		}
 	}
-	return bodyPartHit;
+	// In voxels, as the original counts: 24 across a tile and 40 up a level
+	const int east = (int)floorf(offset.x * 24.0f + 0.01f);
+	const int north = -(int)floorf(offset.y * 24.0f + 0.01f);
+	int z = (int)floorf(offset.z * 40.0f + 0.01f);
+	const int kind = agent->type->armorKind;
+	const int height = getCurrentHeight();
+	if (kind >= 2)
+	{
+		// The original's shapes have a layer more at the top, and ours are two of its voxels each.
+		// At the rim an end counts as the side.
+		const bool bottom = z < 2, top = z >= height - 2;
+		if (bottom || top)
+		{
+			z = tileObject && tileObject->isHitInsideRim(cposition) ? (bottom ? 0 : height) : 1;
+		}
+	}
+	int stance = 0;
+	if (current_body_state == BodyState::Kneeling)
+	{
+		stance = 1;
+	}
+	else if (current_body_state == BodyState::Prone || current_body_state == BodyState::Downed)
+	{
+		stance = 2;
+	}
+	int part = partHit(hitSide(east, north, turned), z, height, kind, stance);
+	if (part < 0)
+	{
+		part = randBoundsInclusive(state.rng, 0, 2) == 2 ? 4 : (randBool(state.rng) ? 2 : 3);
+	}
+	switch (part)
+	{
+		case 0:
+			return BodyPart::Legs;
+		case 2:
+			return BodyPart::LeftArm;
+		case 3:
+			return BodyPart::RightArm;
+		case 4:
+			return BodyPart::Helmet;
+		case 5:
+			sixthSlot = kind == 2;
+			return BodyPart::Body;
+		default:
+			return BodyPart::Body;
+	}
 }
 
 bool BattleUnit::handleCollision(GameState &state, Collision &c)
@@ -2282,8 +2331,8 @@ bool BattleUnit::handleCollision(GameState &state, Collision &c)
 	auto projectile = c.projectile.get();
 	if (projectile)
 	{
-		auto partHit =
-		    determineBodyPartHit(projectile->damageType, c.position, projectile->velocity);
+		bool sixthSlot = false;
+		auto partHit = determineBodyPartHit(state, c.position, sixthSlot);
 		// If hit in helmet with brainsucker attached -> hit brainsucker instead
 		if (brainSucker && partHit == BodyPart::Helmet)
 		{
@@ -2319,7 +2368,7 @@ bool BattleUnit::handleCollision(GameState &state, Collision &c)
 				}
 			}
 			return applyDamage(state, projectile->damage, projectile->damageType, partHit,
-			                   DamageSource::Impact, projectile->firerUnit);
+			                   DamageSource::Impact, projectile->firerUnit, sixthSlot);
 		}
 	}
 	return false;
@@ -3440,9 +3489,20 @@ void BattleUnit::updateMovementFalling(GameState &state, unsigned int &moveTicks
 				setPosition(state, restingPosition, true);
 			}
 			resetGoal();
-			// FIXME: Deal fall damage before nullifying this
 			// FIXME: Play falling sound
 			velocity = {0.0f, 0.0f, 0.0f};
+			// As in the original game (TACP.EXE 0x85692): a level (40) down does no harm, and a
+			// unit takes half of what it fell beyond that, as an exact hit on the body.
+			// Brainsuckers land unharmed (0x85656)
+			const int fallen =
+			    fallStartZ < 0.0f ? 0 : (int)((fallStartZ - restingPosition.z) * 40.0f + 0.5f);
+			fallStartZ = -1.0f;
+			if (fallen > 41 && !agent->isBrainsucker && !isDead())
+			{
+				applyDamage(state, std::max(1, (fallen - 40) / 2),
+				            {&state, "DAMAGETYPE_FALLING_OBJECT"}, BodyPart::Body,
+				            DamageSource::Blast);
+			}
 		}
 	}
 }
@@ -4467,6 +4527,10 @@ void BattleUnit::startFalling(GameState &state)
 		setBodyState(state, BodyState::Standing);
 	}
 	setMovementState(MovementState::None);
+	if (!falling)
+	{
+		fallStartZ = position.z;
+	}
 	falling = true;
 	launched = false;
 }

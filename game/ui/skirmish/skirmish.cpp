@@ -613,7 +613,18 @@ void Skirmish::customizeForces(bool force)
 	}
 	if (locBuilding)
 	{
-		civilians = state.getCivilian()->getGuardCount(state);
+		// The game's own rule for the building; how many agents go isn't known yet
+		int units = std::max(0, guards);
+		if (aliens)
+		{
+			for (auto &a : *aliens)
+			{
+				units += a.second;
+			}
+		}
+		civilians = locBuilding->owner == state.getAliens()
+		                ? locBuilding->getGreyCount(state, units)
+		                : locBuilding->getCivilianCount(state, units);
 	}
 
 	fw().stageQueueCommand(

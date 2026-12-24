@@ -659,6 +659,33 @@ bool runHazards(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp
 					}
 					check(!ai->escaping, "and the escape is over");
 					check((Vec3<int>)agent->position == now, "it doesn't go back into the fire");
+
+					// Falls (TACP.EXE 0x85692): harmless up to a level, then half of the rest
+					for (float levels : {1.0f, 3.0f})
+					{
+						for (auto &e : std::list<sp<AEquipment>>(agent->agent->equipment))
+						{
+							if (e->type->type == AEquipmentType::Type::Armor)
+							{
+								agent->agent->removeEquipment(*state, e);
+							}
+						}
+						const int before = agent->agent->modified_stats.health;
+						const float rest = agent->position.z;
+						agent->setPosition(*state, agent->position + Vec3<float>{0, 0, 0.3f}, true);
+						agent->startFalling(*state);
+						agent->fallStartZ = rest + levels;
+						for (int i = 0; i < 40 && agent->falling; i++)
+						{
+							state->update(4);
+						}
+						const int lost = before - agent->agent->modified_stats.health;
+						printf("    a fall of %.0f levels costs %d health\n", levels, lost);
+						check(!agent->falling, "the agent lands");
+						check(levels > 1.0f ? lost > 0 && lost <= 40 : lost == 0,
+						      levels > 1.0f ? "a fall of three levels hurts"
+						                    : "a fall of one level doesn't");
+					}
 					return true;
 				}
 			}
@@ -2473,10 +2500,40 @@ bool runSoak(const UString &typeId, bool turnBased)
 			break;
 		}
 	}
-	Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, playerCraft,
-	                    ufoRef);
+	int civilians = 0, expected = 0;
+	if (const char *where = getenv("SOAK_BUILDING"))
+	{
+		StateRef<Building> building{state.get(), where};
+		int units = (int)playerAgents.size();
+		if (building->owner == state->getAliens())
+		{
+			for (auto &a : building->preset_crew)
+			{
+				units += a.second;
+			}
+			expected = building->getGreyCount(*state, units) > 0 ? 1 : 0;
+		}
+		else
+		{
+			const int crew = 8;
+			building->current_crew.clear();
+			building->current_crew[{state.get(), "AGENTTYPE_ANTHROPOD"}] = crew;
+			units += crew;
+			expected = building->getCivilianCount(*state, units);
+		}
+		// After the aliens in it: against its owner it would be a raid, without civilians
+		Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, nullptr,
+		                    nullptr, playerCraft, building);
+		printf("building %s (%s)\n", building->name.c_str(), building->function.id.c_str());
+	}
+	else
+	{
+		Battle::beginBattle(*state, false, state->getAliens(), playerAgents, nullptr, playerCraft,
+		                    ufoRef);
+	}
 	if (!state->current_battle)
 	{
+		check(!getenv("SOAK_BUILDING"), "there is a battle in the building");
 		return false;
 	}
 	auto battle = state->current_battle;
@@ -2521,7 +2578,30 @@ bool runSoak(const UString &typeId, bool turnBased)
 		{
 			aliens++;
 		}
+		else if (u.owner == state->getCivilian())
+		{
+			civilians++;
+		}
 		watch[e.first] = w;
+	}
+	if (getenv("SOAK_BUILDING"))
+	{
+		std::map<UString, int> kinds;
+		for (auto &e : battle->units)
+		{
+			if (e.second->owner == state->getCivilian())
+			{
+				kinds[e.second->agent->type->id]++;
+			}
+		}
+		printf("    %d civilians or Greys, the rule says %d%s:", civilians, expected,
+		       expected == 1 ? " or more" : "");
+		for (auto &k : kinds)
+		{
+			printf(" %s %d", k.first.c_str(), k.second);
+		}
+		printf("\n");
+		check((civilians > 0) == (expected > 0), "civilians are there when the rule has some");
 	}
 	printf("UFO %s, %s: %d agents (behaviour %d), %d aliens\n", typeId.c_str(),
 	       turnBased ? "turn-based" : "real time", players, behaviour, aliens);
@@ -2875,6 +2955,10 @@ int main(int argc, char **argv)
 	if (getenv("SOAK"))
 	{
 		bool tb = std::string(getenv("SOAK")) == "tb";
+		if (getenv("SOAK_BUILDING"))
+		{
+			ufoTypes.resize(1);
+		}
 		for (auto &t : ufoTypes)
 		{
 			const char *only = getenv("UFO_TYPE");

@@ -171,6 +171,24 @@ sp<Battle> BattleMap::createBattle(GameState &state, StateRef<Organisation> oppo
 
 	const float hostilesMultiplier = config().getFloat("OpenApoc.Cheat.HostilesMultiplier");
 
+	// How many units the battle has before the civilians come, and room for how many of them there
+	// is (60 units in all, 0xaf311)
+	auto unitsSoFar = [&]()
+	{
+		int count = 0;
+		if (aliens)
+		{
+			for (auto &a : *aliens)
+			{
+				count += std::max(0, (int)std::round(a.second * hostilesMultiplier));
+			}
+		}
+		return std::min(count, MAX_UNITS_PER_SIDE) + (int)player_agents.size() +
+		       (int)otherParticipants.size();
+	};
+	auto roomFor = [](int civs, int units)
+	{ return std::max(0, std::min({civs, 60 - units, MAX_UNITS_PER_SIDE})); };
+
 	// Setup mission type and other participants
 	if (building->base != nullptr && building->owner == state.getPlayer())
 	{
@@ -271,8 +289,9 @@ sp<Battle> BattleMap::createBattle(GameState &state, StateRef<Organisation> oppo
 				}
 
 				// Civilians will not be actually added if there is no spawn points for them
-				int numCivs = civilians ? *civilians : state.getCivilian()->getGuardCount(state);
-				numCivs = std::min(numCivs, MAX_UNITS_PER_SIDE);
+				const int units = unitsSoFar();
+				const int numCivs =
+				    roomFor(civilians ? *civilians : building->getGreyCount(state, units), units);
 				for (int i = 0; i < numCivs; i++)
 				{
 					otherParticipants.emplace_back(
@@ -310,13 +329,13 @@ sp<Battle> BattleMap::createBattle(GameState &state, StateRef<Organisation> oppo
 
 				// Civilians will not be actually added if there is no spawn points for them
 				// Or if building owner is not alien but hostile
-				int numCivs = civilians ? *civilians : state.getCivilian()->getGuardCount(state);
-				numCivs = std::min(numCivs, MAX_UNITS_PER_SIDE);
+				const int units = unitsSoFar();
+				const int numCivs = roomFor(
+				    civilians ? *civilians : building->getCivilianCount(state, units), units);
 				for (int i = 0; i < numCivs; i++)
 				{
-					otherParticipants.emplace_back(
-					    state.getCivilian(),
-					    pickRandom(state.rng, state.getCivilian()->guard_types_human));
+					otherParticipants.emplace_back(state.getCivilian(),
+					                               building->pickCivilianType(state));
 				}
 
 				missionType = Battle::MissionType::AlienExtermination;

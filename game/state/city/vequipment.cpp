@@ -38,10 +38,6 @@ bool VEquipment::fire(GameState &state, Vec3<float> targetPosition, Vec3<float> 
 	auto muzzle = owner->getMuzzleLocation();
 	int number_of_shots;
 
-	if (!state.current_city->map->tileIsValid(muzzle))
-	{
-		return false;
-	}
 	if (this->type->type != EquipmentSlotType::VehicleWeapon)
 	{
 		LogError("fire() called on non-Weapon");
@@ -51,6 +47,11 @@ bool VEquipment::fire(GameState &state, Vec3<float> targetPosition, Vec3<float> 
 	if (!vehicleTile)
 	{
 		LogError("Called on vehicle with no tile object?");
+		return false;
+	}
+	// The craft's own city, which needn't be the one in view
+	if (!vehicleTile->map.tileIsValid(muzzle))
+	{
 		return false;
 	}
 	if (this->weaponState != WeaponState::Ready)

@@ -173,6 +173,23 @@ Collision TileMap::findCollision(Vec3<float> lineSegmentStart, Vec3<float> lineS
 	return c;
 }
 
+bool TileObject::isHitInsideRim(Vec3<float> hit) const
+{
+	const Vec3<float> tileSizef = map.voxelMapSize;
+	const Vec3<int> tileSize = map.voxelMapSize;
+	const Vec3<float> middle = getVoxelOffset() * tileSizef;
+	const Vec3<int> corner = getCenter() * tileSizef - middle;
+	Vec3<int> voxel = Vec3<int>(hit * tileSizef + Vec3<float>{0.01f, 0.01f, 0.01f}) - corner;
+	voxel.x += voxel.x < (int)middle.x ? -1 : 1;
+	voxel.y += voxel.y < (int)middle.y ? -1 : 1;
+	if (voxel.x < 0 || voxel.y < 0 || voxel.z < 0)
+	{
+		return false;
+	}
+	const auto shape = getVoxelMap(voxel / tileSize, false);
+	return shape && shape->getBit(voxel % tileSize);
+}
+
 SightLineResult TileMap::findSightLine(Vec3<float> from, Vec3<float> to, int limit, int startCost,
                                        const std::set<TileObject::Type> &validTypes,
                                        sp<TileObject> ignoredObject, bool recordTiles) const
