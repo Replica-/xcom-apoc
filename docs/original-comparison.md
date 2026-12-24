@@ -600,10 +600,17 @@ Addresses below are in UFO2P.EXE.
   - **A miss:** the Brainsucker stops, drops past that unit and lands, unharmed.
   - **Before:** OpenApoc needed the Brainsucker to come from above and be below the target's eyes, and stunned it when the target couldn't be taken.
   - **Now:** `BattleUnit::updateFallingIntoUnit` uses the original's zones, and a miss drops the Brainsucker unharmed.
-- **Not ported:**
-  - The arc (0x81dc0): the lowest clear apex whose launch speed is under 50, with walls and units along the line counted. Its float code wasn't fully reduced. OpenApoc keeps its own arc, up to 5 tiles, which lands on top of the target.
-  - Target choice: OpenApoc's AI still picks the nearest enemy it can take and walks up to it, rather than the first in slot order among the 8 neighbours.
-  - Bouncing off walls in flight.
+- **Who it leaps at, now:** `BattleUnit::findBrainsuckerTarget` follows the rule above, for both AIs and for the leap itself.
+  - **Before:** three checks that didn't agree. The AI looked one level up or down only. The leap picked its own target, whoever the AI had chosen, without asking whether it was an enemy.
+  - OpenApoc's AI still runs to the closest unit it can take; the leap goes to the first one in reach.
+- **The curve** (0x81dc0): for each tile along the line it rules out the jump heights that would meet a wall, a floor, a feature or a unit (with 5 voxels to spare), and takes the lowest one left that needs a launch speed under 50.
+  - Run in the emulator on open ground, for targets from 4 levels down to 3 up: speed never rules a leap out. A straight leap passes 7 voxels over the head of a target on its level or above, at the edge of the target's tile, and comes down on it. One across a corner passes 7 to 12 over it there.
+  - **Now:** `BattleUnit::calculateLeap` makes the same curve and raises it until nothing is in the way. OpenApoc's units pass through walls in the air, so this check is what keeps a leap from going through one.
+  - **Before:** its own curve, with no look at what was in the way but the step between the two tiles.
+  - Simplified: OpenApoc's fall is its own, so the flight's shape is the original's but not its time. Obstacles are found with OpenApoc's collision search, raising the curve 16 voxels at a time.
+- `tests/test_battle_ai.cpp` (scenario 11) checks the 8 tiles, the refusals, the curve and the landing.
+- **Not ported:** bouncing off walls in flight.
+- Found while testing it, and older than it: a battle could hang when a throw or a launcher's shot had an arc that left the map. `TileMap::checkThrowTrajectory` followed it forever, as nothing is hit out there. It now ends at the edge.
 
 ### Civilians are unarmed (UFO2P.EXE 0xaec44, 0xaf33c)
 

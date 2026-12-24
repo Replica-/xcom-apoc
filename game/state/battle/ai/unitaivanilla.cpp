@@ -387,17 +387,17 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getBrainsuckerDecision(Ga
 #ifdef VANILLA_AI_DEBUG_OUTPUT
 	LogWarning("VANILLA AI {0}: getBrainsuckerDecision()", u.id);
 #endif
-	auto action = mksp<AIAction>();
-	action->type = AIAction::Type::AttackBrainsucker;
-
+	// It walks up to the closest unit it can take, and leaps at whoever is in reach on the way
 	unsigned reThinkDelay = TICKS_PER_SECOND / 2;
 	float distance = FLT_MAX;
+	StateRef<BattleUnit> closest;
 
 	StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
 	auto &visibleEnemies = state.current_battle->visibleEnemies[u.owner];
 	for (auto &target : visibleEnemies)
 	{
-		if (brainsucker->dealDamage(100, target->agent->type->damage_modifier) == 0)
+		if (brainsucker->dealDamage(100, target->agent->type->damage_modifier) == 0 ||
+		    target->brainSucker || !target->isConscious())
 		{
 			continue;
 		}
@@ -411,27 +411,30 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getBrainsuckerDecision(Ga
 			continue;
 		}
 		distance = newDistance;
-		action->targetUnit = {&state, target->id};
+		closest = target;
 	}
 
-	if (!action->targetUnit)
+	sp<AIAction> action;
+	if (auto target = u.findBrainsuckerTarget(state))
 	{
-		return NULLTUPLE3;
+		action = mksp<AIAction>();
+		action->type = AIAction::Type::AttackBrainsucker;
+		action->targetUnit = target;
+	}
+	if (!closest)
+	{
+		if (!action)
+		{
+			return NULLTUPLE3;
+		}
+		closest = action->targetUnit;
 	}
 
 	auto movement = mksp<AIMovement>();
 	movement->type = AIMovement::Type::GetInRange;
 	movement->movementMode = MovementMode::Running;
-	movement->targetLocation = action->targetUnit->position;
+	movement->targetLocation = closest->position;
 	movement->subordinate = true;
-
-	Vec3<int> ourPos = u.position;
-	Vec3<int> tarPos = action->targetUnit->position;
-	if (std::abs(ourPos.x - tarPos.x) > 1 || std::abs(ourPos.y - tarPos.y) > 1 ||
-	    std::abs(ourPos.z - tarPos.z) > 1)
-	{
-		action = nullptr;
-	}
 
 	return std::make_tuple(AIDecision(action, movement), 0.0f, reThinkDelay);
 }

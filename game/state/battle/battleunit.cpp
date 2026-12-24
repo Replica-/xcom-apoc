@@ -4579,6 +4579,79 @@ void BattleUnit::calculateVelocityForJump(float distanceXY, float diffZ, float &
 	return;
 }
 
+bool BattleUnit::calculateLeap(Vec3<float> targetPosition, float &velocityXY, float &velocityZ)
+{
+	// TACP.EXE 0x81dc0: the lowest curve that meets nothing on the way and comes down on the
+	// target's head, passing 7 voxels over it at the edge of its tile (a little sooner when leaping
+	// across a corner). The height at a share s of the way is that of the straight line plus
+	// bend * s * (1 - s)
+	if (!tileObject)
+	{
+		return false;
+	}
+	const Vec3<float> way = targetPosition - position;
+	const float distance = glm::length(Vec2<float>{way.x, way.y});
+	if (distance <= 0.0f)
+	{
+		return false;
+	}
+	const bool corner = (int)position.x != (int)targetPosition.x &&
+	                    (int)position.y != (int)targetPosition.y;
+	const float edge = corner ? 0.45f : 0.5f;
+	const float voxel = 1.0f / 40.0f;
+	const float lowest = 4.0f * voxel;
+	float bend = std::max(lowest, (way.z * (1.0f - edge) + 7.0f * voxel) / (edge * (1.0f - edge)));
+
+	static const std::set<TileObject::Type> obstacles = {
+	    TileObject::Type::Ground, TileObject::Type::LeftWall, TileObject::Type::RightWall,
+	    TileObject::Type::Feature, TileObject::Type::Unit};
+	const int parts = 12;
+	auto clear = [&]()
+	{
+		auto at = [&](int i)
+		{
+			const float share = (float)i / (float)parts;
+			return position + way * share +
+			       Vec3<float>{0.0f, 0.0f, bend * share * (1.0f - share) + 2.0f * voxel};
+		};
+		for (int i = 0; i < parts; i++)
+		{
+			const auto from = at(i), to = at(i + 1);
+			if (!tileObject->map.tileIsValid(to))
+			{
+				return false;
+			}
+			auto c = tileObject->map.findCollision(from, to, obstacles, tileObject);
+			if (!c)
+			{
+				continue;
+			}
+			// Meeting the target is what it is for
+			return c.obj->getType() == TileObject::Type::Unit &&
+			       (int)c.position.x == (int)targetPosition.x &&
+			       (int)c.position.y == (int)targetPosition.y;
+		}
+		return true;
+	};
+	// Higher and higher, up to three levels' worth
+	const float highest = bend + 12.0f;
+	while (!clear())
+	{
+		bend += 16.0f * voxel;
+		// Written so that an aim that isn't a number ends it too
+		if (!(bend <= highest))
+		{
+			return false;
+		}
+	}
+	// The curve falls away from the straight line by half the fall each tick squared
+	const float fall = FALLING_ACCELERATION_UNIT / VELOCITY_SCALE_BATTLE.z / (float)TICK_SCALE;
+	const float ticks = sqrtf(2.0f * bend / fall);
+	velocityXY = distance * (float)TICK_SCALE / ticks;
+	velocityZ = (float)TICK_SCALE * (way.z / ticks + fall / 2.0f * ticks + fall / 2.0f);
+	return true;
+}
+
 bool BattleUnit::canLaunch(Vec3<float> targetPosition)
 {
 	Vec3<float> targetVectorXY;
@@ -4601,22 +4674,20 @@ bool BattleUnit::canLaunch(Vec3<float> targetPosition, Vec3<float> &targetVector
 	{
 		return false;
 	}
-	// Cannot jump if target too far away and we are not a sucker
+	targetVectorXY = {targetVector.x, targetVector.y, 0.0f};
+	if (agent->isBrainsucker)
+	{
+		return calculateLeap(targetPosition, velocityXY, velocityZ);
+	}
+	// Cannot jump if target too far away
 	Vec3<int> posDiff = (Vec3<int>)position - (Vec3<int>)targetPosition;
-	bool sucker = agent->isBrainsucker;
-	int limit = sucker ? 5 : 1;
-	if (std::abs(posDiff.x) > limit || std::abs(posDiff.y) > limit || std::abs(posDiff.z) > 1)
+	if (std::abs(posDiff.x) > 1 || std::abs(posDiff.y) > 1 || std::abs(posDiff.z) > 1)
 	{
 		return false;
 	}
 	// Calculate starting velocity
-	targetVectorXY = {targetVector.x, targetVector.y, 0.0f};
 	float distance = glm::length(targetVectorXY);
 	float initialXY = 0.5f;
-	if (sucker)
-	{
-		initialXY *= sqrtf(targetVector.x * targetVector.x + targetVector.y * targetVector.y);
-	}
 	if (!calculateVelocityForLaunch(distance, position.z - targetPosition.z, velocityXY, velocityZ,
 	                                initialXY))
 	{
@@ -5895,113 +5966,75 @@ void BattleUnit::beginBodyStateChange(GameState &state, BodyState bodyState)
 	}
 }
 
+Vec3<float> BattleUnit::getBrainsuckerAim(BattleUnit &target)
+{
+	// As in the original game (TACP.EXE 0x6bb5c-0x6bc6c): the middle of the target's tile, at the
+	// top of its head, and if it is stepping between tiles its step velocity for the whole flight
+	Vec3<float> aim = {floorf(target.position.x) + 0.5f, floorf(target.position.y) + 0.5f,
+	                   target.position.z + (float)target.getCurrentHeight() / 40.0f};
+	Vec3<float> targetVectorXY;
+	float velocityXY = 0.0f, velocityZ = 0.0f;
+	if (canLaunch(aim, targetVectorXY, velocityXY, velocityZ) && velocityXY > 0.0f)
+	{
+		// Ticks in the air, and the target's movement per tick
+		const float flightTicks = glm::length(targetVectorXY) * (float)TICK_SCALE / velocityXY;
+		aim += target.getVelocity() / (float)TICK_SCALE / VELOCITY_SCALE_BATTLE * flightTicks;
+	}
+	return aim;
+}
+
+StateRef<BattleUnit> BattleUnit::findBrainsuckerTarget(GameState &state)
+{
+	// TACP.EXE 0x6b910: the first unit, in the order of the units, that is on one of the 8 tiles
+	// around and at most 2 levels up (any depth down), seen by the side, conscious, an enemy, of a
+	// kind it can take and with no Brainsucker on its head, if it can leap at it
+	if (!agent->isBrainsucker || !tileObject || !isConscious() || falling)
+	{
+		return nullptr;
+	}
+	StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
+	const Vec3<int> tile = tileObject->getOwningTile()->position;
+	std::vector<StateRef<BattleUnit>> close;
+	for (auto &enemy : state.current_battle->visibleEnemies[owner])
+	{
+		if (!enemy->tileObject || !enemy->isConscious() || enemy->brainSucker)
+		{
+			continue;
+		}
+		const Vec3<int> gap = enemy->tileObject->getOwningTile()->position - tile;
+		if (std::abs(gap.x) > 1 || std::abs(gap.y) > 1 || (gap.x == 0 && gap.y == 0) || gap.z > 2 ||
+		    owner->isRelatedTo(enemy->owner) != Organisation::Relation::Hostile ||
+		    brainsucker->dealDamage(100, enemy->agent->type->damage_modifier) == 0)
+		{
+			continue;
+		}
+		close.push_back(enemy);
+	}
+	// Ids end in a number, so a shorter one comes first
+	std::sort(close.begin(), close.end(),
+	          [](const StateRef<BattleUnit> &a, const StateRef<BattleUnit> &b)
+	          { return a.id.length() != b.id.length() ? a.id.length() < b.id.length() : a.id < b.id; });
+	for (auto &enemy : close)
+	{
+		if (canLaunch(getBrainsuckerAim(*enemy)))
+		{
+			return enemy;
+		}
+	}
+	return nullptr;
+}
+
 bool BattleUnit::useBrainsucker(GameState &state)
 {
-	StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
-	Vec3<int> targetPos = position;
-	// Fill target list
-	std::list<Vec3<int>> targetList;
-	targetList.push_back(targetPos + Vec3<int>(facing.x, facing.y, 0));
-	targetList.push_back(targetPos + Vec3<int>(facing.x, facing.y, 1));
-	targetList.push_back(targetPos + Vec3<int>(facing.x, facing.y, -1));
-	if (facing.x == 0)
+	auto target = findBrainsuckerTarget(state);
+	if (!target)
 	{
-		targetList.push_back(targetPos + Vec3<int>(1, facing.y, 0));
-		targetList.push_back(targetPos + Vec3<int>(1, facing.y, 1));
-		targetList.push_back(targetPos + Vec3<int>(1, facing.y, -1));
-		targetList.push_back(targetPos + Vec3<int>(-1, facing.y, 0));
-		targetList.push_back(targetPos + Vec3<int>(-1, facing.y, 1));
-		targetList.push_back(targetPos + Vec3<int>(-1, facing.y, -1));
+		return false;
 	}
-	else if (facing.y == 0)
-	{
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 1, 0));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 1, 1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 1, -1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -1, 0));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -1, 1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -1, -1));
-	}
-	else
-	{
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 0, 0));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 0, 1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, 0, -1));
-		targetList.push_back(targetPos + Vec3<int>(0, facing.y, 0));
-		targetList.push_back(targetPos + Vec3<int>(0, facing.y, 1));
-		targetList.push_back(targetPos + Vec3<int>(0, facing.y, -1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -facing.y, 0));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -facing.y, 1));
-		targetList.push_back(targetPos + Vec3<int>(facing.x, -facing.y, -1));
-		targetList.push_back(targetPos + Vec3<int>(-facing.x, facing.y, 0));
-		targetList.push_back(targetPos + Vec3<int>(-facing.x, facing.y, 1));
-		targetList.push_back(targetPos + Vec3<int>(-facing.x, facing.y, -1));
-	}
-	for (int x = -1; x <= 1; x++)
-	{
-		for (int y = -1; y <= 1; y++)
-		{
-			if (x == 0 && y == 0)
-			{
-				continue;
-			}
-			if ((facing.x != 0 && x == facing.x) || (facing.y != 0 && y == facing.y))
-			{
-				continue;
-			}
-			targetList.push_back(targetPos + Vec3<int>(x, y, 0));
-			targetList.push_back(targetPos + Vec3<int>(x, y, 1));
-			targetList.push_back(targetPos + Vec3<int>(x, y, -1));
-		}
-	}
-	auto &map = tileObject->map;
-	auto helper = BattleUnitTileHelper(map, *this);
-	auto ourTile = tileObject->getOwningTile();
-	for (auto &pos : targetList)
-	{
-		if (!map.tileIsValid(pos))
-		{
-			continue;
-		}
-		auto targetTile = map.getTile(pos);
-		if (!helper.canEnterTile(ourTile, targetTile, true, true, true))
-		{
-			continue;
-		}
-		if (targetTile->getUnitIfPresent(true))
-		{
-			auto target = targetTile->getUnitIfPresent(true)->getUnit();
-			if (!target->brainSucker &&
-			    brainsucker->dealDamage(100, target->agent->type->damage_modifier) != 0)
-			{
-				// As in the original game (TACP.EXE 0x6b910, 0x6bb5c-0x6bc6c): aim at the middle of
-				// the target's tile, at the top of its head, and if it is stepping between tiles
-				// add its step velocity for the whole flight
-				auto targetPosAdjusted =
-				    Vec3<float>{floorf(target->position.x) + 0.5f,
-				                floorf(target->position.y) + 0.5f,
-				                target->position.z + (float)target->getCurrentHeight() / 40.0f};
-				Vec3<float> targetVectorXY;
-				float velocityXY = 0.0f, velocityZ = 0.0f;
-				if (canLaunch(targetPosAdjusted, targetVectorXY, velocityXY, velocityZ) &&
-				    velocityXY > 0.0f)
-				{
-					// Ticks in the air, and the target's movement per tick
-					const float flightTicks =
-					    glm::length(targetVectorXY) * (float)TICK_SCALE / velocityXY;
-					Vec3<float> targetVelocity =
-					    target->getVelocity() / (float)TICK_SCALE / VELOCITY_SCALE_BATTLE;
-					targetPosAdjusted += targetVelocity * flightTicks;
-				}
-
-				// Go for the head!
-				setMission(state, BattleUnitMission::jump(*this, targetPosAdjusted,
-				                                          BodyState::Jumping, false));
-				return true;
-			}
-		}
-	}
-	return false;
+	// Go for the head!
+	setMission(state, BattleUnitMission::jump(*this, getBrainsuckerAim(*target), BodyState::Jumping,
+	                                          false));
+	return true;
 }
 
 bool BattleUnit::useItem(GameState &state, sp<AEquipment> item)

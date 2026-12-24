@@ -327,6 +327,12 @@ bool TileMap::checkThrowTrajectory(const sp<TileObject> thrower, Vec3<float> sta
 			c = {};
 		}
 		curPos = c ? c.position : newPos;
+		// Nothing is hit outside the map, so an arc that leaves it would never end
+		if (curPos.x < 0.0f || curPos.y < 0.0f || curPos.z < 0.0f || curPos.x >= size.x ||
+		    curPos.y >= size.y)
+		{
+			return false;
+		}
 	} while (!c && ((Vec3<int>)curPos) != end && curPos.z < size.z);
 	return (Vec3<int>)curPos == end;
 }

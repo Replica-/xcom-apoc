@@ -1819,6 +1819,156 @@ void setOwner(Battle &battle, sp<BattleUnit> unit, StateRef<Organisation> org)
 bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                     sp<BattleUnit> alien);
 
+// A Brainsucker leaps at an enemy on a tile next to it (TACP.EXE 0x6b910), over its head (0x81dc0)
+bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                    sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	auto sucker = battle->spawnUnit(*state, state->getAliens(),
+	                                {state.get(), "AGENTTYPE_BRAINSUCKER"}, agent->position, {1, 0});
+	if (!sucker || !sucker->agent->isBrainsucker)
+	{
+		check(false, "there is a Brainsucker");
+		return true;
+	}
+	agent->aiList.aiList.clear();
+	sucker->aiList.aiList.clear();
+	StateRef<BattleUnit> agentRef{state.get(), agent->id};
+	auto tryAt = [&](Vec3<int> p, Vec3<int> gap)
+	{
+		place(*state, *battle, sucker, p, {1, 0});
+		place(*state, *battle, agent, p + gap, {-1, 0});
+		// It was spawned in the air
+		sucker->falling = agent->falling = false;
+		battle->visibleEnemies[state->getAliens()] = {agentRef};
+		return sucker->findBrainsuckerTarget(*state) == agentRef;
+	};
+	for (int z = 0; z < map.size.z; z++)
+	{
+		for (int y = 3; y < map.size.y - 3; y++)
+		{
+			for (int x = 3; x < map.size.x - 3; x++)
+			{
+				// Open floor 5 across, with nothing on the level above either
+				const Vec3<int> p{x, y, z};
+				bool open = z + 1 < map.size.z;
+				for (int dy = -2; dy <= 2 && open; dy++)
+				{
+					for (int dx = -2; dx <= 2 && open; dx++)
+					{
+						const Vec3<int> q = p + Vec3<int>{dx, dy, 0};
+						open = freeTile(*battle, q) && !map.getTile(q)->hasLift &&
+						       map.getTile(q)->ownedObjects.size() <= 1 &&
+						       map.getTile(q + Vec3<int>{0, 0, 1})->ownedObjects.empty();
+					}
+				}
+				if (!open)
+				{
+					continue;
+				}
+				place(*state, *battle, alien, p + Vec3<int>{-2, -2, 0}, {1, 0});
+				int around = 0;
+				for (int dy = -1; dy <= 1; dy++)
+				{
+					for (int dx = -1; dx <= 1; dx++)
+					{
+						if ((dx || dy) && tryAt(p, {dx, dy, 0}))
+						{
+							around++;
+						}
+					}
+				}
+				check(around == 8, "it can leap at an enemy on any of the 8 tiles around");
+				check(!tryAt(p, {2, 0, 0}) && !tryAt(p, {2, 2, 0}), "but not at one 2 tiles off");
+				// The curve: 7 voxels over the head at the edge of the target's tile
+				check(tryAt(p, {1, 0, 0}), "it can leap at the next tile");
+				const auto aim = sucker->getBrainsuckerAim(*agent);
+				float across = 0.0f, up = 0.0f;
+				check(sucker->calculateLeap(aim, across, up), "there is a curve to its head");
+				Vec3<float> at = sucker->position;
+				float speed = up * VELOCITY_SCALE_BATTLE.z;
+				float over = 0.0f, end = 0.0f;
+				for (int i = 0; i < 2000 && at.x < aim.x; i++)
+				{
+					speed -= FALLING_ACCELERATION_UNIT;
+					const bool before = at.x < sucker->position.x + 0.5f;
+					at.x += across / (float)TICK_SCALE;
+					at.z += speed / (float)TICK_SCALE / VELOCITY_SCALE_BATTLE.z;
+					if (before && at.x >= sucker->position.x + 0.5f)
+					{
+						over = (at.z - aim.z) * 40.0f;
+					}
+					end = (at.z - aim.z) * 40.0f;
+				}
+				printf("    %.1f voxels over the head at the tile's edge, %.1f at its middle\n", over,
+				       end);
+				check(std::abs(over - 7.0f) < 1.5f && std::abs(end) < 2.5f,
+				      "it passes 7 voxels over the head and comes down on it");
+				agent->brainSucker = {state.get(), sucker->id};
+				check(!sucker->findBrainsuckerTarget(*state),
+				      "not at one with a Brainsucker on its head");
+				agent->brainSucker.clear();
+				agent->stunDamage = agent->agent->getHealth() + 1;
+				check(!sucker->findBrainsuckerTarget(*state), "nor at one knocked out");
+				agent->stunDamage = 0;
+				const auto side = agent->owner;
+				agent->owner = state->getAliens();
+				check(!sucker->findBrainsuckerTarget(*state), "nor at one on its own side");
+				agent->owner = side;
+				check(tryAt(p, {1, 0, 0}), "and again at the same one afterwards");
+				battle->visibleEnemies[state->getAliens()].clear();
+				check(!sucker->findBrainsuckerTarget(*state), "nor at one its side doesn't see");
+				// And the leap itself, from each side
+				int taken = 0;
+				for (auto gap : {Vec3<int>{1, 0, 0}, {0, 1, 0}, {-1, 0, 0}, {1, 1, 0}})
+				{
+					tryAt(p, gap);
+					sucker->useBrainsucker(*state);
+					for (int i = 0; i < 4 * TICKS_PER_SECOND && !agent->brainSucker; i++)
+					{
+						sucker->update(*state, 1);
+					}
+					if (agent->brainSucker && agent->brainSucker.id == sucker->id)
+					{
+						taken++;
+					}
+					else
+					{
+						break;
+					}
+					sucker->missions.clear();
+					sucker->setBodyState(*state, BodyState::Standing);
+					sucker->setMovementState(MovementState::None);
+					agent->brainSucker.clear();
+				}
+				check(taken == 4, "it lands on the head from any side");
+				printf("    landed on the head %d of 4 times\n", taken);
+				// A throw or a launcher's shot whose arc leaves the map: this used to go on forever
+				int edges = 0;
+				for (int ey = 0; ey < map.size.y; ey++)
+				{
+					const Vec3<int> e{0, ey, map.size.z - 1};
+					if (!map.getTile(e)->ownedObjects.empty())
+					{
+						continue;
+					}
+					edges++;
+					check(!map.checkThrowTrajectory(agent->tileObject,
+					                                Vec3<float>{0.5f, ey + 0.5f, e.z + 0.5f},
+					                                {map.size.x - 1, ey, 0}, {-1.0f, 0.0f, 0.0f},
+					                                2.0f, 0.0f),
+					      "an arc off the side of the map ends without reaching its target");
+					break;
+				}
+				check(edges == 1, "there is an open tile at the edge to throw from");
+				return true;
+			}
+		}
+	}
+	printf("    no open floor here\n");
+	return false;
+}
+
 bool runUfo(const UString &typeId, int scenario)
 {
 	auto state = loadState();
@@ -1916,6 +2066,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 10)
 	{
 		return runMindControl(state, battle, agent, alien);
+	}
+	if (scenario == 11)
+	{
+		return runBrainsucker(state, battle, agent, alien);
 	}
 	if (scenario == 6)
 	{
@@ -2978,8 +3132,9 @@ int main(int argc, char **argv)
 	                       "facing: an idle unit turns to the threat",
 	                       "psi: the computer's units attack with a Mind Bender",
 	                       "hazards: escaping fire, and small turns not made",
-	                       "mind control: controlling the last enemy ends the battle"};
-	const int scenarios = 11;
+	                       "mind control: controlling the last enemy ends the battle",
+	                       "Brainsucker: leaps at the head of an enemy next to it"};
+	const int scenarios = 12;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

@@ -66,29 +66,16 @@ std::tuple<AIDecision, bool> UnitAIDefault::think(GameState &state, BattleUnit &
 	}
 
 	// Autoattack or turn towards enemy
-	StateRef<DamageType> brainsucker = {&state, "DAMAGETYPE_BRAINSUCKER"};
 	if (!state.current_battle->visibleEnemies[u.owner].empty())
 	{
 		// Brainsucker autoattack
 		if (u.agent->isBrainsucker)
 		{
-			auto ourPos = u.tileObject->getOwningTile()->position;
-			for (auto &enemy : state.current_battle->visibleEnemies[u.owner])
+			if (auto target = u.findBrainsuckerTarget(state))
 			{
-				auto enemyPos = enemy->tileObject->getOwningTile()->position;
-				if (std::abs(ourPos.x - enemyPos.x) > 1 || std::abs(ourPos.y - enemyPos.y) > 1 ||
-				    std::abs(ourPos.z - enemyPos.z) > 1)
-				{
-					continue;
-				}
-				if (brainsucker->dealDamage(100, enemy->agent->type->damage_modifier) == 0)
-				{
-					continue;
-				}
 				action = mksp<AIAction>();
 				action->type = AIAction::Type::AttackBrainsucker;
-				action->targetUnit = enemy;
-				break;
+				action->targetUnit = target;
 			}
 		}
 		// Attack or face enemy

@@ -542,6 +542,10 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	int countMedikitsInHand() const;
 	// Use brainsucker ability
 	bool useBrainsucker(GameState &state);
+	// Whom a Brainsucker leaps at from where it is, if anybody
+	StateRef<BattleUnit> findBrainsuckerTarget(GameState &state);
+	// Where it leaps to get the target's head
+	Vec3<float> getBrainsuckerAim(BattleUnit &target);
 	// Use unit spawner (suicide)
 	bool useSpawner(GameState &state, const AEquipmentType &item);
 
@@ -624,6 +628,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	                              float &velocityZ, bool diagonAlley);
 	// Returns whether unit can launch towards target position
 	bool canLaunch(Vec3<float> targetPosition);
+	// A Brainsucker's leap at the given point
+	bool calculateLeap(Vec3<float> targetPosition, float &velocityXY, float &velocityZ);
 	// Returns whether unit can launch, and calculates all vectors and velocities if yes
 	bool canLaunch(Vec3<float> targetPosition, Vec3<float> &targetVectorXY, float &velocityXY,
 	               float &velocityZ);
