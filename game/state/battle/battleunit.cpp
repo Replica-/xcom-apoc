@@ -614,6 +614,12 @@ bool BattleUnit::calculateVisionToUnit(GameState &, BattleUnit &u)
 	{
 		return false;
 	}
+	// A Brainsucker on its head: the original has the victim spot it as it latches on (TACP.EXE
+	// 0x84a55 calls the spotting routine 0x727a0)
+	if (brainSucker && brainSucker.id == u.id)
+	{
+		return true;
+	}
 	// TACP.EXE 0x72530: the target's eyes have to be within the sight range (the cost of a line
 	// to a cloaked target, 0x75fa0, starts at half of it) and in the view cone
 	if (!isWithinVision(u.getSightTarget(), sightRange()))
@@ -3397,6 +3403,12 @@ void BattleUnit::updateMovementFalling(GameState &state, unsigned int &moveTicks
 		if (newTile)
 		{
 			auto presentUnit = newTile->getUnitIfPresent(true, true, false, tileObject);
+			// The head of a unit on stairs or raised ground is on the level above its tile
+			if (!presentUnit && agent->isBrainsucker && newPosition.z >= 1.0f)
+			{
+				presentUnit = map.getTile(newPosition - Vec3<float>{0.0f, 0.0f, 1.0f})
+				                  ->getUnitIfPresent(true, true, false, tileObject);
+			}
 			if (presentUnit)
 			{
 				updateFallingIntoUnit(state, *presentUnit->getUnit());
@@ -3471,7 +3483,10 @@ void BattleUnit::updateMovementFalling(GameState &state, unsigned int &moveTicks
 	if (collisionIgnoredTicks == 0 || landedOnFloor || inGoalColumn)
 	{
 		auto restingPosition = tileObject->getOwningTile()->getRestingPosition(isLarge());
-		if (landedOnFloor || position.z < restingPosition.z)
+		// The top of a Brainsucker's leap may brush the ceiling over its target
+		const bool brushing =
+		    agent->isBrainsucker && launched && !landedOnFloor && position.z > launchGoal.z;
+		if (landedOnFloor || (position.z < restingPosition.z && !brushing))
 		{
 			// Stopped falling
 			falling = false;
@@ -4611,15 +4626,47 @@ bool BattleUnit::calculateLeap(Vec3<float> targetPosition, float &velocityXY, fl
 		auto at = [&](int i)
 		{
 			const float share = (float)i / (float)parts;
-			return position + way * share +
-			       Vec3<float>{0.0f, 0.0f, bend * share * (1.0f - share) + 2.0f * voxel};
+			// The original only looks at the height at the edges of the tiles, so the top of the
+			// curve inside a tile may brush a ceiling
+			const float top =
+			    std::max({0.0f, way.z, way.z * edge + bend * edge * (1.0f - edge)});
+			const float up = std::min(top, way.z * share + bend * share * (1.0f - share));
+			// A little up at the start, off the floor it stands on
+			return position + Vec3<float>{way.x * share, way.y * share,
+			                              up + 2.0f * voxel * (1.0f - share)};
 		};
-		for (int i = 0; i < parts; i++)
+		for (int part = 0; part < parts; part++)
 		{
-			const auto from = at(i), to = at(i + 1);
+			const auto from = at(part), to = at(part + 1);
 			if (!tileObject->map.tileIsValid(to))
 			{
 				return false;
+			}
+			// A floor would catch it on the way down, its own included, and on the way up there is
+			// no going through one either
+			const bool down = to.z < from.z;
+			const float high = std::max(from.z, to.z);
+			const float low =
+			    down ? to.z - 2.0f * voxel * (1.0f - (float)(part + 1) / (float)parts) : from.z;
+			{
+				// In the column it comes from as well, up to the edge
+				const int bottom = std::max(0, (int)low);
+				const int levels = (int)high - bottom + 1;
+				for (int i = 0; i < 2 * levels; i++)
+				{
+					const auto &column = i < levels ? from : to;
+					auto t = tileObject->map.getTile((int)column.x, (int)column.y,
+					                                 bottom + i % levels);
+					if (!t->getCanStand())
+					{
+						continue;
+					}
+					const float surface = t->getRestingPosition().z;
+					if (surface <= high && surface > low)
+					{
+						return false;
+					}
+				}
 			}
 			auto c = tileObject->map.findCollision(from, to, obstacles, tileObject);
 			if (!c)
@@ -5969,9 +6016,17 @@ void BattleUnit::beginBodyStateChange(GameState &state, BodyState bodyState)
 Vec3<float> BattleUnit::getBrainsuckerAim(BattleUnit &target)
 {
 	// As in the original game (TACP.EXE 0x6bb5c-0x6bc6c): the middle of the target's tile, at the
-	// top of its head, and if it is stepping between tiles its step velocity for the whole flight
+	// top of its head, and if it is stepping between tiles its step velocity for the whole flight.
+	// At a standing unit straight beside it, it aims at 29, which leaves room under a low ceiling
+	int height = target.getCurrentHeight();
+	const bool straight = (int)target.position.x == (int)position.x ||
+	                      (int)target.position.y == (int)position.y;
+	if (straight && height >= 30 && height <= 40)
+	{
+		height = 29;
+	}
 	Vec3<float> aim = {floorf(target.position.x) + 0.5f, floorf(target.position.y) + 0.5f,
-	                   target.position.z + (float)target.getCurrentHeight() / 40.0f};
+	                   target.position.z + (float)height / 40.0f};
 	Vec3<float> targetVectorXY;
 	float velocityXY = 0.0f, velocityZ = 0.0f;
 	if (canLaunch(aim, targetVectorXY, velocityXY, velocityZ) && velocityXY > 0.0f)

@@ -1981,6 +1981,7 @@ void BattleUnitMission::start(GameState &state, BattleUnit &u)
 				return;
 			}
 			targetUnit->brainSucker = {&state, u.id};
+			targetUnit->refreshUnitVision(state, false, {&state, u.id});
 			u.setBodyState(state, BodyState::Jumping);
 			u.falling = false;
 			u.launched = false;

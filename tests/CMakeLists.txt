@@ -134,6 +134,17 @@ endif()
 target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_Forms
 		OpenApoc_GameState OpenApoc_GameUI)
 
+# Standalone harness: plays the skirmish screen, a Brainsucker's leap or a dogfight in a hidden
+# window and saves screenshots.
+set(TEST test_play_view)
+add_executable(${TEST} ${TEST}.cpp)
+if(MINGW)
+	find_package(SDL2 CONFIG REQUIRED)
+	target_link_libraries(${TEST} SDL2::SDL2main SDL2::SDL2)
+endif()
+target_link_libraries(${TEST} OpenApoc_Library OpenApoc_Framework OpenApoc_Forms
+		OpenApoc_GameState OpenApoc_GameUI)
+
 # test_city_dimension_gate requires args (same as test_serialize)
 set(TEST test_city_dimension_gate)
 add_executable(${TEST} ${TEST}.cpp)

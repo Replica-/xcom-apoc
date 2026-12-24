@@ -609,6 +609,14 @@ Addresses below are in UFO2P.EXE.
   - **Before:** its own curve, with no look at what was in the way but the step between the two tiles.
   - Simplified: OpenApoc's fall is its own, so the flight's shape is the original's but not its time. Obstacles are found with OpenApoc's collision search, raising the curve 16 voxels at a time.
 - `tests/test_battle_ai.cpp` (scenario 11) checks the 8 tiles, the refusals, the curve and the landing.
+  - Looked at in the running game (`tests/test_play_view.cpp`, which plays the game in a hidden window and saves screenshots), and corrected:
+    - **It fell past the head of a unit on stairs or raised ground.** Such a head is in the level above the unit's own tile, and only the tile with its feet was looked at.
+    - **It landed on a floor just above the target,** or on the edge of its own. The curve now has to clear every floor on its way down.
+    - **It aims at 29** at a unit 30 to 40 tall that is straight beside it, as the original does (0x6bb5c on), not at the top of the head. Under a ceiling one level up that is what leaves room: the original's solver, run with such a ceiling, takes a 32-high target and refuses a 35-high one.
+    - Like the original, only the height at the edges of the tiles counts, so the top of the curve may brush a ceiling.
+    - **Its victim sees it.** The original has the victim spot it as it latches on (0x84a55 calls the spotting routine 0x727a0). In OpenApoc it vanished from the screen once on the head, unless somebody else saw it.
+    - Checked on every kind of place on two UFO maps: each leap it chose landed, from 3 levels down to 2 up, and none went up 3.
+  - **Not ported:** a sighting lasts 36 counts in the original (+0x25e = 0x24), where OpenApoc drops a unit the moment nobody sees it. A leaping Brainsucker can so blink out for part of its flight when only its victim is near.
 - **Not ported:** bouncing off walls in flight.
 - Found while testing it, and older than it: a battle could hang when a throw or a launcher's shot had an arc that left the map. `TileMap::checkThrowTrajectory` followed it forever, as nothing is hit out there. It now ends at the edge.
 

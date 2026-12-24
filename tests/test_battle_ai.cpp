@@ -1942,6 +1942,65 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 					agent->brainSucker.clear();
 				}
 				check(taken == 4, "it lands on the head from any side");
+				// All over the map, up and down, on stairs and round obstacles: a leap it makes lands,
+				// and the unit it lands on sees it
+				int leaps = 0, landed = 0, seen = 0, high = 0, tries = 0;
+				const Vec3<int> size = map.size;
+				for (int i = 0; i < size.x * size.y * size.z && leaps < 600; i++)
+				{
+					// A stride that visits every tile
+					const int n = (int)((long long)i * 7919 % (size.x * size.y * size.z));
+					const Vec3<int> from{n % size.x, n / size.x % size.y, n / (size.x * size.y)};
+					const Vec3<int> to = from + Vec3<int>{i % 3 - 1, i / 3 % 3 - 1, i / 9 % 7 - 3};
+					if (from.x == to.x && from.y == to.y)
+					{
+						continue;
+					}
+					if (!freeTile(*battle, from) || !freeTile(*battle, to) ||
+					    map.getTile(from)->hasLift || map.getTile(to)->hasLift)
+					{
+						continue;
+					}
+					tries++;
+					sucker->launched = false;
+					sucker->collisionIgnoredTicks = 0;
+					sucker->velocity = {0.0f, 0.0f, 0.0f};
+					sucker->setBodyState(*state, BodyState::Standing);
+					sucker->setMovementState(MovementState::None);
+					if (!tryAt(from, to - from))
+					{
+						continue;
+					}
+					leaps++;
+					high += to.z - from.z > 2;
+					const auto start = sucker->position;
+					const auto head = sucker->getBrainsuckerAim(*agent);
+					sucker->useBrainsucker(*state);
+					std::string path;
+					for (int t = 0; t < 4 * TICKS_PER_SECOND && !agent->brainSucker; t++)
+					{
+						sucker->update(*state, 1);
+						if (t % 10 == 0)
+						{
+							path += format(" {{{0:.2f},{1:.2f},{2:.2f}}}", sucker->position.x,
+							               sucker->position.y, sucker->position.z);
+						}
+					}
+					if (!agent->brainSucker)
+					{
+						printf("    missed: from {%.2f,%.2f,%.2f} at {%.2f,%.2f,%.2f}:%s\n", start.x,
+						       start.y, start.z, head.x, head.y, head.z, path.substr(0, 600).c_str());
+					}
+					landed += (bool)agent->brainSucker;
+					seen += agent->visibleUnits.count({state.get(), sucker->id}) > 0;
+					sucker->missions.clear();
+					agent->brainSucker.clear();
+				}
+				printf("    %d places: leaps from %d, lands %d, seen on the head %d\n", tries, leaps,
+				       landed, seen);
+				check(leaps > 50 && landed == leaps, "every leap it makes anywhere lands");
+				check(seen == landed, "the unit it is on sees it (0x84a55)");
+				check(high == 0, "none goes up more than 2 levels");
 				printf("    landed on the head %d of 4 times\n", taken);
 				// A throw or a launcher's shot whose arc leaves the map: this used to go on forever
 				int edges = 0;
