@@ -2,6 +2,7 @@
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
 #include "game/state/battle/ai/unitaibehavior.h"
+#include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/battle/damage.h"
@@ -65,6 +66,37 @@ std::tuple<AIDecision, bool> UnitAIDefault::think(GameState &state, BattleUnit &
 		movement->type = AIMovement::Type::Turn;
 		movement->targetLocation = attackerPosition;
 		ticksAutoTurnAvailable = state.gameTime.getTicks() + AUTO_TURN_COOLDOWN;
+	}
+
+	// Reacting in turn-based play, a Brainsucker leaps at the unit it reacts to when that is next
+	// to it (TACP.EXE 0xc14d0), and a Popper blows up when the blast does its side good (0xc1470).
+	// They do nothing else, not even turn
+	const bool popper = u.agent->type.id == "AGENTTYPE_POPPER";
+	if (!realTime && u.focusUnit && (popper || u.agent->isBrainsucker))
+	{
+		if (u.isConscious() && u.missions.empty())
+		{
+			if (popper && UnitAIVanilla::popperScore(state, u) > 0)
+			{
+				action = mksp<AIAction>();
+				action->type = AIAction::Type::AttackSuicide;
+				action->targetUnit = u.focusUnit;
+			}
+			else if (!popper)
+			{
+				const auto gap = (Vec3<int>)u.focusUnit->position - (Vec3<int>)u.position;
+				auto target = std::max(std::abs(gap.x), std::abs(gap.y)) == 1 && gap.z <= 2
+				                  ? u.findBrainsuckerTarget(state)
+				                  : nullptr;
+				if (target)
+				{
+					action = mksp<AIAction>();
+					action->type = AIAction::Type::AttackBrainsucker;
+					action->targetUnit = target;
+				}
+			}
+		}
+		return std::make_tuple(AIDecision(action, nullptr), true);
 	}
 
 	// Reacting in turn-based play, a unit may run for cover (TACP.EXE 0xbd3e0). It has to see the

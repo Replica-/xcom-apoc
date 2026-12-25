@@ -3196,6 +3196,12 @@ void Battle::giveInterruptChanceToUnits(GameState &state, StateRef<BattleUnit> g
 		{
 			continue;
 		}
+		// These two don't turn: they have one reaction whichever way they face (0xbd405, 0xbd424)
+		if (unit.agent->isBrainsucker || unit.agent->type.id == "AGENTTYPE_POPPER")
+		{
+			giveInterruptChanceToUnit(state, giver, {&state, unit.id}, reactionValue);
+			continue;
+		}
 		unit.setMission(state, BattleUnitMission::turn(unit, giver->position));
 	}
 }

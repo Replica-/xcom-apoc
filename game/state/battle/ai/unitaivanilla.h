@@ -66,7 +66,17 @@ class UnitAIVanilla : public UnitAI
 	static bool blastUnsafe(GameState &state, const BattleUnit &u,
 	                        const AEquipmentType &payload, Vec3<float> at);
 
+	// What a Popper's own blast is worth to its side where it stands (TACP.EXE 0x7d910): the
+	// power that reaches each unit of its side or that its side sees, x how much the side
+	// dislikes it, -100 to 100. The Popper itself doesn't count
+	static int popperScore(GameState &state, const BattleUnit &u);
+	// The chance that a Popper with an enemy within two tiles blows up in a time, in ticks of
+	// the original (0x6c910)
+	static float popperChance(int score, int enemies, float ticks);
+
   private:
+	// When the Popper last got a chance to blow up
+	uint64_t ticksLastPopperRoll = 0;
 	AIDecision thinkInternal(GameState &state, BattleUnit &u);
 	// Do the AI routine - organise inventory, move speed, stance etc.
 	void routine(GameState &state, BattleUnit &u) override;

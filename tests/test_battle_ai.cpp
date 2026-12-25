@@ -2052,6 +2052,156 @@ bool runSightings(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 	return true;
 }
 
+// Reactions of the Popper and the Brainsucker in turn-based play (0xc1470, 0xc14d0), and the
+// Popper's chance to blow up on its own (0x6c910)
+bool runOwnReactions(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                     sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	auto popper = battle->spawnUnit(*state, state->getAliens(), {state.get(), "AGENTTYPE_POPPER"},
+	                                agent->position, {1, 0});
+	auto sucker = battle->spawnUnit(*state, state->getAliens(),
+	                                {state.get(), "AGENTTYPE_BRAINSUCKER"}, agent->position, {1, 0});
+	agent->aiList.aiList.clear();
+	const StateRef<BattleUnit> agentRef{state.get(), agent->id};
+	auto see = [&]
+	{
+		battle->visibleUnits[state->getAliens()] = {agentRef};
+		battle->visibleEnemies[state->getAliens()] = {agentRef};
+	};
+	auto put = [&](sp<BattleUnit> u, Vec3<int> at, Vec2<int> facing)
+	{
+		u->falling = false;
+		place(*state, *battle, u, at, facing);
+		u->falling = false;
+	};
+	// Everybody else out of the way of the blast
+	for (auto &e : battle->units)
+	{
+		if (e.second != popper && e.second != sucker && e.second != agent)
+		{
+			e.second->retreated = true;
+		}
+	}
+	// Four free tiles in a row, where the Popper sees an agent next to it and a Brainsucker can
+	// leap at one, and a tile far off
+	std::vector<Vec3<int>> tiles;
+	for (int i = 0; i < map.size.x * map.size.y * map.size.z; i++)
+	{
+		const Vec3<int> t{i % map.size.x, i / map.size.x % map.size.y,
+		                  i / map.size.x / map.size.y};
+		if (freeTile(*battle, t))
+		{
+			tiles.push_back(t);
+		}
+	}
+	Vec3<int> p{-1, -1, -1}, far = p;
+	for (auto &t : tiles)
+	{
+		if (!freeTile(*battle, t + Vec3<int>{1, 0, 0}) ||
+		    !freeTile(*battle, t + Vec3<int>{2, 0, 0}) || !freeTile(*battle, t + Vec3<int>{3, 0, 0}))
+		{
+			continue;
+		}
+		for (auto &f : tiles)
+		{
+			if (std::max(std::abs(f.x - t.x), std::abs(f.y - t.y)) >= 15)
+			{
+				far = f;
+				break;
+			}
+		}
+		if (far.x < 0)
+		{
+			continue;
+		}
+		put(popper, far, {1, 0});
+		put(sucker, t, {1, 0});
+		put(agent, t + Vec3<int>{1, 0, 0}, {-1, 0});
+		see();
+		const bool leaps = sucker->findBrainsuckerTarget(*state) == agentRef;
+		put(sucker, far, {1, 0});
+		put(popper, t, {1, 0});
+		if (leaps && sees(*state, *popper, agent))
+		{
+			p = t;
+			break;
+		}
+	}
+	if (p.x < 0)
+	{
+		return false;
+	}
+	see();
+	const int beside = UnitAIVanilla::popperScore(*state, *popper);
+	put(agent, p + Vec3<int>{3, 0, 0}, {-1, 0});
+	see();
+	const int off = UnitAIVanilla::popperScore(*state, *popper);
+	put(agent, far, {-1, 0});
+	put(sucker, p + Vec3<int>{1, 0, 0}, {1, 0});
+	see();
+	const int own = UnitAIVanilla::popperScore(*state, *popper);
+	printf("    a Popper's blast scores %d next to an agent, %d three tiles off, %d by its own "
+	       "side\n",
+	       beside, off, own);
+	check(beside > off && off > 0 && own < 0,
+	      "a Popper's blast is worth more the nearer an enemy is, and not by its own side");
+	printf("    its chance within half a second: %.2f, %.2f at a tenth of the score\n",
+	       UnitAIVanilla::popperChance(beside, 1, 18), UnitAIVanilla::popperChance(beside / 10, 1, 18));
+	check(UnitAIVanilla::popperChance(9000, 1, 2) > 0.43f &&
+	          UnitAIVanilla::popperChance(9000, 1, 2) < 0.431f &&
+	          UnitAIVanilla::popperChance(0, 1, 1000) == 0.0f,
+	      "its chance is (score / (score + 1000)) ^ 8 every 2 ticks");
+
+	battle->mode = Battle::Mode::TurnBased;
+	battle->currentActiveOrganisation = state->getPlayer();
+	auto reacts = [&](sp<BattleUnit> u, AIAction::Type type)
+	{
+		u->missions.clear();
+		u->focusUnit = agentRef;
+		UnitAIDefault ai;
+		auto result = ai.think(*state, *u, true);
+		auto &decision = std::get<0>(result);
+		check(std::get<1>(result) && !decision.movement, "it does nothing else as its reaction");
+		return decision.action && decision.action->type == type;
+	};
+	check(!reacts(popper, AIAction::Type::AttackSuicide),
+	      "a Popper by its own side doesn't blow up as its reaction");
+	check(!reacts(sucker, AIAction::Type::AttackBrainsucker),
+	      "a Brainsucker doesn't leap at an agent far off");
+	put(sucker, far, {1, 0});
+	// Facing away: they react whichever way they face
+	put(popper, p, {-1, 0});
+	put(agent, p + Vec3<int>{1, 0, 0}, {-1, 0});
+	see();
+	check(reacts(popper, AIAction::Type::AttackSuicide), "a Popper next to an agent does");
+	put(popper, far, {1, 0});
+	put(sucker, p, {1, 0});
+	see();
+	check(reacts(sucker, AIAction::Type::AttackBrainsucker),
+	      "a Brainsucker leaps at an agent next to it");
+
+	// In play
+	put(sucker, far, {1, 0});
+	put(popper, p, {-1, 0});
+	popper->agent->modified_stats.restoreTU();
+	popper->visibleEnemies.clear();
+	popper->visibleUnits.clear();
+	see();
+	battle->interruptQueue.clear();
+	battle->interruptUnits.clear();
+	battle->giveInterruptChanceToUnits(*state, agentRef, 0);
+	check(battle->interruptQueue.count({state.get(), popper->id}) == 1,
+	      "a Popper facing away reacts to an agent");
+	for (int i = 0; i < 8 * 6 && !popper->isDead(); i++)
+	{
+		state->update(TICKS_PER_SECOND / 8);
+	}
+	check(popper->isDead(), "and blows up");
+	std::ignore = alien;
+	return true;
+}
+
 bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                     sp<BattleUnit> alien)
 {
@@ -2536,6 +2686,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 12)
 	{
 		return runSightings(state, battle, agent, alien);
+	}
+	if (scenario == 14)
+	{
+		return runOwnReactions(state, battle, agent, alien);
 	}
 	if (scenario == 13)
 	{
@@ -3662,8 +3816,9 @@ int main(int argc, char **argv)
 	                       "mind control: controlling the last enemy ends the battle",
 	                       "Brainsucker: leaps at the head of an enemy next to it",
 	                       "sightings: a side knows of a unit it lost for a while",
-	                       "known enemies: aliens go to where they saw or heard one"};
-	const int scenarios = 14;
+	                       "known enemies: aliens go to where they saw or heard one",
+	                       "own reactions: Poppers blow up, Brainsuckers leap"};
+	const int scenarios = 15;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

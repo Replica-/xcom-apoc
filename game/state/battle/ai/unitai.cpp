@@ -93,7 +93,8 @@ void AIBlockUnit::beginTurnRoutine(GameState &state, BattleUnit &u)
 AIDecision AIBlockUnit::think(GameState &state, BattleUnit &u, bool forceInterrupt)
 {
 	auto curTicks = state.gameTime.getTicks();
-	if (ticksLastThink + ticksUntilReThink > curTicks)
+	// A reaction doesn't wait for the unit's next turn to think
+	if (!forceInterrupt && ticksLastThink + ticksUntilReThink > curTicks)
 	{
 		if (u.visibleUnits.empty() || u.isMoving() || u.isAttacking() ||
 		    u.psiStatus != PsiStatus::NotEngaged ||

@@ -15,6 +15,7 @@
 #include "game/state/shared/organisation.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include <cfloat>
+#include <cmath>
 #include <glm/glm.hpp>
 
 namespace OpenApoc
@@ -84,6 +85,53 @@ bool UnitAIVanilla::blastUnsafe(GameState &state, const BattleUnit &u,
 	return u.behavior_mode == BattleUnit::BehaviorMode::Evasive  ? true
 	       : u.behavior_mode == BattleUnit::BehaviorMode::Normal ? score < 20
 	                                                             : score < 0;
+}
+
+int UnitAIVanilla::popperScore(GameState &state, const BattleUnit &u)
+{
+	const AEquipmentType *payload = nullptr;
+	for (auto &e : u.agent->equipment)
+	{
+		if (e->type->type == AEquipmentType::Type::Popper)
+		{
+			payload = &*e->type;
+		}
+	}
+	if (!payload)
+	{
+		return 0;
+	}
+	const int rate =
+	    BattleExplosion::getOriginalDepletionRate(payload->damage, payload->explosion_depletion_rate);
+	const auto &seen = state.current_battle->visibleUnits[u.owner];
+	int score = 0;
+	for (auto &t : state.current_battle->units)
+	{
+		if (t.first == u.id || t.second->isDead() || t.second->retreated ||
+		    (t.second->owner != u.owner && seen.count({&state, t.first}) == 0) ||
+		    payload->damage_type->dealDamage(100, t.second->agent->type->damage_modifier) == 0)
+		{
+			continue;
+		}
+		const int blast =
+		    payload->damage - (int)((float)rate * glm::distance(t.second->position, u.position));
+		if (blast > 0)
+		{
+			score -= blast * (int)u.owner->getRelationTo(t.second->owner);
+		}
+	}
+	return score;
+}
+
+float UnitAIVanilla::popperChance(int score, int enemies, float ticks)
+{
+	if (score <= 0 || enemies <= 0)
+	{
+		return 0.0f;
+	}
+	// Each enemy has its own roll, every 2 ticks
+	const float once = powf((float)score / (float)(score + 1000), 8.0f);
+	return 1.0f - powf(1.0f - once, (float)enemies * ticks / 2.0f);
 }
 
 bool UnitAIVanilla::canPickItem(const AEquipment &e)
@@ -480,9 +528,33 @@ std::tuple<AIDecision, float, unsigned> UnitAIVanilla::getSuicideDecision(GameSt
 	movement->targetLocation = action->targetUnit->position;
 	movement->subordinate = true;
 
-	if (BattleUnitTileHelper::getDistanceStatic(u.position, action->targetUnit->position) > 8.0f)
+	// As in the original game (TACP.EXE 0x6c910): with enemies within two tiles it blows up by
+	// chance, the sooner the more harm it does to them and the less to its own side
+	int near = 0;
+	for (auto &target : visibleEnemies)
+	{
+		const auto gap = (Vec3<int>)target->position - (Vec3<int>)u.position;
+		near += target->isConscious() && gap.x * gap.x + gap.y * gap.y + gap.z * gap.z <= 4;
+	}
+	if (near == 0)
 	{
 		action = nullptr;
+	}
+	else
+	{
+		const auto now = state.gameTime.getTicks();
+		const uint64_t pass = 2 * TICKS_MULTIPLIER;
+		// Up to a second since the last chance; else it has only just come this near
+		const auto since = now - ticksLastPopperRoll;
+		const float ticks =
+		    (float)(since > TICKS_PER_SECOND ? pass : since) / (float)TICKS_MULTIPLIER;
+		ticksLastPopperRoll = now;
+		reThinkDelay = pass;
+		if (randBoundsExclusive(state.rng, 0, 10000) >=
+		    popperChance(popperScore(state, u), near, ticks) * 10000.0f)
+		{
+			action = nullptr;
+		}
 	}
 
 	return std::make_tuple(AIDecision(action, movement), 0.0f, reThinkDelay);
