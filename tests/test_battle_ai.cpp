@@ -4,14 +4,18 @@
 // Needs the fully extracted game data, so it is run by hand:
 //   ./build/bin/test_battle_ai <common> <gamestate> \
 //       --Framework.CD=data/cd.iso --Framework.Data=data
+#include "tests/crashtrace.h"
 #include "framework/configfile.h"
 #include "framework/framework.h"
 #include "framework/logger.h"
 #include "game/state/battle/ai/aidecision.h"
+#include "game/state/battle/ai/tacticalaivanilla.h"
 #include "game/state/battle/ai/unitaibehavior.h"
+#include "game/state/battle/ai/unitaidefault.h"
 #include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/ai/unitaivanilla.h"
 #include "game/state/battle/battle.h"
+#include "game/state/battle/battleitem.h"
 #include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battlemappart.h"
@@ -30,6 +34,7 @@
 #include "game/state/shared/projectile.h"
 #include "game/state/tilemap/collision.h"
 #include "game/state/tilemap/tilemap.h"
+#include "game/state/tilemap/tileobject_battleitem.h"
 #include "game/state/tilemap/tileobject_battlemappart.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
 #include "game/state/tilemap/tileobject_shadow.h"
@@ -37,6 +42,8 @@
 #include <cstdio>
 #include <glm/glm.hpp>
 #include <list>
+#include <map>
+#include <set>
 
 using namespace OpenApoc;
 
@@ -455,6 +462,81 @@ bool runTurnBased(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
 		agentAI->think(*state, *agent, false);
 	}
 	check(agentAI && !agentAI->active, "but still not for the player's units");
+
+	// Reacting to the alien from where it could fall back (0xbd3e0): by behaviour, and by what
+	// it can do
+	const StateRef<BattleUnit> alienRef{state.get(), alien->id};
+	auto &map = *battle->map;
+	const Vec2<int> dirs[] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	alien->aiList.aiList.clear();
+	auto stand = [&](Vec3<int> p, Vec3<int> q, Vec2<int> d)
+	{
+		agent->missions.clear();
+		place(*state, *battle, agent, p, d);
+		place(*state, *battle, alien, q, {-d.x, -d.y});
+		agent->agent->modified_stats.restoreTU();
+		agent->setMovementMode(MovementMode::Walking);
+		agent->setFocus(*state, alienRef);
+	};
+	auto covers = [&](BattleUnit::BehaviorMode mode, WeaponStatus status)
+	{
+		agent->behavior_mode = mode;
+		return UnitAIBehavior::reactionCover(*state, *agent, alien, status) != nullptr;
+	};
+	using Mode = BattleUnit::BehaviorMode;
+	for (int i = 0; i < map.size.x * map.size.y * map.size.z; i++)
+	{
+		const Vec3<int> p{i % map.size.x, i / map.size.x % map.size.y,
+		                  i / map.size.x / map.size.y};
+		for (auto d : dirs)
+		{
+			const Vec3<int> q = p + Vec3<int>{d.x * 9, d.y * 9, 0};
+			if (!freeTile(*battle, p) || !freeTile(*battle, q))
+			{
+				continue;
+			}
+			stand(p, q, d);
+			if (!sees(*state, *agent, alien) || !covers(Mode::Evasive, WeaponStatus::NotFiring))
+			{
+				continue;
+			}
+			const Vec3<int> spot = agent->aiSpot;
+			check(covers(Mode::Normal, WeaponStatus::NotFiring),
+			      "a normal unit that can't fire runs for cover as its reaction");
+			check(!covers(Mode::Aggressive, WeaponStatus::NotFiring),
+			      "an aggressive one never does");
+			agent->agent->modified_stats.time_units = 0;
+			check(!covers(Mode::Evasive, WeaponStatus::NotFiring),
+			      "nor one without the time units for it");
+
+			// In play: it reacts to the alien, gets to the spot and does nothing more
+			battle->currentActiveOrganisation = state->getAliens();
+			agent->behavior_mode = Mode::Evasive;
+			agent->aiList.aiList.clear();
+			agent->aiList.aiList.push_back(mksp<UnitAIDefault>());
+			stand(p, q, d);
+			agent->refreshUnitVision(*state);
+			battle->interruptQueue.clear();
+			battle->interruptUnits.clear();
+			battle->giveInterruptChanceToUnit(*state, alienRef, {state.get(), agent->id}, 0);
+			check(battle->interruptQueue.size() == 1, "an evasive unit reacts to an alien");
+			bool reached = false;
+			for (int t = 0; t < 8 * 12 && !reached; t++)
+			{
+				state->update(TICKS_PER_SECOND / 8);
+				reached = (Vec3<int>)agent->position == spot;
+			}
+			check(reached, "by running to cover on the other side's turn");
+			for (int t = 0; t < 8 * 5; t++)
+			{
+				state->update(TICKS_PER_SECOND / 8);
+			}
+			check((Vec3<int>)agent->position == spot && battle->interruptUnits.empty(),
+			      "and hands the turn back from there");
+			return true;
+		}
+	}
+	printf("    nowhere to react from here\n");
 	return true;
 }
 
@@ -2201,6 +2283,154 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 	return false;
 }
 
+// A side remembers where it last saw or heard an enemy (TACP.EXE 0x72818, 0x9e960, 0x9ec00) and
+// sends its squads there
+bool runKnownEnemies(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                     sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	const StateRef<BattleUnit> agentRef{state.get(), agent->id};
+	agent->aiList.aiList.clear();
+	auto blockOf = [&](Vec3<int> p) { return battle->getLosBlockID(p.x, p.y, p.z); };
+	auto forget = [&]
+	{
+		battle->knownEnemies.clear();
+		battle->fadingSightings.clear();
+		battle->visibleUnits[alien->owner].clear();
+		battle->visibleEnemies[alien->owner].clear();
+		alien->visibleUnits.clear();
+		alien->visibleEnemies.clear();
+	};
+	auto known = [&] { return battle->knownEnemies[alien->owner].count(agentRef) > 0; };
+	// Two tiles near each other in linked blocks, and one that is near but not linked
+	const Vec3<int> none{-1, -1, -1};
+	Vec3<int> from = none, linked = none, apart = none;
+	std::vector<Vec3<int>> tiles;
+	for (int z = 0; z < map.size.z; z++)
+	{
+		for (int y = 3; y < map.size.y - 3; y++)
+		{
+			for (int x = 3; x < map.size.x - 3; x++)
+			{
+				if (freeTile(*battle, {x, y, z}) &&
+				    battle->blockAvailable[alien->getType()][blockOf({x, y, z})])
+				{
+					tiles.push_back({x, y, z});
+				}
+			}
+		}
+	}
+	auto near = [](Vec3<int> a, Vec3<int> b)
+	{
+		const auto d = a - b;
+		return d.x * d.x + d.y * d.y + d.z * d.z < 100;
+	};
+	for (size_t i = 0; i < tiles.size() && (linked == none || apart == none); i += 7)
+	{
+		from = tiles[i];
+		linked = apart = none;
+		for (auto &t : tiles)
+		{
+			if (t == from || !near(t, from) || blockOf(t) == blockOf(from))
+			{
+				continue;
+			}
+			(battle->isBlockInEarshot(blockOf(from), blockOf(t)) ? linked : apart) = t;
+		}
+	}
+	if (linked == none || apart == none)
+	{
+		return false;
+	}
+	auto noise = [&](Vec3<int> listener, int speed)
+	{
+		place(*state, *battle, agent, from, {1, 0});
+		place(*state, *battle, alien, listener, {1, 0});
+		forget();
+		agent->makeNoise(*state, speed);
+		return known();
+	};
+	check(noise(linked, 0), "aliens hear a shot fired in a linked block");
+	check(battle->knownEnemies[alien->owner][agentRef].block == blockOf(from),
+	      "and know the block it came from");
+	check(!noise(apart, 0), "but not one in a block with no link");
+
+	// Asked to kneel to let somebody pass, without the time units for it
+	place(*state, *battle, agent, from, {1, 0});
+	const auto mode = battle->mode;
+	const auto timeUnits = agent->agent->modified_stats.time_units;
+	battle->mode = Battle::Mode::TurnBased;
+	agent->agent->modified_stats.time_units = 0;
+	agent->missions.clear();
+	agent->giveWayRequestData = {{0, 0}};
+	agent->updateGiveWay(*state);
+	check(agent->missions.empty() && agent->giveWayRequestData.empty(),
+	      "a unit that can't afford to kneel for another stays where it is");
+	battle->mode = mode;
+	agent->agent->modified_stats.time_units = timeUnits;
+	// A jump that goes nowhere
+	agent->missions.clear();
+	agent->resetGoal();
+	agent->launched = false;
+	unsigned int moveTicks = 100000;
+	bool wasUsingLift = false;
+	agent->updateMovementJumping(*state, moveTicks, wasUsingLift);
+	check(agent->position.x == agent->position.x && (Vec3<int>)agent->position == from,
+	      "a jump on the spot doesn't lose the unit's position");
+	place(*state, *battle, agent, from, {1, 0});
+
+	// What the side's tactical AI does with it
+	TacticalAIVanilla ai;
+	auto goes = [&](int block)
+	{
+		int count = 0;
+		for (int i = 0; i < 400; i++)
+		{
+			ai.pursuits.clear();
+			auto movement = std::get<1>(ai.getPatrolMovement(*state, *alien));
+			count += movement->targetLocation == battle->blockCenterPos[alien->getType()][block];
+		}
+		return count;
+	};
+	noise(linked, 0);
+	const int sent = goes(blockOf(from));
+	forget();
+	const int unsent = goes(blockOf(from));
+	printf("    sent there %d of 400 times, %d without having heard it\n", sent, unsent);
+	check(sent >= 360 && sent < 400, "an alien squad goes to where it heard it, 95 times in 100");
+	check(unsent < 80, "and otherwise anywhere");
+
+	auto remembered = [&](int speed)
+	{
+		noise(linked, speed);
+		unsigned t = 0;
+		while (t < 60 * TICKS_PER_SECOND && battle->getKnownEnemyBlock(*state, *alien) != -1)
+		{
+			state->gameTime.addTicks(TICKS_MULTIPLIER);
+			t += TICKS_MULTIPLIER;
+		}
+		return t / TICKS_MULTIPLIER;
+	};
+	check(remembered(0) == 834 && remembered(10) == 250,
+	      "it's remembered for 23 seconds, or 7 when it ran");
+	// Seen, it's the place it was seen last
+	noise(linked, 0);
+	forget();
+	for (auto &t : tiles)
+	{
+		place(*state, *battle, agent, t, {-1, 0});
+		alien->refreshUnitVision(*state);
+		if (alien->visibleUnits.count(agentRef) > 0)
+		{
+			check(known() && battle->knownEnemies[alien->owner][agentRef].block == blockOf(t),
+			      "a side knows the block it saw an enemy in");
+			break;
+		}
+	}
+	forget();
+	return true;
+}
+
 bool runUfo(const UString &typeId, int scenario)
 {
 	auto state = loadState();
@@ -2306,6 +2536,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 12)
 	{
 		return runSightings(state, battle, agent, alien);
+	}
+	if (scenario == 13)
+	{
+		return runKnownEnemies(state, battle, agent, alien);
 	}
 	if (scenario == 6)
 	{
@@ -3018,6 +3252,8 @@ bool runSoak(const UString &typeId, bool turnBased)
 		int round = 0;
 		int skippedParts = 0;
 		int partChecks = 0;
+		std::map<sp<BattleItem>, uint64_t> fallingSince;
+		std::set<sp<BattleItem>> hanging;
 		const int turnLimit = getenv("SOAK_TURN_SECONDS") ? atoi(getenv("SOAK_TURN_SECONDS")) : 300;
 		uint64_t turnStart = state->gameTime.getTicks();
 		auto lastOrg = battle->currentActiveOrganisation;
@@ -3037,6 +3273,28 @@ bool runSoak(const UString &typeId, bool turnBased)
 					active += mp->needsUpdate();
 				}
 				skippedParts += active > battle->activeMapParts.size();
+			}
+			for (auto &i : battle->items)
+			{
+				// Falling for 5 seconds is hanging in the air
+				if (!i->falling)
+				{
+					fallingSince.erase(i);
+				}
+				else if (state->gameTime.getTicks() >
+				         fallingSince.emplace(i, state->gameTime.getTicks()).first->second +
+				             5 * TICKS_PER_SECOND)
+				{
+					if (hanging.insert(i).second)
+					{
+						printf("    %s hangs at {%.3f, %.3f, %.3f}, falling by %.1f, bounced %d, "
+						       "stands on something %d\n",
+						       i->item->type.id.c_str(), i->position.x, i->position.y,
+						       i->position.z, i->velocity.z, i->bounced,
+						       i->tileObject && i->tileObject->getOwningTile()
+						                            ->getItemSupportingObject() != nullptr);
+					}
+				}
 			}
 			auto now = state->gameTime.getTicks();
 			if (battle->currentActiveOrganisation != lastOrg)
@@ -3069,6 +3327,7 @@ bool runSoak(const UString &typeId, bool turnBased)
 				break;
 			}
 		}
+		check(hanging.empty(), "no item hangs in the air");
 		check(skippedParts == 0, "no map part that is animated or falls is left out");
 	}
 	int shots[2] = {0, 0}, deaths[2] = {0, 0}, turns[2] = {0, 0}, moved[2] = {0, 0};
@@ -3330,6 +3589,7 @@ int loggedErrors = 0;
 
 int main(int argc, char **argv)
 {
+	traceCrashes();
 	config().addPositionalArgument("common", "Common gamestate to load");
 	config().addPositionalArgument("gamestate", "Gamestate to load");
 	if (config().parseOptions(argc, argv))
@@ -3401,8 +3661,9 @@ int main(int argc, char **argv)
 	                       "hazards: escaping fire, and small turns not made",
 	                       "mind control: controlling the last enemy ends the battle",
 	                       "Brainsucker: leaps at the head of an enemy next to it",
-	                       "sightings: a side knows of a unit it lost for a while"};
-	const int scenarios = 13;
+	                       "sightings: a side knows of a unit it lost for a while",
+	                       "known enemies: aliens go to where they saw or heard one"};
+	const int scenarios = 14;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

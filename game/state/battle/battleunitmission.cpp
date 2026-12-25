@@ -2323,9 +2323,10 @@ bool BattleUnitMission::advanceAlongPath(GameState &state, BattleUnit &u, Vec3<f
 		tTo = map.getTile(pos);
 		cost = newCost;
 		closedDoorInTheWay = newDoorInWay;
-		if (newJumped)
+		// The step that is skipped may have been a jump when this one isn't
+		jumped = newJumped;
+		if (jumped)
 		{
-			jumped = true;
 			break;
 		}
 	}

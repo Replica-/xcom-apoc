@@ -3,6 +3,7 @@
 #include "game/state/battle/ai/tacticalai.h"
 #include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/battleforces.h"
+#include "game/state/battle/enemymemory.h"
 #include "game/state/city/base.h"
 #include "game/state/gametime.h"
 #include "game/state/rules/agenttype.h"
@@ -448,6 +449,17 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// update finds them again
 	std::map<StateRef<Organisation>, std::map<StateRef<BattleUnit>, uint64_t>> fadingSightings;
 	bool fadingSightingsFound = false;
+
+	// Where each side last saw or heard its enemies. Not saved: it's forgotten in half a minute
+	std::map<StateRef<Organisation>, std::map<StateRef<BattleUnit>, KnownEnemy>> knownEnemies;
+	// Notes where an enemy of the side is
+	void noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
+	               int speed);
+	// The block of the nearest enemy the unit's side sees or remembers, leaving out the unit's own
+	// block. -1 if there is none
+	int getKnownEnemyBlock(GameState &state, const BattleUnit &unit);
+	// Whether sound carries from one line of sight block to another: the same or a linked one
+	bool isBlockInEarshot(int from, int to) const;
 
 	// The map parts whose update() has something to do, a few of the thousands of a map. Found again
 	// when BattleMapPart::changes has moved on

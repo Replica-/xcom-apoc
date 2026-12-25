@@ -823,6 +823,58 @@ void UnitAIBehavior::findSpot(GameState &state, BattleUnit &u, const sp<BattleUn
 	u.aiSpot = bestTile;
 }
 
+sp<AIMovement> UnitAIBehavior::reactionCover(GameState &state, BattleUnit &u,
+                                             const sp<BattleUnit> &target, WeaponStatus status)
+{
+	// Brainsuckers and Poppers have reactions of their own there (0xc14d0, 0xc1470)
+	if (u.originalBehaviour() == 2 || !u.canMove() || !u.tileObject || u.agent->isBrainsucker ||
+	    u.agent->type.id == "AGENTTYPE_POPPER")
+	{
+		return nullptr;
+	}
+	findSpot(state, u, target, false);
+	const Vec3<int> pos = u.position;
+	if (!u.aiSpotSet || u.aiSpot == pos)
+	{
+		return nullptr;
+	}
+	float cost = 0.0f;
+	auto &map = u.tileObject->map;
+	auto path = state.current_battle->findShortestPath(pos, u.aiSpot, BattleUnitTileHelper{map, u},
+	                                                   false, false, true, 0, true, false, &cost);
+	if (path.empty() || path.back() != u.aiSpot)
+	{
+		return nullptr;
+	}
+	// As the steps are charged
+	if (u.movement_mode == MovementMode::Running && u.agent->canRun())
+	{
+		cost /= 2;
+	}
+	else if (u.movement_mode == MovementMode::Prone)
+	{
+		cost = cost * 3 / 2;
+	}
+	const int run = (int)std::ceil(cost);
+	const int timeUnits = u.agent->modified_stats.time_units;
+	if (run <= 0 || run > timeUnits)
+	{
+		return nullptr;
+	}
+	if (u.originalBehaviour() == 1 && status != WeaponStatus::NotFiring)
+	{
+		auto weapon = u.agent->getFirstItemInSlot(status == WeaponStatus::FiringLeftHand
+		                                              ? EquipmentSlotType::LeftHand
+		                                              : EquipmentSlotType::RightHand);
+		if (weapon && u.getAttackCost(state, *weapon, target->position) + run <= timeUnits)
+		{
+			return nullptr;
+		}
+	}
+	u.aiRunning = true;
+	return moveTo(u, AIMovement::Type::TakeCover, u.aiSpot);
+}
+
 bool UnitAIBehavior::shouldFallBack(GameState &state, BattleUnit &u, const sp<BattleUnit> &target)
 {
 	if (!u.aiSpotSet || state.gameTime.getTicks() < u.aiObeyUntil)

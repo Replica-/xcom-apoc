@@ -7,6 +7,8 @@
 // VIEW=skirmish opens the skirmish screen and feeds it PLAY: wait MS, shot, click X Y, key CODE,
 // quit. VIEW=leap has a Brainsucker leap at an agent beside it, on open floor, up a level and over
 // something in the way (UFO_TYPE picks the map). VIEW=dogfight films a Valkyrie against a UFO.
+// VIEW=turns plays TURNS rounds turn-based (SEED, UFO_TYPE), ending the player's turns with the
+// E key, and prints how long each turn takes in real time.
 #include "forms/ui.h"
 #include "framework/configfile.h"
 #include "framework/event.h"
@@ -56,6 +58,16 @@ void shoot()
 	fw().pushEvent(e);
 }
 
+void press(int code)
+{
+	for (auto type : {EVENT_KEY_DOWN, EVENT_KEY_UP})
+	{
+		auto e = new KeyboardEvent(type);
+		e->keyboard().KeyCode = code;
+		fw().pushEvent(e);
+	}
+}
+
 // Plays the PLAY script with real input events from its own thread
 void playScript(std::string script)
 {
@@ -78,12 +90,7 @@ void playScript(std::string script)
 		}
 		else if (what == "key")
 		{
-			for (auto type : {EVENT_KEY_DOWN, EVENT_KEY_UP})
-			{
-				auto e = new KeyboardEvent(type);
-				e->keyboard().KeyCode = a;
-				fw().pushEvent(e);
-			}
+			press(a);
 		}
 		else if (what == "click")
 		{
@@ -433,6 +440,101 @@ class LeapStage : public FilmStage
 	}
 };
 
+// The battle screen, saying whether it is hidden
+class TurnView : public BattleView
+{
+  public:
+	using BattleView::BattleView;
+	bool hidden() const { return hideDisplay; }
+};
+
+// Plays turns with nobody at the controls and times them
+class TurnStage : public FilmStage
+{
+	using Clock = std::chrono::steady_clock;
+	sp<TurnView> battleView;
+	UString side;
+	int round = 0, frames = 0, hiddenFrames = 0, switches = 0;
+	bool wasHidden = false, filmed = false, clicked = false;
+	Clock::time_point turnStart, lastFrame;
+	uint64_t gameStart = 0;
+	double hiddenMs = 0, longest = 0;
+
+	static double ms(Clock::duration d)
+	{
+		return std::chrono::duration<double, std::milli>(d).count();
+	}
+	Stage &view() override { return *battleView; }
+	void eventOccurred(Event *e) override
+	{
+		// The popup about new enemies and the like is left to the message log
+		battleView->eventOccurred(e);
+	}
+	// A box on top stops the game: say so
+	void pause() override { printf("    something opened over the battle\n"); }
+	void step() override
+	{
+		auto &battle = *state->current_battle;
+		const auto now = Clock::now();
+		if (battle.currentActiveOrganisation.id != side)
+		{
+			if (!side.empty())
+			{
+				printf("  turn %d: %s took %.0f ms, %.1f game s, %d frames, hidden %.0f ms in %d "
+				       "frames, went hidden %d times, longest frame %.0f ms\n",
+				       (int)battle.currentTurn, side.c_str(), ms(now - turnStart),
+				       (double)(state->gameTime.getTicks() - gameStart) / TICKS_PER_SECOND, frames,
+				       hiddenMs, hiddenFrames, switches, longest);
+			}
+			side = battle.currentActiveOrganisation.id;
+			turnStart = lastFrame = now;
+			gameStart = state->gameTime.getTicks();
+			frames = hiddenFrames = switches = 0;
+			hiddenMs = longest = 0;
+			wasHidden = clicked = false;
+			if (side == state->getPlayer().id && ++round > atoi(getenv("TURNS") ? getenv("TURNS") : "8"))
+			{
+				fw().shutdownFramework();
+				return;
+			}
+		}
+		const double frameMs = ms(now - lastFrame);
+		lastFrame = now;
+		frames++;
+		longest = std::max(longest, frameMs);
+		if (battleView->hidden())
+		{
+			hiddenFrames++;
+			hiddenMs += frameMs;
+			switches += !wasHidden;
+			if (!filmed)
+			{
+				filmed = true;
+				shoot();
+			}
+		}
+		wasHidden = battleView->hidden();
+		if (battle.missionEndTimer > 0)
+		{
+			printf("  the battle is over\n");
+			fw().shutdownFramework();
+		}
+		else if (side == state->getPlayer().id && !clicked && frames > 5)
+		{
+			clicked = true;
+			press(SDLK_e);
+		}
+		else if (ms(now - turnStart) > 60000)
+		{
+			printf("  %s's turn doesn't end\n", side.c_str());
+			fw().shutdownFramework();
+		}
+	}
+
+  public:
+	TurnStage(sp<GameState> state) : FilmStage(state), battleView(mksp<TurnView>(state)) {}
+};
+
 class DogfightStage : public FilmStage
 {
 	sp<CityView> cityView;
@@ -516,7 +618,8 @@ sp<GameState> loadState()
 	return state;
 }
 
-sp<Stage> startLeap(sp<GameState> state)
+// A battle in a UFO, entered with a squad of up to the given number
+void startUfoBattle(sp<GameState> state, size_t squad, Battle::Mode mode)
 {
 	const char *kind = getenv("UFO_TYPE");
 	auto ufo = state->current_city->placeVehicle(
@@ -526,7 +629,7 @@ sp<Stage> startLeap(sp<GameState> state)
 	for (auto &a : state->agents)
 	{
 		if (a.second->type->role == AgentType::Role::Soldier &&
-		    a.second->owner == state->getPlayer() && agents.empty())
+		    a.second->owner == state->getPlayer() && agents.size() < squad)
 		{
 			agents.emplace_back(state.get(), a.first);
 		}
@@ -542,9 +645,14 @@ sp<Stage> startLeap(sp<GameState> state)
 	}
 	Battle::beginBattle(*state, false, state->getAliens(), agents, nullptr, craft,
 	                    {state.get(), ufo});
-	auto battle = state->current_battle;
-	battle->setMode(Battle::Mode::RealTime);
+	state->current_battle->setMode(mode);
 	Battle::enterBattle(*state);
+}
+
+sp<Stage> startLeap(sp<GameState> state)
+{
+	startUfoBattle(state, 1, Battle::Mode::RealTime);
+	auto battle = state->current_battle;
 	sp<BattleUnit> agent;
 	for (auto &u : battle->units)
 	{
@@ -604,6 +712,15 @@ int main(int argc, char **argv)
 		else if (what == "leap")
 		{
 			fw->run(startLeap(state));
+		}
+		else if (what == "turns")
+		{
+			if (getenv("SEED"))
+			{
+				state->rng.seed(atoi(getenv("SEED")));
+			}
+			startUfoBattle(state, 8, Battle::Mode::TurnBased);
+			fw->run(mksp<TurnStage>(state));
 		}
 		else
 		{

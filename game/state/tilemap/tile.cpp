@@ -96,11 +96,9 @@ bool Tile::getCanStand(bool large)
 {
 	if (large)
 	{
+		// It doesn't fit at the edge of the map, so it can't stand there
 		if (position.x < 1 || position.y < 1)
 		{
-			LogError(
-			    "Trying to get standing ability for a large unit when it can't fit! {0}, {1}, {2}",
-			    position.x, position.y, position.z);
 			return false;
 		}
 		if (canStand || map.getTile(position.x - 1, position.y, position.z)->canStand ||

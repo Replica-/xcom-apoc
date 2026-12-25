@@ -718,6 +718,7 @@ void BattleUnit::refreshUnitVision(GameState &state, bool forceBlind,
 		{
 			visibleEnemies.insert(vu);
 			battle.visibleEnemies[owner].insert(vu);
+			battle.noteEnemy(state, owner, *vu, vu->getVanillaSpeed());
 		}
 	}
 
@@ -2958,6 +2959,11 @@ void BattleUnit::updateGiveWay(GameState &state)
 				auto helper = BattleUnitTileHelper{tileObject->map, *this};
 				for (auto &newHeading : giveWayRequestData)
 				{
+					// Asked to kneel, but can't afford it: that's not a direction to go
+					if (newHeading.x == 0 && newHeading.y == 0)
+					{
+						continue;
+					}
 					for (int z = -1; z <= 1; z++)
 					{
 						if (z < 0 || z >= tileObject->map.size.z)
@@ -3700,6 +3706,7 @@ void BattleUnit::updateMovementNormal(GameState &state, unsigned int &moveTicksR
 		    current_movement_state != MovementState::Brainsuck)
 		{
 			playWalkSound(state);
+			makeNoise(state, getVanillaSpeed());
 		}
 	}
 }
@@ -3746,6 +3753,14 @@ void BattleUnit::updateMovementJumping(GameState &state, unsigned int &moveTicks
 		Vec3<float> targetVector = goalPosition - position;
 		Vec3<float> targetVectorXY = {targetVector.x, targetVector.y, 0.0f};
 		float distance = glm::length(targetVectorXY);
+		// Straight up or down has no direction to jump in, and would lose the unit's position
+		if (distance == 0.0f)
+		{
+			LogWarning("Unit {0} told to jump on the spot at {1}", id, position);
+			setPosition(state, goalPosition, true);
+			getNewGoal(state);
+			return;
+		}
 		float velocityXY;
 		float velocityZ;
 		calculateVelocityForJump(distance, position.z - goalPosition.z, velocityXY, velocityZ,
@@ -4355,6 +4370,7 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 	if (weaponFired)
 	{
 		alertToGunfire(state);
+		makeNoise(state, 0);
 	}
 
 	// Cancel firing (unless zerking):
@@ -5396,6 +5412,52 @@ void BattleUnit::alertToGunfire(GameState &state)
 	}
 }
 
+int BattleUnit::getVanillaSpeed() const
+{
+	switch (current_movement_state)
+	{
+		case MovementState::None:
+			return 0;
+		case MovementState::Running:
+			return agent->modified_stats.getMovementSpeed();
+		default:
+			return agent->modified_stats.getMovementSpeed() / 2;
+	}
+}
+
+void BattleUnit::makeNoise(GameState &state, int speed)
+{
+	auto &battle = *state.current_battle;
+	if (!tileObject)
+	{
+		return;
+	}
+	const StateRef<BattleUnit> self = {&state, id};
+	const Vec3<int> tile = position;
+	const int block = battle.getLosBlockID(tile.x, tile.y, tile.z);
+	std::set<StateRef<Organisation>> told;
+	for (auto &pair : battle.units)
+	{
+		auto &u = *pair.second;
+		if (u.owner == owner || !u.tileObject || told.count(u.owner))
+		{
+			continue;
+		}
+		GunfireListener listener;
+		listener.conscious = u.isConscious();
+		listener.knowsShooter = battle.visibleUnits[u.owner].count(self) > 0;
+		listener.tile = u.position;
+		listener.spitter = u.agent->type.id == "AGENTTYPE_SPITTER";
+		if (canHear(listener, tile) &&
+		    battle.isBlockInEarshot(
+		        block, battle.getLosBlockID(listener.tile.x, listener.tile.y, listener.tile.z)))
+		{
+			battle.noteEnemy(state, u.owner, *this, speed);
+			told.insert(u.owner);
+		}
+	}
+}
+
 void BattleUnit::notifyHit(Vec3<int> position) { aiList.notifyHit(position); }
 
 void BattleUnit::tryToRiseUp(GameState &state)
@@ -5611,6 +5673,10 @@ void BattleUnit::markUnVisible(GameState &state)
 { // Remove from list of visible units
 	StateRef<BattleUnit> srThis = {&state, id};
 	for (auto &units : state.current_battle->fadingSightings)
+	{
+		units.second.erase(srThis);
+	}
+	for (auto &units : state.current_battle->knownEnemies)
 	{
 		units.second.erase(srThis);
 	}

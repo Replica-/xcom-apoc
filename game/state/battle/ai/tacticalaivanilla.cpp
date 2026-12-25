@@ -129,6 +129,8 @@ std::tuple<std::list<StateRef<BattleUnit>>, sp<AIMovement>>
 TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 {
 	static float SQUAD_RANGE = 10.0f;
+	// 250 of the original's ticks, what it adds to the time an order should take (0x98171)
+	static const uint64_t PURSUIT_INTERVAL = 250 * TICKS_MULTIPLIER;
 
 	auto result = mksp<AIMovement>();
 	std::list<StateRef<BattleUnit>> units = {};
@@ -171,9 +173,32 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 	int maxIterations = 50;
 	int iterationCount = 0;
 
+	// A squad whose side sees or remembers an enemy goes after it. The original scores eleven
+	// tactics with a trained model (TACP.EXE 0x93c70, TACDATA/BRAIN0.DAT); with a known enemy about
+	// 95 in 100 of its choices are one of the six that go for it
+	int knownBlock = -1;
+	if (u.getAIType() != AIType::Civilian && randBoundsExclusive(state.rng, 0, 100) < 95)
+	{
+		knownBlock = state.current_battle->getKnownEnemyBlock(state, u);
+		const auto now = state.gameTime.getTicks();
+		auto last = pursuits.find(u.id);
+		// Don't send it to the same place over and over, if it can't get there
+		if (knownBlock != -1 && last != pursuits.end() && last->second.first == knownBlock &&
+		    now < last->second.second + PURSUIT_INTERVAL)
+		{
+			knownBlock = -1;
+		}
+		if (knownBlock != -1)
+		{
+			pursuits[u.id] = {knownBlock, now};
+		}
+	}
+
 	while (iterationCount++ < maxIterations)
 	{
-		auto lbID = pickRandom(state.rng, state.current_battle->losBlockRandomizer);
+		const bool pursue = iterationCount == 1 && knownBlock != -1;
+		auto lbID = pursue ? knownBlock
+		                   : pickRandom(state.rng, state.current_battle->losBlockRandomizer);
 
 		// Make sure every unit can go there
 		bool unavailable = false;

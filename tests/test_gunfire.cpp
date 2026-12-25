@@ -1,5 +1,6 @@
 // The original's reaction to gunfire (TACP.EXE 0x9e960) and its 8-way facing (0x4f190), against
 // cases its own code produced in an emulator (tools/re/gunfire_golden.py)
+#include "game/state/battle/enemymemory.h"
 #include "game/state/battle/gunfire.h"
 #include <cstdio>
 
@@ -23,6 +24,7 @@ int main()
 {
 	int failures = 0;
 	int n = 0;
+	int heardFailures = 0;
 	for (auto &c : CASES)
 	{
 		GunfireListener l;
@@ -50,7 +52,26 @@ int main()
 				       from, to, c.facing, c.fromHeight, c.toHeight);
 			}
 		}
+		// The shooter is in block 5, with links to 6 and 7, and goes at speed 9
+		const auto &heard = HEARD[n];
+		const bool hears = canHear(l, shooter) && heard[0] <= 7;
+		if ((hears ? 0 : -1) != heard[1] || (hears ? 9 : -1) != heard[2])
+		{
+			if (heardFailures++ < 10)
+			{
+				printf("case %d: %s, the original notes %d %d\n", n, hears ? "heard" : "not heard",
+				       heard[1], heard[2]);
+			}
+		}
 		n++;
+	}
+	// 0x9b485: standing, an enemy is forgotten after 834 ticks; at speed 10 after 250
+	const bool memory = remembersEnemy(833, 0) && !remembersEnemy(834, 0) &&
+	                    remembersEnemy(833, 3) && remembersEnemy(249, 10) &&
+	                    !remembersEnemy(250, 10);
+	if (!memory)
+	{
+		printf("an enemy isn't remembered for the right time\n");
 	}
 	int facingFailures = 0;
 	for (int y = -12; y <= 12; y++)
@@ -65,6 +86,6 @@ int main()
 			}
 		}
 	}
-	printf("%d cases, %d differ; 625 facings, %d differ\n", n, failures, facingFailures);
-	return failures || facingFailures ? 1 : 0;
+	printf("%d cases, %d differ, %d heard otherwise; 625 facings, %d differ\n", n, failures, heardFailures, facingFailures);
+	return failures || heardFailures || !memory || facingFailures ? 1 : 0;
 }

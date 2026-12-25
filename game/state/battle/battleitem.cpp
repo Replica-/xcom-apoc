@@ -17,6 +17,7 @@
 #include "game/state/tilemap/tileobject_shadow.h"
 #include <cmath>
 #include <glm/glm.hpp>
+#include <set>
 
 namespace OpenApoc
 {
@@ -220,6 +221,17 @@ void BattleItem::update(GameState &state, unsigned int ticks)
 	// FIXME: Collide with units but not with us
 	bool collision = false;
 	auto c = checkItemCollision(previousPosition, newPosition);
+	if (c && c.obj->getType() == TileObject::Type::Unit && bounced)
+	{
+		// Nothing rests on a unit: it slides off and lands on what is under it
+		static const std::set<TileObject::Type> mapParts = {
+		    TileObject::Type::Ground, TileObject::Type::LeftWall, TileObject::Type::RightWall,
+		    TileObject::Type::Feature};
+		newPosition.x = previousPosition.x;
+		newPosition.y = previousPosition.y;
+		velocity.x = velocity.y = 0.0f;
+		c = tileObject->map.findCollision(previousPosition, newPosition, mapParts);
+	}
 	if (c)
 	{
 		collision = true;
@@ -296,7 +308,16 @@ void BattleItem::update(GameState &state, unsigned int ticks)
 
 	if (collision)
 	{
-		if (findSupport())
+		// What supports items can be solid a little above the height it is said to have, so an item
+		// that can't get any lower has landed too
+		const bool blocked = c && newPosition == previousPosition;
+		const bool supportHere = !!tileObject->getOwningTile()->getItemSupportingObject();
+		if (blocked && !supportHere && position.z >= 1.0f)
+		{
+			// It lies on something that sticks out of the tile below: land there next
+			setPosition({position.x, position.y, std::floor(position.z) - 0.01f});
+		}
+		else if ((blocked && supportHere) || findSupport())
 		{
 			getSupport();
 			auto tile = tileObject->getOwningTile();

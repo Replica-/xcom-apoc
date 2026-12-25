@@ -25,13 +25,19 @@ struct GunfireListener
 	bool spitter = false;
 };
 
+// Whether the listener is one that can hear a shot, or a step (0x9ec00), from there. To learn where
+// it came from it must also be in the same line of sight block or one linked to it.
+inline bool canHear(const GunfireListener &listener, Vec3<int> from)
+{
+	const Vec3<int> d = from - listener.tile;
+	return !listener.spitter && listener.conscious && listener.otherSide &&
+	       !listener.knowsShooter && d.x * d.x + d.y * d.y + d.z * d.z < 100;
+}
+
 // Whether the listener turns, leaving aside the eye line, which the caller checks
 inline bool turnsToGunfire(const GunfireListener &listener, Vec3<int> shooterTile)
 {
-	const Vec3<int> d = shooterTile - listener.tile;
-	return !listener.spitter && listener.conscious && listener.otherSide &&
-	       !listener.knowsShooter && d.x * d.x + d.y * d.y + d.z * d.z < 100 &&
-	       listener.playerUnit && listener.atRest;
+	return canHear(listener, shooterTile) && listener.playerUnit && listener.atRest;
 }
 
 // The one of 8 facings from 'from' to 'to' (TACP.EXE 0x4f190): 0 is north (towards -y), then

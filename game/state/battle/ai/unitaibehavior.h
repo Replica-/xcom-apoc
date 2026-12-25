@@ -103,6 +103,11 @@ class UnitAIBehavior : public UnitAI
 	// Searches for the unit's spot and stores it on the unit
 	static void findSpot(GameState &state, BattleUnit &u, const sp<BattleUnit> &target,
 	                     bool holding);
+	// The run for cover a unit makes when it reacts in turn-based play (0xbd3e0, 0xbd540), or
+	// nothing: an evasive unit when it can afford the way to its spot, a normal one when it also
+	// can't fire (status says which hands could) or can't afford both, an aggressive one never
+	static sp<AIMovement> reactionCover(GameState &state, BattleUnit &u,
+	                                    const sp<BattleUnit> &target, WeaponStatus status);
 	// Whether an evasive (or normal) unit should fall back to its spot (0x691b0): the target
 	// is far enough compared with the spot, or there is none
 	static bool shouldFallBack(GameState &state, BattleUnit &u, const sp<BattleUnit> &target);

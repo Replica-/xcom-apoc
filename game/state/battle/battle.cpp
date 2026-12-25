@@ -2243,6 +2243,61 @@ void Battle::updateSightings(GameState &state)
 	}
 }
 
+void Battle::noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
+                       int speed)
+{
+	if (side == enemy.owner ||
+	    side->isRelatedTo(enemy.owner) != Organisation::Relation::Hostile ||
+	    enemy.owner == state.getCivilian())
+	{
+		return;
+	}
+	const Vec3<int> tile = enemy.position;
+	knownEnemies[side][{&state, enemy.id}] = {state.gameTime.getTicks(),
+	                                          getLosBlockID(tile.x, tile.y, tile.z), speed};
+}
+
+bool Battle::isBlockInEarshot(int from, int to) const
+{
+	return from == to || linkAvailable[from + to * losBlocks.size()];
+}
+
+int Battle::getKnownEnemyBlock(GameState &state, const BattleUnit &unit)
+{
+	const auto now = state.gameTime.getTicks();
+	auto &known = knownEnemies[unit.owner];
+	for (auto &enemy : visibleEnemies[unit.owner])
+	{
+		if (enemy->tileObject && enemy->isConscious())
+		{
+			noteEnemy(state, unit.owner, *enemy, enemy->getVanillaSpeed());
+		}
+	}
+	const Vec3<int> tile = unit.position;
+	const int ownBlock = getLosBlockID(tile.x, tile.y, tile.z);
+	const auto &centers = blockCenterPos.at(unit.getType());
+	int nearest = -1;
+	float nearestDistance = 0.0f;
+	for (auto it = known.begin(); it != known.end();)
+	{
+		if (!remembersEnemy((int64_t)(now - it->second.ticks) / TICKS_MULTIPLIER,
+		                    it->second.speed))
+		{
+			it = known.erase(it);
+			continue;
+		}
+		const int block = it->second.block;
+		const float distance = glm::distance(Vec3<float>(centers[block]), unit.position);
+		if (block != ownBlock && (nearest == -1 || distance < nearestDistance))
+		{
+			nearest = block;
+			nearestDistance = distance;
+		}
+		++it;
+	}
+	return nearest;
+}
+
 bool Battle::isQuiet() const
 {
 	// TACP.EXE 0xbcc40: a turn is over when no projectile, explosion or thrown item is left and no

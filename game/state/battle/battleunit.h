@@ -735,6 +735,11 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// The units around that haven't spotted this one turn to face it as it fires, as in the
 	// original (TACP.EXE 0x9e960)
 	void alertToGunfire(GameState &state);
+	// Lets the enemies in earshot know where this unit is (TACP.EXE 0x9e960 and 0x9ec00)
+	void makeNoise(GameState &state, int speed);
+	// How fast the unit is going as the original counts it (+0xf8): its speed when running, half of
+	// it when walking, 0 when it stands
+	int getVanillaSpeed() const;
 	// Called to notify unit he's hit
 	void notifyHit(Vec3<int> position);
 

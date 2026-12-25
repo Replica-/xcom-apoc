@@ -1,11 +1,13 @@
 #include "game/state/battle/ai/unitaidefault.h"
 #include "game/state/battle/ai/aidecision.h"
 #include "game/state/battle/ai/aitype.h"
+#include "game/state/battle/ai/unitaibehavior.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/battle/damage.h"
 #include "game/state/shared/aequipment.h"
 #include "game/state/tilemap/tileobject_battleunit.h"
+#include <climits>
 #include <glm/glm.hpp>
 
 namespace OpenApoc
@@ -63,6 +65,31 @@ std::tuple<AIDecision, bool> UnitAIDefault::think(GameState &state, BattleUnit &
 		movement->type = AIMovement::Type::Turn;
 		movement->targetLocation = attackerPosition;
 		ticksAutoTurnAvailable = state.gameTime.getTicks() + AUTO_TURN_COOLDOWN;
+	}
+
+	// Reacting in turn-based play, a unit may run for cover (TACP.EXE 0xbd3e0). It has to see the
+	// one it reacts to; otherwise it only turns
+	if (!realTime && u.focusUnit && u.focusUnit->isConscious() && u.missions.empty() &&
+	    !u.isAttacking() && u.visibleEnemies.count(u.focusUnit) > 0)
+	{
+		const bool holdsFire =
+		    u.fire_permission_mode == BattleUnit::FirePermissionMode::CeaseFire ||
+		    u.behavior_mode == BattleUnit::BehaviorMode::Evasive;
+		movement = UnitAIBehavior::reactionCover(
+		    state, u, u.focusUnit,
+		    holdsFire ? WeaponStatus::NotFiring : u.canAttackUnit(state, u.focusUnit));
+		if (movement)
+		{
+			// A reaction is one action: it doesn't get to think again once it's there
+			auto &reacting = state.current_battle->interruptUnits;
+			auto it = reacting.find({&state, u.id});
+			if (it != reacting.end())
+			{
+				it->second = INT_MAX;
+			}
+			attackerPosition = NONE;
+			return std::make_tuple(AIDecision(nullptr, movement), true);
+		}
 	}
 
 	// Autoattack or turn towards enemy

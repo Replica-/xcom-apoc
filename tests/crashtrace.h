@@ -11,6 +11,9 @@
 #endif
 #include <cstdio>
 #include <windows.h>
+// Names tests use themselves
+#undef near
+#undef far
 
 inline LONG WINAPI printCrash(EXCEPTION_POINTERS *info)
 {

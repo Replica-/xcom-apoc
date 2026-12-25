@@ -334,15 +334,19 @@ void Framework::run(sp<Stage> initialStage)
 			std::this_thread::sleep_for(time_to_sleep);
 			continue;
 		}
+		// Make up for a few late frames only: after a longer stop (loading, a hidden computer turn)
+		// the game would rush through what comes next
+		if (frame_time_now > expected_frame_time + 3 * target_frame_duration)
+		{
+			if (!frame_time_limited_warning_shown)
+			{
+				frame_time_limited_warning_shown = true;
+				LogWarning("Over 3 frames behind - likely vsync limited?");
+			}
+			expected_frame_time = frame_time_now;
+		}
 		expected_frame_time += target_frame_duration;
 		frame++;
-
-		if (!frame_time_limited_warning_shown &&
-		    frame_time_now > expected_frame_time + 5 * target_frame_duration)
-		{
-			frame_time_limited_warning_shown = true;
-			LogWarning("Over 5 frames behind - likely vsync limited?");
-		}
 
 		processEvents();
 
