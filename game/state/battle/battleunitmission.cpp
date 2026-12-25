@@ -2208,9 +2208,19 @@ void BattleUnitMission::setPathTo(GameState &state, BattleUnit &u, Vec3<int> tar
 
 		// Search the whole map: with a step limit, or going by line of sight blocks, a unit could
 		// stop short of a tile that has a long way round, or take a far longer route (#1327, #1023)
-		auto path = state.current_battle->findShortestPath(
-		    u.goalPosition, target, BattleUnitTileHelper{map, u}, approachOnly, demandGiveWay,
-		    !blockedByMovingUnit, map.size.x * map.size.y * map.size.z, true);
+		std::list<Vec3<int>> path;
+		if (avoidDanger)
+		{
+			path = state.current_battle->findSafePath(state, u, u.goalPosition, target,
+			                                          approachOnly, demandGiveWay,
+			                                          !blockedByMovingUnit);
+		}
+		if (path.empty())
+		{
+			path = state.current_battle->findShortestPath(
+			    u.goalPosition, target, BattleUnitTileHelper{map, u}, approachOnly, demandGiveWay,
+			    !blockedByMovingUnit, map.size.x * map.size.y * map.size.z, true);
+		}
 
 		// Cancel movement if the closest path ends at the current position
 		if (path.size() == 1 && path.back() == Vec3<int>{u.position})

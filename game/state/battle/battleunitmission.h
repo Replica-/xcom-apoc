@@ -174,6 +174,8 @@ class BattleUnitMission
 	int facingDelta = 0;
 	int giveWayAttemptsRemaining = 0;
 	bool allowRunningAway = false;
+	// Go round what is dangerous to the unit's side. Not saved: a path once found is
+	bool avoidDanger = false;
 	std::list<Vec3<int>> currentPlannedPath;
 	int maxIterations = 0;
 	// Unit will follow its path exactly without trying to skip nodes

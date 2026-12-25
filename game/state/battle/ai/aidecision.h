@@ -103,6 +103,8 @@ class AIMovement
 	// Preferred kneeling state (not used for Stop or Turn)
 	// (init in constructor since it's undefined here)
 	KneelingMode kneelingMode;
+	// Go round what is dangerous to the unit's side (only for Patrol)
+	bool avoidDanger = false;
 	// Whether movement is only useful to achieve the action
 	// Means, if action is finished, movement is finished too
 	bool subordinate = false;

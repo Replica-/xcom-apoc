@@ -43,6 +43,7 @@
 #include "library/strings_format.h"
 #include "library/xorshift.h"
 #include <algorithm>
+#include <climits>
 #include <glm/glm.hpp>
 #include <limits>
 
@@ -2244,7 +2245,7 @@ void Battle::updateSightings(GameState &state)
 }
 
 void Battle::noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
-                       int speed)
+                       int speed, bool seen)
 {
 	if (side == enemy.owner ||
 	    side->isRelatedTo(enemy.owner) != Organisation::Relation::Hostile ||
@@ -2254,7 +2255,8 @@ void Battle::noteEnemy(GameState &state, StateRef<Organisation> side, const Batt
 	}
 	const Vec3<int> tile = enemy.position;
 	knownEnemies[side][{&state, enemy.id}] = {state.gameTime.getTicks(),
-	                                          getLosBlockID(tile.x, tile.y, tile.z), speed};
+	                                          getLosBlockID(tile.x, tile.y, tile.z), speed,
+	                                          seen && enemy.canFly()};
 }
 
 bool Battle::isBlockInEarshot(int from, int to) const
@@ -2262,38 +2264,248 @@ bool Battle::isBlockInEarshot(int from, int to) const
 	return from == to || linkAvailable[from + to * losBlocks.size()];
 }
 
-int Battle::getKnownEnemyBlock(GameState &state, const BattleUnit &unit)
+void Battle::updateKnownEnemies(GameState &state, StateRef<Organisation> side)
 {
 	const auto now = state.gameTime.getTicks();
-	auto &known = knownEnemies[unit.owner];
-	for (auto &enemy : visibleEnemies[unit.owner])
+	for (auto &enemy : visibleEnemies[side])
 	{
 		if (enemy->tileObject && enemy->isConscious())
 		{
-			noteEnemy(state, unit.owner, *enemy, enemy->getVanillaSpeed());
+			noteEnemy(state, side, *enemy, enemy->getVanillaSpeed(), true);
 		}
 	}
-	const Vec3<int> tile = unit.position;
-	const int ownBlock = getLosBlockID(tile.x, tile.y, tile.z);
-	const auto &centers = blockCenterPos.at(unit.getType());
-	int nearest = -1;
-	float nearestDistance = 0.0f;
+	auto &known = knownEnemies[side];
 	for (auto it = known.begin(); it != known.end();)
 	{
 		if (!remembersEnemy((int64_t)(now - it->second.ticks) / TICKS_MULTIPLIER,
 		                    it->second.speed))
 		{
 			it = known.erase(it);
-			continue;
 		}
-		const int block = it->second.block;
+		else
+		{
+			++it;
+		}
+	}
+}
+
+BlockLinks Battle::getBlockLinks(BattleUnitType type) const
+{
+	const size_t count = losBlocks.size();
+	BlockLinks links(count);
+	auto &costs = linkCost.at(type);
+	auto &walking = linkCost.at(BattleUnitType::SmallWalker);
+	auto &flying = linkCost.at(BattleUnitType::SmallFlyer);
+	for (size_t i = 0; i < count; i++)
+	{
+		for (size_t j = 0; j < count; j++)
+		{
+			const size_t link = i + j * count;
+			// The original has a link where some unit can go, and gives it cost 0 for the kind that
+			// can't
+			if (i == j || !linkAvailable[link] || (walking[link] < 0 && flying[link] < 0))
+			{
+				continue;
+			}
+			// Its costs are twice OpenApoc's, and at least what the distance takes (0xb5a06)
+			const int cost = costs[link] < 0
+			                     ? 0
+			                     : std::max(2 * costs[link],
+			                                4 * blockDistance(losBlocks[i]->centre,
+			                                                  losBlocks[j]->centre));
+			links[i].push_back({(int)j, cost});
+		}
+	}
+	return links;
+}
+
+std::vector<Vec3<int>> Battle::getBlockCentres() const
+{
+	std::vector<Vec3<int>> centres;
+	for (auto &block : losBlocks)
+	{
+		centres.push_back(block->centre);
+	}
+	return centres;
+}
+
+const std::vector<int> &Battle::getDanger(GameState &state, StateRef<Organisation> side)
+{
+	const auto now = state.gameTime.getTicks();
+	auto &map = dangerMaps[side];
+	// The original goes on to the next unit each tick, so a side's map comes round about this often
+	if (!map.second.empty() && now >= map.first && now < map.first + TICKS_PER_SECOND)
+	{
+		return map.second;
+	}
+	updateKnownEnemies(state, side);
+	map.first = now;
+	map.second.assign(losBlocks.size(), 0);
+	const auto walking = getBlockLinks(BattleUnitType::SmallWalker);
+	const auto flying = getBlockLinks(BattleUnitType::SmallFlyer);
+	auto seesBlock = [this](int from, int to)
+	{
+		auto &a = *losBlocks[from];
+		auto &b = *losBlocks[to];
+		const Vec3<int> last{1, 1, 1};
+		const Vec3<float> middle{0.5f, 0.5f, 0.5f};
+		return blocksLineUp(a.start, a.end - last, a.centre, b.start, b.end - last, b.centre) &&
+		       this->map->hasTileLine(Vec3<float>(a.centre) + middle,
+		                              Vec3<float>(b.centre) + middle);
+	};
+	// Where a unit is now, even if the side only remembers it: the original does the same
+	auto blockOf = [this](const BattleUnit &u)
+	{
+		const Vec3<int> tile = u.position;
+		return getLosBlockID(tile.x, tile.y, tile.z);
+	};
+	for (auto &known : knownEnemies[side])
+	{
+		auto &enemy = *known.first;
+		if (enemy.tileObject && !enemy.isDead() && !enemy.retreated)
+		{
+			spreadDanger(map.second, known.second.flies ? flying : walking, blockOf(enemy),
+			             dangerReach((int64_t)(now - known.second.ticks) / TICKS_MULTIPLIER,
+			                         known.second.speed),
+			             ENEMY_DANGER, seesBlock);
+		}
+	}
+	for (auto &entry : units)
+	{
+		auto &u = *entry.second;
+		if (u.owner == side && u.tileObject && u.isConscious() && !u.retreated &&
+		    UnitAIPsi::heldWeapons(u) > 0)
+		{
+			spreadDanger(map.second, walking, blockOf(u), 0, FRIEND_DANGER, seesBlock);
+		}
+	}
+	return map.second;
+}
+
+int Battle::getSafestBlock(GameState &state, const BattleUnit &unit)
+{
+	// TACP.EXE 0x986b2: any of the blocks with the least danger, the safe ones all alike. Up to 20
+	// tries at one there is a way to
+	const auto &danger = getDanger(state, unit.owner);
+	const auto links = getBlockLinks(unit.getType());
+	const auto centres = getBlockCentres();
+	const auto &available = blockAvailable.at(unit.getType());
+	const Vec3<int> tile = unit.position;
+	const int from = getLosBlockID(tile.x, tile.y, tile.z);
+	std::vector<int> left;
+	for (size_t i = 0; i < losBlocks.size(); i++)
+	{
+		if (available[i])
+		{
+			left.push_back((int)i);
+		}
+	}
+	for (int attempt = 0; attempt < 20 && !left.empty(); attempt++)
+	{
+		int least = INT_MAX;
+		std::vector<size_t> best;
+		for (size_t i = 0; i < left.size(); i++)
+		{
+			const int here = std::max(0, danger[left[i]]);
+			if (here < least)
+			{
+				least = here;
+				best.clear();
+			}
+			if (here == least)
+			{
+				best.push_back(i);
+			}
+		}
+		const size_t pick = pickRandom(state.rng, best);
+		const int block = left[pick];
+		bool arrives = false;
+		if (block != from)
+		{
+			findSafeBlockRoute(links, centres, danger, from, block, arrives);
+		}
+		if (arrives)
+		{
+			return block;
+		}
+		left.erase(left.begin() + pick);
+	}
+	return -1;
+}
+
+std::list<Vec3<int>> Battle::findSafePath(GameState &state, BattleUnit &unit, Vec3<int> origin,
+                                          Vec3<int> target, bool approachOnly,
+                                          bool ignoreStaticUnits, bool ignoreMovingUnits)
+{
+	const auto &danger = getDanger(state, unit.owner);
+	const int from = getLosBlockID(origin.x, origin.y, origin.z);
+	const int to = getLosBlockID(target.x, target.y, target.z);
+	if (from == to ||
+	    std::none_of(danger.begin(), danger.end(), [](int d) { return d >= 8; }))
+	{
+		return {};
+	}
+	bool arrives = false;
+	auto route = findSafeBlockRoute(getBlockLinks(unit.getType()), getBlockCentres(), danger, from,
+	                                to, arrives);
+	if (!arrives || route.size() < 2)
+	{
+		return {};
+	}
+	// The last leg goes to the target itself
+	route.pop_back();
+	const BattleUnitTileHelper helper{*map, unit};
+	std::list<Vec3<int>> path = {origin};
+	auto limit = [&](Vec3<int> goal)
+	{ return (unsigned)(helper.getDistance(path.back(), goal) * 2.0f) + 200; };
+	auto addLeg = [&](std::list<Vec3<int>> leg)
+	{
+		if (!leg.empty() && leg.front() == path.back())
+		{
+			leg.pop_front();
+		}
+		path.splice(path.end(), leg);
+	};
+	for (const int id : route)
+	{
+		auto &block = *losBlocks[id];
+		addLeg(map->findShortestPath(path.back(), block.start, block.end, limit(block.centre),
+		                             helper, false, ignoreStaticUnits, ignoreMovingUnits));
+		const auto at = path.back();
+		if (getLosBlockID(at.x, at.y, at.z) != id)
+		{
+			return {};
+		}
+	}
+	const auto before = path.back();
+	addLeg(map->findShortestPath(before, target, limit(target), helper, approachOnly,
+	                             ignoreStaticUnits, ignoreMovingUnits));
+	const auto gap = path.back() - target;
+	if (std::max({std::abs(gap.x), std::abs(gap.y), std::abs(gap.z)}) > (approachOnly ? 1 : 0))
+	{
+		return {};
+	}
+	return path;
+}
+
+int Battle::getKnownEnemyBlock(GameState &state, const BattleUnit &unit)
+{
+	updateKnownEnemies(state, unit.owner);
+	auto &known = knownEnemies[unit.owner];
+	const Vec3<int> tile = unit.position;
+	const int ownBlock = getLosBlockID(tile.x, tile.y, tile.z);
+	const auto &centers = blockCenterPos.at(unit.getType());
+	int nearest = -1;
+	float nearestDistance = 0.0f;
+	for (auto &entry : known)
+	{
+		const int block = entry.second.block;
 		const float distance = glm::distance(Vec3<float>(centers[block]), unit.position);
 		if (block != ownBlock && (nearest == -1 || distance < nearestDistance))
 		{
 			nearest = block;
 			nearestDistance = distance;
 		}
-		++it;
 	}
 	return nearest;
 }

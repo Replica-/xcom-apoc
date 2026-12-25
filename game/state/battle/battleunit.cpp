@@ -718,7 +718,7 @@ void BattleUnit::refreshUnitVision(GameState &state, bool forceBlind,
 		{
 			visibleEnemies.insert(vu);
 			battle.visibleEnemies[owner].insert(vu);
-			battle.noteEnemy(state, owner, *vu, vu->getVanillaSpeed());
+			battle.noteEnemy(state, owner, *vu, vu->getVanillaSpeed(), true);
 		}
 	}
 
@@ -5206,7 +5206,8 @@ void BattleUnit::executeGroupAIDecision(GameState &state, AIDecision &decision,
 					u->setKneelingMode(decision.movement->kneelingMode);
 					u->setMovementMode(decision.movement->movementMode);
 				}
-				state.current_battle->groupMove(state, units, decision.movement->targetLocation);
+				state.current_battle->groupMove(state, units, decision.movement->targetLocation, 0,
+				                                false, false, decision.movement->avoidDanger);
 				break;
 			default:
 				for (auto &u : units)
@@ -5333,11 +5334,15 @@ void BattleUnit::executeAIMovement(GameState &state, AIMovement &movement)
 		case AIMovement::Type::TakeCover:
 		case AIMovement::Type::Patrol:
 		case AIMovement::Type::Pursue:
-			if (setMission(state, BattleUnitMission::gotoLocation(*this, movement.targetLocation)))
+		{
+			auto mission = BattleUnitMission::gotoLocation(*this, movement.targetLocation);
+			mission->avoidDanger = movement.avoidDanger;
+			if (setMission(state, mission))
 			{
 				aiList.reportExecuted(movement);
 			}
 			break;
+		}
 		case AIMovement::Type::Retreat:
 			if (setMission(state, BattleUnitMission::gotoLocation(*this, movement.targetLocation, 0,
 			                                                      true, true, 1, true)))
@@ -5452,7 +5457,7 @@ void BattleUnit::makeNoise(GameState &state, int speed)
 		    battle.isBlockInEarshot(
 		        block, battle.getLosBlockID(listener.tile.x, listener.tile.y, listener.tile.z)))
 		{
-			battle.noteEnemy(state, u.owner, *this, speed);
+			battle.noteEnemy(state, u.owner, *this, speed, false);
 			told.insert(u.owner);
 		}
 	}

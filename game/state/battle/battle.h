@@ -3,6 +3,7 @@
 #include "game/state/battle/ai/tacticalai.h"
 #include "game/state/battle/ai/unitaipsi.h"
 #include "game/state/battle/battleforces.h"
+#include "game/state/battle/dangermap.h"
 #include "game/state/battle/enemymemory.h"
 #include "game/state/city/base.h"
 #include "game/state/gametime.h"
@@ -259,7 +260,7 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// Move a group of units in formation
 	void groupMove(GameState &state, std::list<StateRef<BattleUnit>> &selectedUnits,
 	               Vec3<int> targetLocation, int facingDelta = 0, bool demandGiveWay = false,
-	               bool useTeleporter = false);
+	               bool useTeleporter = false, bool avoidDanger = false);
 
 	int getLosBlockID(int x, int y, int z) const;
 	bool getVisible(StateRef<Organisation> org, int x, int y, int z) const;
@@ -454,12 +455,30 @@ class Battle : public std::enable_shared_from_this<Battle>
 	std::map<StateRef<Organisation>, std::map<StateRef<BattleUnit>, KnownEnemy>> knownEnemies;
 	// Notes where an enemy of the side is
 	void noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
-	               int speed);
+	               int speed, bool seen);
+	// Forgets what's too old, and takes in the enemies the side sees now
+	void updateKnownEnemies(GameState &state, StateRef<Organisation> side);
 	// The block of the nearest enemy the unit's side sees or remembers, leaving out the unit's own
 	// block. -1 if there is none
 	int getKnownEnemyBlock(GameState &state, const BattleUnit &unit);
 	// Whether sound carries from one line of sight block to another: the same or a linked one
 	bool isBlockInEarshot(int from, int to) const;
+
+	// How dangerous each line of sight block is to a side, by the enemies it knows of and its own
+	// armed units (dangermap.h), found again once a second. Not saved
+	std::map<StateRef<Organisation>, std::pair<uint64_t, std::vector<int>>> dangerMaps;
+	const std::vector<int> &getDanger(GameState &state, StateRef<Organisation> side);
+	// The ways between the blocks for a kind of unit, with the original's costs
+	BlockLinks getBlockLinks(BattleUnitType type) const;
+	// The tile that stands for each block in the original
+	std::vector<Vec3<int>> getBlockCentres() const;
+	// One of the blocks least dangerous to the unit's side that it can get to. -1 if there is none
+	int getSafestBlock(GameState &state, const BattleUnit &unit);
+	// A path that goes round the blocks that are dangerous to the unit's side. Empty if there is no
+	// need of one, or none was found
+	std::list<Vec3<int>> findSafePath(GameState &state, BattleUnit &unit, Vec3<int> origin,
+	                                  Vec3<int> target, bool approachOnly, bool ignoreStaticUnits,
+	                                  bool ignoreMovingUnits);
 
 	// The map parts whose update() has something to do, a few of the thousands of a map. Found again
 	// when BattleMapPart::changes has moved on

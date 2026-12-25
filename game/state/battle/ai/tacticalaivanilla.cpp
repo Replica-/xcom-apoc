@@ -177,9 +177,15 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 	// tactics with a trained model (TACP.EXE 0x93c70, TACDATA/BRAIN0.DAT); with a known enemy about
 	// 95 in 100 of its choices are one of the six that go for it
 	int knownBlock = -1;
-	if (u.getAIType() != AIType::Civilian && randBoundsExclusive(state.rng, 0, 100) < 95)
+	int safeBlock = -1;
+	if (u.getAIType() != AIType::Civilian)
 	{
 		knownBlock = state.current_battle->getKnownEnemyBlock(state, u);
+		const bool enemyKnown = knownBlock != -1;
+		if (randBoundsExclusive(state.rng, 0, 100) >= 95)
+		{
+			knownBlock = -1;
+		}
 		const auto now = state.gameTime.getTicks();
 		auto last = pursuits.find(u.id);
 		// Don't send it to the same place over and over, if it can't get there
@@ -191,6 +197,19 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 		if (knownBlock != -1)
 		{
 			pursuits[u.id] = {knownBlock, now};
+			// Of the six tactics three keep clear of danger on the way (2, 4 and 6), and are taken
+			// 37 times in 100; the others go straight there
+			result->avoidDanger = randBoundsExclusive(state.rng, 0, 100) < 37;
+		}
+		else
+		{
+			// Going elsewhere they always keep clear of it. The place is one of the safest there
+			// are (tactic 8) or one to look at (1); how often each comes from the model too
+			result->avoidDanger = true;
+			if (randBoundsExclusive(state.rng, 0, 100) < (enemyKnown ? 80 : 24))
+			{
+				safeBlock = state.current_battle->getSafestBlock(state, u);
+			}
 		}
 	}
 
@@ -198,7 +217,9 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 	{
 		const bool pursue = iterationCount == 1 && knownBlock != -1;
 		auto lbID = pursue ? knownBlock
-		                   : pickRandom(state.rng, state.current_battle->losBlockRandomizer);
+		            : iterationCount == 1 && safeBlock != -1
+		                ? safeBlock
+		                : pickRandom(state.rng, state.current_battle->losBlockRandomizer);
 
 		// Make sure every unit can go there
 		bool unavailable = false;

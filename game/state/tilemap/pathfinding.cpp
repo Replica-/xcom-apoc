@@ -856,7 +856,7 @@ std::list<int> Battle::findLosBlockPath(int origin, int destination, BattleUnitT
 // FIXME: Implement usage of teleporters in group move
 void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &selectedUnits,
                        Vec3<int> targetLocation, int facingDelta, bool demandGiveWay,
-                       bool useTeleporter)
+                       bool useTeleporter, bool avoidDanger)
 {
 	std::ignore = useTeleporter;
 	// Legend:
@@ -961,9 +961,11 @@ void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &select
 	}
 	if (selectedUnits.size() == 1)
 	{
-		selectedUnits.front()->setMission(
-		    state, BattleUnitMission::gotoLocation(*selectedUnits.front(), targetLocation,
-		                                           facingDelta, demandGiveWay, true, 20, false));
+		auto mission =
+		    BattleUnitMission::gotoLocation(*selectedUnits.front(), targetLocation, facingDelta,
+		                                    demandGiveWay, true, 20, false);
+		mission->avoidDanger = avoidDanger;
+		selectedUnits.front()->setMission(state, mission);
 		return;
 	}
 
@@ -998,6 +1000,7 @@ void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &select
 
 		auto mission = BattleUnitMission::gotoLocation(*curUnit, targetLocation, facingDelta,
 		                                               demandGiveWay, true, 20, false);
+		mission->avoidDanger = avoidDanger;
 		bool missionAdded = curUnit->setMission(state, mission);
 		if (missionAdded)
 		{
@@ -1128,9 +1131,11 @@ void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &select
 			if (!path.empty() && path.back() == targetLocationOffsetted)
 			{
 				log += format("\nLocation checks out, pathing to it");
-				unit->setMission(state, BattleUnitMission::gotoLocation(
-				                            *unit, targetLocationOffsetted, facingDelta,
-				                            demandGiveWay, true, 20, false));
+				auto mission =
+				    BattleUnitMission::gotoLocation(*unit, targetLocationOffsetted, facingDelta,
+				                                    demandGiveWay, true, 20, false);
+				mission->avoidDanger = avoidDanger;
+				unit->setMission(state, mission);
 				break;
 			}
 			log += format("\nLocation was unreachable, trying next one");

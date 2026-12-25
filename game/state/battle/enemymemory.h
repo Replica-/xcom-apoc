@@ -16,6 +16,8 @@ struct KnownEnemy
 	int block = -1;
 	// How fast it was going, 0 when it was heard firing
 	int speed = 0;
+	// Seen, and able to fly; one that was only heard counts as walking (+0x36a)
+	bool flies = false;
 };
 
 // Whether a side still remembers an enemy (TACP.EXE 0x9b485 to 0x9b4b8). 'age' is in the

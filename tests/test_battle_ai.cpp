@@ -2435,6 +2435,151 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 
 // A side remembers where it last saw or heard an enemy (TACP.EXE 0x72818, 0x9e960, 0x9ec00) and
 // sends its squads there
+// The map of danger per block, the safest block and the way round danger (TACP.EXE 0x9b140, 0x983b0
+// and 0x9d250). test_danger_map checks the rules themselves
+bool runDanger(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent, sp<BattleUnit> alien)
+{
+	const StateRef<BattleUnit> agentRef{state.get(), agent->id};
+	agent->aiList.aiList.clear();
+	alien->aiList.aiList.clear();
+	auto blockOf = [&](Vec3<int> p) { return battle->getLosBlockID(p.x, p.y, p.z); };
+	auto know = [&](bool known)
+	{
+		battle->knownEnemies.clear();
+		battle->visibleEnemies[alien->owner].clear();
+		battle->dangerMaps.clear();
+		if (known)
+		{
+			battle->noteEnemy(*state, alien->owner, *agent, 0, true);
+		}
+		return battle->getDanger(*state, alien->owner);
+	};
+	const auto type = alien->getType();
+	const int count = (int)battle->losBlocks.size();
+	std::vector<int> open;
+	for (int i = 0; i < count; i++)
+	{
+		if (battle->blockAvailable[type][i] && freeTile(*battle, battle->blockCenterPos[type][i]))
+		{
+			open.push_back(i);
+		}
+	}
+	if (open.size() < 6)
+	{
+		return false;
+	}
+	place(*state, *battle, agent, battle->blockCenterPos[type][open[0]], {1, 0});
+	const auto quiet = know(false);
+	check(std::none_of(quiet.begin(), quiet.end(), [](int d) { return d > 0; }),
+	      "with no enemy known no block is dangerous");
+	check(std::any_of(quiet.begin(), quiet.end(), [](int d) { return d < 0; }),
+	      "and those near its own armed units are the opposite");
+	const auto danger = know(true);
+	check(danger[open[0]] == quiet[open[0]] + ENEMY_DANGER, "the block of an enemy seen now has it all");
+	state->gameTime.addTicks(200 * TICKS_MULTIPLIER);
+	const auto later = battle->getDanger(*state, alien->owner);
+	check(later[open[0]] <= danger[open[0]] &&
+	          std::count_if(later.begin(), later.end(), [](int d) { return d > 0; }) >=
+	              std::count_if(danger.begin(), danger.end(), [](int d) { return d > 0; }),
+	      "it spreads as the sighting gets older");
+
+	// Ways that lead past an enemy: how much danger they cross, straight and going round
+	const BattleUnitTileHelper helper{*battle->map, *alien};
+	auto crossed = [&](const std::list<Vec3<int>> &path, const std::vector<int> &map)
+	{
+		int sum = 0;
+		for (auto &p : path)
+		{
+			sum += std::max(0, map[blockOf(p)]);
+		}
+		return sum;
+	};
+	int pairs = 0, round = 0, safer = 0, broken = 0, worse = 0;
+	bool walked = false;
+	for (size_t i = 0; i < open.size() * 40 && round < 25; i++)
+	{
+		const int a = pickRandom(state->rng, open), b = pickRandom(state->rng, open);
+		const auto from = battle->blockCenterPos[type][a], to = battle->blockCenterPos[type][b];
+		if (a == b || !freeTile(*battle, from) || !freeTile(*battle, to))
+		{
+			continue;
+		}
+		place(*state, *battle, alien, from, {1, 0});
+		auto straight = battle->findShortestPath(from, to, helper, false, false, true, 0, true);
+		if (straight.empty() || straight.back() != to || straight.size() < 12)
+		{
+			continue;
+		}
+		// The enemy stands half way
+		const auto middle = *std::next(straight.begin(), straight.size() / 2);
+		if (!freeTile(*battle, middle) || blockOf(middle) == a || blockOf(middle) == b)
+		{
+			continue;
+		}
+		place(*state, *battle, agent, middle, {1, 0});
+		const auto map = know(true);
+		straight = battle->findShortestPath(from, to, helper, false, false, true, 0, true);
+		auto safe = battle->findSafePath(*state, *alien, from, to, false, false, true);
+		pairs++;
+		if (safe.empty() || straight.empty() || straight.back() != to)
+		{
+			continue;
+		}
+		round++;
+		for (auto p = safe.begin(), q = std::next(p); q != safe.end(); ++p, ++q)
+		{
+			const auto step = *q - *p;
+			broken += std::max({std::abs(step.x), std::abs(step.y), std::abs(step.z)}) != 1;
+		}
+		broken += safe.front() != from || safe.back() != to;
+		const int before = crossed(straight, map), after = crossed(safe, map);
+		safer += after < before;
+		worse += after > before;
+		if (after < before && !walked)
+		{
+			walked = true;
+			auto plan = [&](bool avoid)
+			{
+				alien->missions.clear();
+				std::list<StateRef<BattleUnit>> units = {{state.get(), alien->id}};
+				battle->groupMove(*state, units, to, 0, false, false, avoid);
+				return alien->missions.empty()
+				           ? 0
+				           : crossed(alien->missions.front()->currentPlannedPath, map);
+			};
+			const int straightOn = plan(false), avoiding = plan(true);
+			printf("    an order crosses danger %d straight, %d keeping clear\n", straightOn,
+			       avoiding);
+			check(avoiding < straightOn, "a squad told to keep clear of danger does");
+			alien->missions.clear();
+		}
+	}
+	printf("    of %d ways past an enemy %d were planned: %d cross less danger, %d more\n", pairs,
+	       round, safer, worse);
+	check(broken == 0, "every path that keeps clear is whole");
+	check(round == 0 || safer > worse, "they cross less danger");
+
+	// The safest block
+	const auto map = know(true);
+	int least = INT_MAX, wrong = 0, none = 0;
+	for (const int b : open)
+	{
+		least = std::min(least, std::max(0, map[b]));
+	}
+	std::set<int> chosen;
+	for (int i = 0; i < 40; i++)
+	{
+		const int b = battle->getSafestBlock(*state, *alien);
+		none += b == -1;
+		wrong += b != -1 && std::max(0, map[b]) != least;
+		chosen.insert(b);
+	}
+	printf("    safest: %d places, %d times none, %d times a more dangerous one\n",
+	       (int)chosen.size(), none, wrong);
+	check(wrong == 0 && none < 40, "the safest block is one of the least dangerous");
+	return round > 0;
+}
+
 bool runKnownEnemies(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                      sp<BattleUnit> alien)
 {
@@ -2690,6 +2835,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 14)
 	{
 		return runOwnReactions(state, battle, agent, alien);
+	}
+	if (scenario == 15)
+	{
+		return runDanger(state, battle, agent, alien);
 	}
 	if (scenario == 13)
 	{
@@ -3817,8 +3966,9 @@ int main(int argc, char **argv)
 	                       "Brainsucker: leaps at the head of an enemy next to it",
 	                       "sightings: a side knows of a unit it lost for a while",
 	                       "known enemies: aliens go to where they saw or heard one",
-	                       "own reactions: Poppers blow up, Brainsuckers leap"};
-	const int scenarios = 15;
+	                       "own reactions: Poppers blow up, Brainsuckers leap",
+	                       "danger: squads keep clear of it on the way"};
+	const int scenarios = 16;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)
