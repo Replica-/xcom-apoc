@@ -2931,6 +2931,8 @@ void BattleView::selectUnitsInBox(Vec2<float> from, Vec2<float> to, bool additiv
 			}
 		}
 	}
+	// Every look at the box starts from what was selected before it
+	restoreSelectionBeforeBox();
 	if (found.empty())
 	{
 		return;
@@ -2943,6 +2945,20 @@ void BattleView::selectUnitsInBox(Vec2<float> from, Vec2<float> to, bool additiv
 	for (auto it = found.rbegin(); it != found.rend(); ++it)
 	{
 		orderSelect(*it, false, true);
+	}
+}
+
+void BattleView::restoreSelectionBeforeBox()
+{
+	battle.battleViewSelectedUnits.clear();
+	for (auto &u : selectBoxBefore)
+	{
+		// It may have fallen or left while the button was held
+		if (u && u->tileObject && u->isConscious() && !u->retreated &&
+		    u->owner == battle.currentPlayer && u->moraleState == MoraleState::Normal)
+		{
+			battle.battleViewSelectedUnits.push_back(u);
+		}
 	}
 }
 
@@ -3116,8 +3132,9 @@ void BattleView::eventOccurred(Event *e)
 			}
 		}
 	}
-	// A left button held on the map is either a click or a selection box, so it is only
-	// acted on once released, wherever the mouse is by then
+	// In real time a left button held on the map is either a click or a selection box, so a click
+	// is only acted on once released, wherever the mouse is by then. The units in the box are
+	// selected, and so marked, while it is dragged
 	if (selectBoxPending)
 	{
 		if (e->type() == EVENT_MOUSE_MOVE)
@@ -3131,10 +3148,18 @@ void BattleView::eventOccurred(Event *e)
 				{
 					selectBoxDragging = true;
 				}
+				if (selectBoxDragging)
+				{
+					selectUnitsInBox(selectBoxStart, selectBoxEnd, modifierLCtrl || modifierRCtrl);
+				}
 			}
 			else
 			{
 				// The release never reached us
+				if (selectBoxDragging)
+				{
+					restoreSelectionBeforeBox();
+				}
 				selectBoxPending = selectBoxDragging = false;
 			}
 		}
@@ -3157,6 +3182,10 @@ void BattleView::eventOccurred(Event *e)
 		else if (e->type() == EVENT_WINDOW_DEACTIVATE || e->type() == EVENT_FINGER_MOVE)
 		{
 			// A finger drag scrolls the map
+			if (selectBoxDragging)
+			{
+				restoreSelectionBeforeBox();
+			}
 			selectBoxPending = selectBoxDragging = false;
 		}
 	}
@@ -3198,7 +3227,7 @@ void BattleView::eventOccurred(Event *e)
 			}
 			break;
 		case EVENT_MOUSE_DOWN:
-			if (activeTab != notMyTurnTab &&
+			if (battle.mode == Battle::Mode::RealTime && activeTab != notMyTurnTab &&
 			    Event::isPressed(e->mouse().Button, Event::MouseButton::Left) &&
 			    (selectionState == BattleSelectionState::Normal ||
 			     selectionState == BattleSelectionState::NormalAlt ||
@@ -3208,6 +3237,7 @@ void BattleView::eventOccurred(Event *e)
 				selectBoxPending = true;
 				selectBoxDragging = false;
 				selectBoxStart = selectBoxEnd = {(float)e->mouse().X, (float)e->mouse().Y};
+				selectBoxBefore = battle.battleViewSelectedUnits;
 				return;
 			}
 			if (handleMouseDown(e))

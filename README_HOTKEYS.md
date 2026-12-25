@@ -182,8 +182,8 @@ The cityscape debug keys above toggle these flags in `CityTileView`:
 - [Left Click] Select unit (as the only unit selected)
 - [Ctrl] + [Left Click] Add unit to selection and make it first in the list
 - [Right Click] Remove unit from selection
-- [Left Drag] Select every unit inside the box (up to six); with [Ctrl], add them to the selection
-- A left click acts when the button is released, so that it can be told apart from a drag
+- [Left Drag] Real time only: select the units inside the box (up to six), marked while you drag; with [Ctrl], add them to the selection
+- In real time a left click acts when the button is released, so that it can be told apart from a drag
 
 ### Keyboard
 

@@ -166,6 +166,10 @@ class BattleView : public BattleTileView
 	bool selectBoxDragging = false;
 	Vec2<float> selectBoxStart = {0.0f, 0.0f};
 	Vec2<float> selectBoxEnd = {0.0f, 0.0f};
+	// What was selected before the box
+	std::list<StateRef<BattleUnit>> selectBoxBefore;
+	// Give back what was selected before the box
+	void restoreSelectionBeforeBox();
 	int leftThrowDelay = 0;
 	int rightThrowDelay = 0;
 	int actionImpossibleDelay = 0;

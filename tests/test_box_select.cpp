@@ -22,6 +22,7 @@
 #include "game/ui/tileview/battleview.h"
 #include <SDL.h>
 #include <SDL_main.h>
+#include <algorithm>
 #include <cstdio>
 
 using namespace OpenApoc;
@@ -160,6 +161,41 @@ class Driver : public Stage
 		key(*view, EVENT_KEY_UP, SDLK_LCTRL);
 		check(selected.size() == expected && selected.size() >= clicked,
 		      "a ctrl-box adds to the selection");
+
+		// Part of a squad: a box round one soldier or two leaves the rest out, and marks them
+		// before the button is released
+		auto isSelected = [&](const sp<BattleUnit> &u)
+		{
+			return std::any_of(selected.begin(), selected.end(),
+			                   [&](const StateRef<BattleUnit> &s) { return s.getSp() == u; });
+		};
+		size_t inBox = 0;
+		Vec2<float> low = first - Vec2<float>{10, 30}, high = first + Vec2<float>{10, 5};
+		selected.clear();
+		mouse(*view, EVENT_MOUSE_MOVE, corner);
+		drag(*view, corner, farCorner);
+		mouse(*view, EVENT_MOUSE_DOWN, low);
+		mouse(*view, EVENT_MOUSE_MOVE, high);
+		inBox = selected.size();
+		check(isSelected(soldiers.front()) && inBox < expected,
+		      "a box round part of the squad selects only that part, while it is dragged");
+		mouse(*view, EVENT_MOUSE_MOVE, farCorner);
+		check(selected.size() > inBox, "a bigger box marks more of them at once");
+		mouse(*view, EVENT_MOUSE_MOVE, high);
+		check(selected.size() == inBox, "and a smaller one lets them go");
+		mouse(*view, EVENT_MOUSE_UP, high);
+		check(selected.size() == inBox, "they stay selected on release");
+
+		// Turn based: no box, and a click acts at once
+		battle.mode = Battle::Mode::TurnBased;
+		selected.clear();
+		drag(*view, corner, farCorner);
+		check(selected.empty(), "no box in turn based play");
+		mouse(*view, EVENT_MOUSE_MOVE, first);
+		mouse(*view, EVENT_MOUSE_DOWN, first);
+		check(!selected.empty(), "where a click selects as the button goes down");
+		mouse(*view, EVENT_MOUSE_UP, first);
+		battle.mode = Battle::Mode::RealTime;
 
 		printf("%d failures\n", failures);
 		fw().shutdownFramework();
