@@ -34,6 +34,14 @@ inline bool canHear(const GunfireListener &listener, Vec3<int> from)
 	       !listener.knowsShooter && d.x * d.x + d.y * d.y + d.z * d.z < 100;
 }
 
+// A blast is heard as if from the unit that caused it (0x9ee90, called by 0x587aa as the explosion
+// starts), but its side thinks that unit is where the blast is. The sighting counts as this many
+// ticks old, so that the unit may be as far from there as the blast reaches.
+inline int blastSightingAge(int power, int depletionRate)
+{
+	return depletionRate > 0 && power > 0 ? ((power - 1) / depletionRate + 1) * 80 / 3 : 0;
+}
+
 // Whether the listener turns, leaving aside the eye line, which the caller checks
 inline bool turnsToGunfire(const GunfireListener &listener, Vec3<int> shooterTile)
 {

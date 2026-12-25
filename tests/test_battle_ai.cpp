@@ -18,6 +18,7 @@
 #include "game/state/battle/battleitem.h"
 #include "game/state/battle/battlehazard.h"
 #include "game/state/battle/battleunit.h"
+#include "game/state/battle/gunfire.h"
 #include "game/state/battle/battlemappart.h"
 #include "game/state/battle/battleunitmission.h"
 #include "game/state/city/building.h"
@@ -1901,6 +1902,9 @@ void setOwner(Battle &battle, sp<BattleUnit> unit, StateRef<Organisation> org)
 	unit->assignToSquad(battle);
 }
 
+// The game shows a box for each of these and waits; here they only go to the log
+int loggedErrors = 0;
+
 bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                     sp<BattleUnit> alien);
 
@@ -2425,6 +2429,62 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 					break;
 				}
 				check(edges == 1, "there is an open tile at the edge to throw from");
+				// A hop over a gap on its way somewhere, with an enemy waiting to interrupt when it
+				// comes down. It used to hop on around the spot, and the turn never ended
+				const auto mode = battle->mode;
+				battle->mode = Battle::Mode::TurnBased;
+				place(*state, *battle, agent, p + Vec3<int>{-2, 2, 0}, {-1, 0});
+				place(*state, *battle, sucker, p, {1, 0});
+				sucker->missions.clear();
+				sucker->falling = sucker->launched = false;
+				sucker->velocity = {0.0f, 0.0f, 0.0f};
+				sucker->setBodyState(*state, BodyState::Standing);
+				sucker->setMovementState(MovementState::Normal);
+				sucker->setBodyState(*state, BodyState::Jumping);
+				sucker->missions.emplace_back(BattleUnitMission::acquireTU(*sucker));
+				sucker->missions.emplace_back(
+				    BattleUnitMission::gotoLocation(*sucker, p + Vec3<int>{2, 0, 0}));
+				sucker->goalPosition =
+				    map.getTile(p + Vec3<int>{1, 0, 0})->getRestingPosition(false);
+				sucker->atGoal = false;
+				const auto landing = sucker->goalPosition;
+				battle->interruptQueue.emplace(agentRef, 0);
+				for (int i = 0; i < 2 * (int)TICKS_PER_SECOND; i++)
+				{
+					sucker->update(*state, 1);
+				}
+				battle->ticksWithoutAction = 1;
+				for (int i = 0; i < (int)TICKS_PER_SECOND && battle->ticksWithoutAction; i++)
+				{
+					sucker->update(*state, 1);
+				}
+				printf("    down at {%.3f, %.3f, %.3f}, meant for {%.3f, %.3f, %.3f}\n",
+				       sucker->position.x, sucker->position.y, sucker->position.z, landing.x,
+				       landing.y, landing.z);
+				check(battle->ticksWithoutAction == 1 && sucker->position == landing,
+				      "a hop interrupted as it ends: it waits where it came down");
+				battle->interruptQueue.clear();
+				battle->mode = mode;
+				sucker->missions.clear();
+				// Coming to at the edge of the map with a unit on top: it looked past the edge for
+				// room, which rounded to its own tile and logged an error
+				bool edgeFound = false;
+				const int errorsBefore = loggedErrors;
+				for (int i = 0; i < size.x * size.z && !edgeFound; i++)
+				{
+					const Vec3<int> e{i % size.x, 0, i / size.x};
+					if (!freeTile(*battle, e))
+					{
+						continue;
+					}
+					edgeFound = true;
+					place(*state, *battle, agent, e, {0, 1});
+					place(*state, *battle, sucker, e, {0, 1});
+					agent->setBodyState(*state, BodyState::Downed);
+					agent->tryToRiseUp(*state);
+				}
+				check(edgeFound && loggedErrors == errorsBefore,
+				      "a unit coming to at the edge of the map looks for room on the map only");
 				return true;
 			}
 		}
@@ -2674,8 +2734,67 @@ bool runKnownEnemies(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agen
 	      "a jump on the spot doesn't lose the unit's position");
 	place(*state, *battle, agent, from, {1, 0});
 
+	// A blast: it's the thrower they learn of, and they take it to be where the blast is
+	auto blast = [&](Vec3<int> listener, const char *type, bool timed)
+	{
+		place(*state, *battle, alien, listener, {1, 0});
+		forget();
+		battle->addExplosion(*state, from, nullptr, {state.get(), type}, 0, 7, agent->owner,
+		                     {state.get(), agent->id}, timed);
+		battle->explosions.clear();
+		return known();
+	};
+	place(*state, *battle, agent, apart, {1, 0});
+	check(blast(linked, "DAMAGETYPE_EXPLOSIVE", false), "aliens hear a blast in a linked block");
+	check(battle->knownEnemies[alien->owner][agentRef].block == blockOf(from),
+	      "and look for the thrower where it went off");
+	check(blast(linked, "DAMAGETYPE_STUN_GAS", true), "a gas grenade on a timer is heard");
+	check(!blast(linked, "DAMAGETYPE_STUN_GAS", false), "but not one that goes off on impact");
+	place(*state, *battle, alien, linked, {1, 0});
+	// It may have seen the agent as it was put there
+	forget();
+	agent->makeBlastNoise(*state, from, 56, 7);
+	check(known() && state->gameTime.getTicks() -
+	                         battle->knownEnemies[alien->owner][agentRef].ticks ==
+	                     (uint64_t)blastSightingAge(56, 7) * TICKS_MULTIPLIER,
+	      "the thrower may be as far off as the blast reaches");
+	place(*state, *battle, agent, from, {1, 0});
+
 	// What the side's tactical AI does with it
 	TacticalAIVanilla ai;
+	// Pace and behaviour go with the way it takes
+	int careful = 0, bold = 0, mixed = 0;
+	const bool canRun = alien->agent->isMovementStateAllowed(MovementState::Running);
+	noise(linked, 0);
+	for (int i = 0; i < 400; i++)
+	{
+		ai.pursuits.clear();
+		auto order = std::get<1>(ai.getPatrolMovement(*state, *alien));
+		if (order->targetLocation != battle->blockCenterPos[alien->getType()][blockOf(from)])
+		{
+			continue;
+		}
+		const bool runs = order->movementMode == MovementMode::Running;
+		const bool charges = alien->behavior_mode == BattleUnit::BehaviorMode::Aggressive;
+		careful += order->avoidDanger && !runs && !charges;
+		bold += !order->avoidDanger && runs == canRun && charges;
+		mixed += order->avoidDanger == charges || (order->avoidDanger && runs);
+	}
+	printf("    after a noise %d careful and %d bold orders, %d mixed up\n", careful, bold, mixed);
+	check(mixed == 0 && careful > 100 && careful < 180 && bold > 190,
+	      "careful squads walk and bold ones run at the enemy, 37 to 63");
+	// The fire mode follows from the behaviour when the unit next thinks
+	auto fireMode = [&](BattleUnit::BehaviorMode behaviour)
+	{
+		alien->setBehaviorMode(behaviour);
+		UnitAIVanilla unitAI;
+		unitAI.think(*state, *alien, false);
+		return alien->fire_aiming_mode;
+	};
+	check(fireMode(BattleUnit::BehaviorMode::Aggressive) == WeaponAimingMode::Aimed &&
+	          fireMode(BattleUnit::BehaviorMode::Normal) == WeaponAimingMode::Snap,
+	      "bold squads fire aimed shots, others snap shots");
+	alien->missions.clear();
 	auto goes = [&](int block)
 	{
 		int count = 0;
@@ -3170,6 +3289,10 @@ bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 		return true;
 	}
 	check(alien->owner == state->getPlayer(), "the alien is under the player's control");
+	check(battle->visibleEnemies[state->getPlayer()].count(alienRef) == 0 &&
+	          battle->knownEnemies[state->getPlayer()].count(alienRef) == 0 &&
+	          agent->visibleEnemies.count(alienRef) == 0,
+	      "its new side no longer has it as an enemy, so it doesn't attack itself");
 	check(battle->missionEndTimer > 0 && battle->playerWon,
 	      "with the last enemy controlled, the player has won at once");
 
@@ -3224,6 +3347,30 @@ bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 	agent->stopAttackPsi(*state);
 	check(controlled && alien->owner == state->getAliens() && battle->missionEndTimer == 0,
 	      "a control that ends earlier gives the alien back, and the battle goes on");
+
+	// A turn ending in the middle of a throw puts a wait in front of it. Calling both off used to
+	// leave the unit in the throwing stance, with an error for each step it then tried
+	// Left kneeling by an earlier scenario, it would kneel again once it stood
+	agent->setKneelingMode(KneelingMode::None);
+	agent->setMovementMode(MovementMode::Walking);
+	for (bool moving : {false, true})
+	{
+		agent->cancelMissions(*state, true);
+		agent->missions.clear();
+		agent->resetGoal();
+		agent->setBodyState(*state, BodyState::Throwing);
+		agent->missions.emplace_back(BattleUnitMission::acquireTU(*agent));
+		agent->atGoal = !moving;
+		const int errorsBefore = loggedErrors;
+		agent->cancelMissions(*state);
+		for (int i = 0; i < 2 * (int)TICKS_PER_SECOND; i++)
+		{
+			agent->update(*state, 1);
+		}
+		check(agent->current_body_state == BodyState::Standing && loggedErrors == errorsBefore,
+		      moving ? "a throw called off on the way somewhere: it stands up and goes on"
+		             : "a throw called off: the unit stands up again");
+	}
 	return true;
 }
 
@@ -3616,6 +3763,12 @@ bool runSoak(const UString &typeId, bool turnBased)
 				printf("    a side is down in round %d\n", round);
 				break;
 			}
+			// Here the game's battle screen ends the battle, as when only a Chrysalis is left
+			if (battle->missionEndTimer > Battle::TICKS_END_MISSION)
+			{
+				printf("    the battle is decided in round %d\n", round);
+				break;
+			}
 			if (battle->currentActiveOrganisation == player)
 			{
 				if (now - turnStart > 2 * TICKS_PER_SECOND && battle->interruptUnits.empty())
@@ -3627,6 +3780,35 @@ bool runSoak(const UString &typeId, bool turnBased)
 			{
 				check(false, "the computer's turn ends within 5 minutes (or SOAK_TURN_SECONDS)");
 				printf("    stuck on %s's turn\n", battle->currentActiveOrganisation.id.c_str());
+				// What is going on in the last second
+				printf("    quiet for %u ticks, %d waiting to interrupt, %d interrupting, %d shots\n",
+				       battle->ticksWithoutAction, (int)battle->interruptQueue.size(),
+				       (int)battle->interruptUnits.size(), (int)battle->projectiles.size());
+				std::map<UString, Vec3<float>> before;
+				std::map<UString, int> tus;
+				for (auto &u : battle->units)
+				{
+					before[u.first] = u.second->position;
+					tus[u.first] = u.second->agent->modified_stats.time_units;
+				}
+				state->update(TICKS_PER_SECOND / 9);
+				for (auto &u : battle->units)
+				{
+					auto &b = *u.second;
+					if (b.isDead() || b.retreated)
+					{
+						continue;
+					}
+					const auto &was = before[u.first];
+					printf("    %s %s%s at {%.2f, %.2f, %.2f} from {%.2f, %.2f, %.2f}, TU %d from %d, "
+					       "body %d to %d, falling %d, goal %d, attacking %d, conscious %d, %s\n",
+					       u.first.c_str(), b.agent->type.id.c_str(),
+					       b.position != was ? " MOVES" : "", b.position.x, b.position.y,
+					       b.position.z, was.x, was.y, was.z, b.agent->modified_stats.time_units,
+					       tus[u.first], (int)b.current_body_state, (int)b.target_body_state,
+					       b.falling, b.atGoal, b.isAttacking(), b.isConscious(),
+					       b.missions.empty() ? "no mission" : b.missions.front()->getName().c_str());
+				}
 				break;
 			}
 		}
@@ -3886,9 +4068,6 @@ void runReload()
 	config().set("OpenApoc.NewFeature.LoadSameAmmo", sameAmmo);
 }
 } // namespace
-
-// The game shows a box for each of these and waits; here they only go to the log
-int loggedErrors = 0;
 
 int main(int argc, char **argv)
 {

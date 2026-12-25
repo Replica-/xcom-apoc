@@ -25,6 +25,7 @@ int main()
 	int failures = 0;
 	int n = 0;
 	int heardFailures = 0;
+	int blastFailures = 0;
 	for (auto &c : CASES)
 	{
 		GunfireListener l;
@@ -63,6 +64,17 @@ int main()
 				       heard[1], heard[2]);
 			}
 		}
+		// A blast there of its own making: heard the same way, but the sighting is older
+		const auto &blast = BLASTS[n];
+		const int age = hears ? blastSightingAge(blast[0], blast[1]) : -1;
+		if (age != blast[2] || facing != blast[3])
+		{
+			if (blastFailures++ < 10)
+			{
+				printf("case %d: blast noted %d ticks ago, facing %d, the original %d, %d\n", n, age,
+				       facing, blast[2], blast[3]);
+			}
+		}
 		n++;
 	}
 	// 0x9b485: standing, an enemy is forgotten after 834 ticks; at speed 10 after 250
@@ -86,6 +98,7 @@ int main()
 			}
 		}
 	}
-	printf("%d cases, %d differ, %d heard otherwise; 625 facings, %d differ\n", n, failures, heardFailures, facingFailures);
-	return failures || heardFailures || !memory || facingFailures ? 1 : 0;
+	printf("%d cases, %d differ, %d heard otherwise, %d blasts differ; 625 facings, %d differ\n", n,
+	       failures, heardFailures, blastFailures, facingFailures);
+	return failures || heardFailures || blastFailures || !memory || facingFailures ? 1 : 0;
 }

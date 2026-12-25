@@ -1457,9 +1457,16 @@ bool BattleUnitMission::spendAgentTUs(GameState &state, BattleUnit &u, int cost,
 		}
 	}
 
+	const bool wasConscious = u.isConscious();
 	if (u.spendTU(state, cost, ignoreKneelReserve, false, allowInterrupt))
 	{
 		return true;
+	}
+	// Gas or fire may take the unit down as it spends them. Its missions are gone then, this one
+	// too, so nothing of it can be touched any more
+	if (wasConscious && !u.isConscious())
+	{
+		return false;
 	}
 	if (cancel)
 	{
@@ -2078,8 +2085,10 @@ void BattleUnitMission::start(GameState &state, BattleUnit &u)
 			targetBodyState = u.target_body_state;
 			return;
 		case Type::ReachGoal:
-			// Reset target body state. Nobody walks kneeling, so stand up for it
-			targetBodyState = u.target_body_state == BodyState::Kneeling &&
+			// Reset target body state. Nobody walks kneeling, or in the middle of a throw that was
+			// called off, so stand up for it
+			targetBodyState = (u.target_body_state == BodyState::Kneeling ||
+			                   u.target_body_state == BodyState::Throwing) &&
 			                          u.agent->isBodyStateAllowed(BodyState::Standing)
 			                      ? BodyState::Standing
 			                      : u.target_body_state;

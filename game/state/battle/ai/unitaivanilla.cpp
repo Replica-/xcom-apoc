@@ -1045,7 +1045,20 @@ void UnitAIVanilla::routine(GameState &state, BattleUnit &u)
 	}
 
 	// AI preferences
-	u.setWeaponAimingMode(WeaponAimingMode::Snap);
+	// As in the original game, the fire mode goes with the behaviour a squad's order sets (TACP.EXE
+	// 0x9c717: 3 less the behaviour, of 1 aimed, 2 snap and 3 auto)
+	switch (u.behavior_mode)
+	{
+		case BattleUnit::BehaviorMode::Aggressive:
+			u.setWeaponAimingMode(WeaponAimingMode::Aimed);
+			break;
+		case BattleUnit::BehaviorMode::Normal:
+			u.setWeaponAimingMode(WeaponAimingMode::Snap);
+			break;
+		case BattleUnit::BehaviorMode::Evasive:
+			u.setWeaponAimingMode(WeaponAimingMode::Auto);
+			break;
+	}
 	u.setFirePermissionMode(BattleUnit::FirePermissionMode::AtWill);
 	if (state.current_battle->mode == Battle::Mode::TurnBased)
 	{

@@ -687,7 +687,7 @@ void AEquipment::explode(GameState &state)
 			    state, position, type->explosion_graphic, type->damage_type, type->damage,
 			    type->explosion_depletion_rate,
 			    ownerUnit ? ownerUnit->owner : (ownerAgent ? ownerAgent->owner : ownerOrganisation),
-			    ownerUnit);
+			    ownerUnit, primed && triggerType == TriggerType::Timed);
 			break;
 		case AEquipmentType::Type::Weapon:
 		case AEquipmentType::Type::Ammo:

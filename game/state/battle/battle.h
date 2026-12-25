@@ -327,7 +327,8 @@ class Battle : public std::enable_shared_from_this<Battle>
 	                                 StateRef<DoodadType> doodadType,
 	                                 StateRef<DamageType> damageType, int power, int depletionRate,
 	                                 StateRef<Organisation> ownerOrg,
-	                                 StateRef<BattleUnit> ownerUnit = nullptr);
+	                                 StateRef<BattleUnit> ownerUnit = nullptr,
+	                                 bool timedFuse = false);
 	sp<BattleDoor> addDoor(GameState &state);
 	sp<Doodad> placeDoodad(StateRef<DoodadType> type, Vec3<float> position);
 	sp<BattleUnit> spawnUnit(GameState &state, StateRef<Organisation> owner,
@@ -456,6 +457,9 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// Notes where an enemy of the side is
 	void noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
 	               int speed, bool seen);
+	// The same for one that is thought to be on a tile, noticed 'age' of the original's ticks ago
+	void noteEnemyAt(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
+	                 Vec3<int> tile, int speed, bool seen, int age);
 	// Forgets what's too old, and takes in the enemies the side sees now
 	void updateKnownEnemies(GameState &state, StateRef<Organisation> side);
 	// The block of the nearest enemy the unit's side sees or remembers, leaving out the unit's own

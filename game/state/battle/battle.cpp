@@ -1602,8 +1602,15 @@ sp<BattleExplosion> Battle::addExplosion(GameState &state, Vec3<int> position,
                                          StateRef<DoodadType> doodadType,
                                          StateRef<DamageType> damageType, int power,
                                          int depletionRate, StateRef<Organisation> ownerOrg,
-                                         StateRef<BattleUnit> ownerUnit)
+                                         StateRef<BattleUnit> ownerUnit, bool timedFuse)
 {
+	// As in the original game, blasts and fire are heard, and any other kind if it went off by a
+	// timer: the rest go off without the delay it takes for the noise (TACP.EXE 0x58ac4, 0x58648)
+	if (ownerUnit && (timedFuse || damageType.id == "DAMAGETYPE_EXPLOSIVE" ||
+	                  damageType.id == "DAMAGETYPE_INCENDIARY"))
+	{
+		ownerUnit->makeBlastNoise(state, position, power, depletionRate);
+	}
 	// Doodad
 	if (!doodadType)
 	{
@@ -2247,14 +2254,20 @@ void Battle::updateSightings(GameState &state)
 void Battle::noteEnemy(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
                        int speed, bool seen)
 {
+	noteEnemyAt(state, side, enemy, enemy.position, speed, seen, 0);
+}
+
+void Battle::noteEnemyAt(GameState &state, StateRef<Organisation> side, const BattleUnit &enemy,
+                         Vec3<int> tile, int speed, bool seen, int age)
+{
 	if (side == enemy.owner ||
 	    side->isRelatedTo(enemy.owner) != Organisation::Relation::Hostile ||
 	    enemy.owner == state.getCivilian())
 	{
 		return;
 	}
-	const Vec3<int> tile = enemy.position;
-	knownEnemies[side][{&state, enemy.id}] = {state.gameTime.getTicks(),
+	const uint64_t now = state.gameTime.getTicks();
+	knownEnemies[side][{&state, enemy.id}] = {now - std::min<uint64_t>(now, age * TICKS_MULTIPLIER),
 	                                          getLosBlockID(tile.x, tile.y, tile.z), speed,
 	                                          seen && enemy.canFly()};
 }

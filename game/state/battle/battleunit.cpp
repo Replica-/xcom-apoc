@@ -1416,6 +1416,26 @@ void BattleUnit::changeOwner(GameState &state, StateRef<Organisation> newOwner)
 	cancelMissions(state);
 	removeFromSquad(*state.current_battle);
 	owner = newOwner;
+	// Its new side, and whoever isn't at war with that side, no longer has it as an enemy. Left in
+	// the list, the unit found itself there and went on attacking itself
+	StateRef<BattleUnit> srThis = {&state, id};
+	auto &battle = *state.current_battle;
+	auto isEnemyOf = [&](const StateRef<Organisation> &side)
+	{ return side != owner && side->isRelatedTo(owner) == Organisation::Relation::Hostile; };
+	for (auto &side : battle.visibleEnemies)
+	{
+		if (!isEnemyOf(side.first))
+		{
+			side.second.erase(srThis);
+		}
+	}
+	for (auto &side : battle.knownEnemies)
+	{
+		if (!isEnemyOf(side.first))
+		{
+			side.second.erase(srThis);
+		}
+	}
 	assignToSquad(*state.current_battle);
 	refreshUnitVisibilityAndVision(state);
 	// The original's side change (TACP.EXE 0x6c2c0, for mind control, its end and a
@@ -3746,6 +3766,14 @@ void BattleUnit::updateMovementJumping(GameState &state, unsigned int &moveTicks
 			return;
 		}
 	}
+	// Down with nowhere to go yet: interrupted, or out of time units. Wait there. This used to
+	// launch the unit at the same spot over and over, so a turn went on for good
+	else if (atGoal)
+	{
+		setMovementState(MovementState::None);
+		setPosition(state, goalPosition, true);
+		return;
+	}
 	// Launch us in the air
 	else
 	{
@@ -5379,10 +5407,14 @@ void BattleUnit::alertToGunfire(GameState &state)
 	{
 		return;
 	}
-	const StateRef<BattleUnit> shooter = {&state, id};
-	const Vec3<int> shooterTile = position;
 	// The line runs from half the shooter's height to the listener's eyes
-	const Vec3<float> from = {position.x, position.y, position.z + getCurrentHeight() / 2 / 40.0f};
+	turnToNoise(state, position,
+	            {position.x, position.y, position.z + getCurrentHeight() / 2 / 40.0f});
+}
+
+void BattleUnit::turnToNoise(GameState &state, Vec3<int> shooterTile, Vec3<float> from)
+{
+	const StateRef<BattleUnit> shooter = {&state, id};
 	for (auto &pair : state.current_battle->units)
 	{
 		auto &u = *pair.second;
@@ -5402,7 +5434,7 @@ void BattleUnit::alertToGunfire(GameState &state)
 		listener.spitter = u.agent->type.id == "AGENTTYPE_SPITTER";
 		if (!turnsToGunfire(listener, shooterTile) ||
 		    (listener.tile.x == shooterTile.x && listener.tile.y == shooterTile.y) ||
-		    !tileObject->map.hasTileLine(from, u.getSightTarget()))
+		    !u.tileObject->map.hasTileLine(from, u.getSightTarget()))
 		{
 			continue;
 		}
@@ -5432,13 +5464,26 @@ int BattleUnit::getVanillaSpeed() const
 
 void BattleUnit::makeNoise(GameState &state, int speed)
 {
-	auto &battle = *state.current_battle;
-	if (!tileObject)
+	if (tileObject)
+	{
+		noteNoise(state, position, speed, 0);
+	}
+}
+
+void BattleUnit::makeBlastNoise(GameState &state, Vec3<int> tile, int power, int depletionRate)
+{
+	if (!tileObject || isDead() || retreated || !tileObject->map.isTileInBounds(tile))
 	{
 		return;
 	}
+	noteNoise(state, tile, 0, blastSightingAge(power, depletionRate));
+	turnToNoise(state, tile, Vec3<float>(tile) + Vec3<float>{0.5f, 0.5f, 0.5f});
+}
+
+void BattleUnit::noteNoise(GameState &state, Vec3<int> tile, int speed, int age)
+{
+	auto &battle = *state.current_battle;
 	const StateRef<BattleUnit> self = {&state, id};
-	const Vec3<int> tile = position;
 	const int block = battle.getLosBlockID(tile.x, tile.y, tile.z);
 	std::set<StateRef<Organisation>> told;
 	for (auto &pair : battle.units)
@@ -5457,7 +5502,7 @@ void BattleUnit::makeNoise(GameState &state, int speed)
 		    battle.isBlockInEarshot(
 		        block, battle.getLosBlockID(listener.tile.x, listener.tile.y, listener.tile.z)))
 		{
-			battle.noteEnemy(state, u.owner, *this, speed, false);
+			battle.noteEnemyAt(state, u.owner, *this, tile, speed, false, age);
 			told.insert(u.owner);
 		}
 	}
@@ -5482,7 +5527,8 @@ void BattleUnit::tryToRiseUp(GameState &state)
 			auto heading = dir_facing_map.at(dir);
 			for (int dz : {0, -1, 1})
 			{
-				Vec3<int> pos = {position.x + heading.x, position.y + heading.y, position.z + dz};
+				// From the whole tile: past the edge, -0.5 would round to the unit's own tile
+				const Vec3<int> pos = from->position + Vec3<int>{heading.x, heading.y, dz};
 				if (!tileObject->map.isTileInBounds(pos))
 				{
 					continue;

@@ -737,6 +737,13 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	void alertToGunfire(GameState &state);
 	// Lets the enemies in earshot know where this unit is (TACP.EXE 0x9e960 and 0x9ec00)
 	void makeNoise(GameState &state, int speed);
+	// The same for an explosion the unit caused, there. They also turn to it
+	void makeBlastNoise(GameState &state, Vec3<int> tile, int power, int depletionRate);
+	// Notes the unit with every side that hears a noise there. Speed and age as in noteEnemyAt
+	void noteNoise(GameState &state, Vec3<int> tile, int speed, int age);
+	// Turns the player's units near a noise towards it, if there is a line from the point it comes
+	// from to their eyes
+	void turnToNoise(GameState &state, Vec3<int> tile, Vec3<float> from);
 	// How fast the unit is going as the original counts it (+0xf8): its speed when running, half of
 	// it when walking, 0 when it stands
 	int getVanillaSpeed() const;

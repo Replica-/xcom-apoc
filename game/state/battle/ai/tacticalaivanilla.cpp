@@ -178,6 +178,9 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 	// 95 in 100 of its choices are one of the six that go for it
 	int knownBlock = -1;
 	int safeBlock = -1;
+	// Each tactic has its own pace and behaviour setting (0x9809f, 0x97202, 0x98a93)
+	bool run = true;
+	bool aggressive = false;
 	if (u.getAIType() != AIType::Civilian)
 	{
 		knownBlock = state.current_battle->getKnownEnemyBlock(state, u);
@@ -200,6 +203,7 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 			// Of the six tactics three keep clear of danger on the way (2, 4 and 6), and are taken
 			// 37 times in 100; the others go straight there
 			result->avoidDanger = randBoundsExclusive(state.rng, 0, 100) < 37;
+			run = aggressive = !result->avoidDanger;
 		}
 		else
 		{
@@ -210,6 +214,7 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 			{
 				safeBlock = state.current_battle->getSafestBlock(state, u);
 			}
+			run = safeBlock != -1;
 		}
 	}
 
@@ -240,7 +245,13 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 		// auto &lb = *state.current_battle->losBlocks.at(lbID); // <-- not needed yet?
 		result->type = AIMovement::Type::Patrol;
 		result->targetLocation = state.current_battle->blockCenterPos[u.getType()][lbID];
-		bool canRun = true;
+		if (iterationCount > 1 && u.getAIType() != AIType::Civilian)
+		{
+			// Neither the enemy nor the safe block: it's a place to look at now
+			run = aggressive = false;
+			result->avoidDanger = true;
+		}
+		bool canRun = run;
 		for (auto &unit : units)
 		{
 			if (!unit->agent->isMovementStateAllowed(MovementState::Running))
@@ -250,6 +261,18 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 			}
 		}
 		result->movementMode = canRun ? MovementMode::Running : MovementMode::Walking;
+		if (u.getAIType() != AIType::Civilian)
+		{
+			for (auto &unit : units)
+			{
+				// X-COM's own keep what the player set, for when they are under control again
+				if (unit->agent->owner != state.getPlayer())
+				{
+					unit->setBehaviorMode(aggressive ? BattleUnit::BehaviorMode::Aggressive
+					                                 : BattleUnit::BehaviorMode::Normal);
+				}
+			}
+		}
 		break;
 	}
 
