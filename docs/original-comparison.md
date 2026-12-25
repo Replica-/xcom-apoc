@@ -441,7 +441,7 @@ Addresses below are in UFO2P.EXE.
 - **Checked against the running original** (DOSBox-X, city clock against the wall clock, allowing for the debugger's screenshots, which stop the machine for about 5 seconds each): the city buttons ran at 0.55, 1.05 and 3.1 times real time for settings 1, 2 and 6, the same with the emulator's cycles at `max` or at the Steam release's `auto limit 100000`. So the table above holds, and OpenApoc's speeds match. The fifth button is the fast-forward (600), which jumps hours and stops at the next event.
 - **Skipped, by decision:** these still add a fixed amount of game time each frame, so they change with TargetFPS. They are left as they are on purpose.
   - The city's fast-forward is OpenApoc's own: 5 game minutes a frame, until something happens. The original's (setting 600) is about 17 game seconds a frame.
-  - The hidden computer turn in turn-based battles runs 16 ticks a frame.
+  - The hidden computer turn in turn-based battles runs as fast as the computer can (see "End of a turn").
 
 ### Training and healing (0x6bec0, 0x6c020)
 
@@ -616,9 +616,30 @@ Addresses below are in UFO2P.EXE.
     - Like the original, only the height at the edges of the tiles counts, so the top of the curve may brush a ceiling.
     - **Its victim sees it.** The original has the victim spot it as it latches on (0x84a55 calls the spotting routine 0x727a0). In OpenApoc it vanished from the screen once on the head, unless somebody else saw it.
     - Checked on every kind of place on two UFO maps: each leap it chose landed, from 3 levels down to 2 up, and none went up 3.
-  - **Not ported:** a sighting lasts 36 counts in the original (+0x25e = 0x24), where OpenApoc drops a unit the moment nobody sees it. A leaping Brainsucker can so blink out for part of its flight when only its victim is near.
+    - **It fell off a head that is in the level above the unit's tile,** as there is no floor there, and stood up and crouched by turns. It now counts as attached from the moment it lands.
+    - **A leap brushing the top of the map** looked for a tile above it, which stops the game with an error box. The test now fails on any logged error.
+  - A leaping Brainsucker blinked out for part of its flight when only its victim was near. See "How long a sighting lasts".
+
+### How long a sighting lasts
+
+- **Original:** each unit has a count for every side that knows of it (+0x25e + the side). Seeing it sets the count to 36 (0x727a0), and 0x72210 counts it down, once a frame.
+  - **Speed:** a frame moves time on by 1, 2 or 4 of the 36 ticks a second, and takes ½, 1 or 2 off the count, so a sighting lasts 72 ticks, 2 seconds, at every speed.
+  - **From when:** a unit looks around once a second, in the tick of its number (0x65208). A unit lost between two looks is so known for 1 to 2 seconds more.
+  - **Turn-based play:** in X-Com's turn only the sightings of X-Com's own units run out, and those of all others are held. In the aliens' turn those of X-Com's units are held and the others run out. In the turns of others all run out.
+  - **Check:** 0x72210 itself, run in an emulator for the three speeds and nine pairs of unit and acting side, gave these numbers.
+- **OpenApoc** dropped a unit the moment nobody saw it, so units at the edge of sight flickered, and the computer's units lost their targets at once. In turn-based play the aliens kept what they saw in X-Com's turn until their own, and lost it at once in their own.
+- **Now:** `Battle::updateSightings` follows the original. Units still see at once, and don't wait for their look. The unit's own list (`BattleUnit::visibleUnits`) still drops a unit at once; only the side's keeps it. Tested in `test_battle_ai` ("sightings").
 - **Not ported:** bouncing off walls in flight.
 - Found while testing it, and older than it: a battle could hang when a throw or a launcher's shot had an arc that left the map. `TileMap::checkThrowTrajectory` followed it forever, as nothing is hit out there. It now ends at the edge.
+
+### End of a turn (TACP.EXE 0xb97f3, 0xbcc40)
+
+- **Original:** when a turn is to end it runs at full speed (0xbcd00) until 0xbcc40 says that all is quiet: no shot, explosion or thrown item is left and no unit is busy. There is no fixed wait.
+- **OpenApoc** waited for 2 seconds without any action, counted from the last move, shot or spotted enemy, and waited again after every interruption. The count went up once an update and not once a tick, so the wait grew with the game's speed: 288 frames for a turn in view at any speed. Most of a computer turn was that wait.
+- **Now:** the counts are in ticks. `Battle::isQuiet` is the original's check, and `Battle::isActionOver` ends a turn or an interruption 1¼ seconds after the last action if all is quiet (¼ second for the player's own turn). The computer's units need that long, as they think again after up to a second. If it isn't quiet, or a panicking unit is acting, the 2 seconds still hold.
+- A hidden turn now runs for 30 ms of every frame instead of 16 ticks. Map parts that neither animate nor fall are no longer visited every tick (`BattleMapPart::needsUpdate`).
+
+- Found while testing it, and older than it: a kneeling unit off the middle of its tile tried to walk there on its knees, which put up an error box each time and left it stuck. It now stands up first. Tested in `test_battle_ai` ("sightings").
 
 ### Civilians are unarmed (UFO2P.EXE 0xaec44, 0xaf33c)
 

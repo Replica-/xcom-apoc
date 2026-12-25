@@ -31,6 +31,10 @@ static const float MAX_HEARING_DISTANCE = 10.0f;
 static const unsigned TICKS_PER_TURN = TICKS_PER_SECOND * 4;
 // Amount of ticks that must pass without any action in order for turn end to trigger
 static const unsigned TICKS_END_TURN = TICKS_PER_SECOND * 2;
+// The same when nothing is going on any more: for the computer's units, which think again after a
+// second at most while they have something to do, and for the player, who ended the turn
+static const unsigned TICKS_END_TURN_QUIET = TICKS_PER_SECOND * 5 / 4;
+static const unsigned TICKS_END_TURN_QUIET_PLAYER = TICKS_PER_SECOND / 4;
 // Amount of ticks that must pass for interrupt to begin
 static const unsigned TICKS_BEGIN_INTERRUPT = TICKS_PER_SECOND / 2;
 // If vehicle is this close it can receive loot from UFO crash
@@ -298,13 +302,21 @@ class Battle : public std::enable_shared_from_this<Battle>
 	                         bool playSound, bool expired);
 
 	void update(GameState &state, unsigned int ticks);
-	void updateTB(GameState &state);
+	void updateTB(GameState &state, unsigned int ticks);
+	// Nothing is in the air and no unit is in the middle of something
+	bool isQuiet() const;
+	// Nothing has happened for long enough to end the turn or an interruption of it
+	bool isActionOver() const;
 	void updateRT(GameState &state, unsigned int ticks);
 	void updateTBBegin(GameState &state);
 	void updateTBEnd(GameState &state);
 
 	void updateProjectiles(GameState &state, unsigned int ticks);
 	void updateVision(GameState &state);
+	// Take the units nobody of a side has seen for a while off its list
+	void updateSightings(GameState &state);
+	// Whether any unit of the side sees this one itself
+	bool isSeenBySide(StateRef<Organisation> side, StateRef<BattleUnit> unit) const;
 	void updatePathfinding(GameState &state, unsigned int ticks);
 
 	// Adding objects to battle
@@ -431,6 +443,17 @@ class Battle : public std::enable_shared_from_this<Battle>
 	// We are not saving it because when player loads he may have no recollection of which
 	// enemies are hiding where, and so we need to pop notifications again for every enemy
 	std::map<StateRef<Organisation>, std::map<StateRef<BattleUnit>, uint64_t>> lastVisibleTime;
+
+	// Units a side still knows of though nobody sees them now, and until when. Not saved: the first
+	// update finds them again
+	std::map<StateRef<Organisation>, std::map<StateRef<BattleUnit>, uint64_t>> fadingSightings;
+	bool fadingSightingsFound = false;
+
+	// The map parts whose update() has something to do, a few of the thousands of a map. Found again
+	// when BattleMapPart::changes has moved on
+	std::vector<sp<BattleMapPart>> activeMapParts;
+	size_t activeMapPartsOf = 0;
+	unsigned int activeMapPartsChange = 0;
 
 	// List of locations for priority spawning of specific agent types
 	// we cannot save game in briefing screen so this is not saved

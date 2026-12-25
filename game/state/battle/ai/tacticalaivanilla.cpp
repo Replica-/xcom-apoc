@@ -33,7 +33,7 @@ TacticalAIVanilla::think(GameState &state, StateRef<Organisation> o)
 
 	// If turn based allow turn end when we're finished
 	if (state.current_battle->mode == Battle::Mode::TurnBased &&
-	    state.current_battle->ticksWithoutAction >= TICKS_END_TURN)
+	    state.current_battle->isActionOver())
 	{
 		state.current_battle->turnEndAllowed = true;
 	}

@@ -73,6 +73,7 @@ void BattleMapPart::die(GameState &state, bool explosive, bool violently, bool r
 		if (type->damaged_map_part && !removeOutright)
 		{
 			this->type = type->damaged_map_part;
+			changes++;
 			this->damaged = true;
 		}
 		// Destroy
@@ -84,6 +85,7 @@ void BattleMapPart::die(GameState &state, bool explosive, bool violently, bool r
 			{
 				this->damaged = true;
 				this->type = type->destroyed_ground_tile;
+				changes++;
 			}
 			// Destroy map part
 			else
@@ -269,6 +271,7 @@ void BattleMapPart::ceaseDoorFunction()
 
 	if (alternative_type)
 		type = alternative_type;
+	changes++;
 	// Remove from door's map parts
 	wp<BattleMapPart> sft = shared_from_this();
 	door->mapParts.remove_if(
@@ -1151,10 +1154,12 @@ void BattleMapPart::collapse(GameState &state)
 	{
 		this->damaged = true;
 		this->type = type->destroyed_ground_tile;
+		changes++;
 	}
 	else
 	{
 		falling = true;
+		changes++;
 		state.current_battle->queueVisionRefresh(position);
 		state.current_battle->queuePathfindingRefresh(position);
 		// Note: Pathfinding refresh relies on tile's battlescape parameters being updated
@@ -1169,6 +1174,13 @@ void BattleMapPart::collapse(GameState &state)
 	ceaseBeingSupported();
 	ceaseSupportProvision();
 	ceaseDoorFunction();
+}
+
+unsigned int BattleMapPart::changes = 0;
+
+bool BattleMapPart::needsUpdate() const
+{
+	return ticksUntilCollapse > 0 || falling || (!door && !type->animation_frames.empty());
 }
 
 void BattleMapPart::update(GameState &state, unsigned int ticks)
@@ -1344,6 +1356,7 @@ void BattleMapPart::updateFalling(GameState &state, unsigned int ticks)
 					if (it != type->rubble.end() && ++it != type->rubble.end())
 					{
 						rubble->type = *it;
+						changes++;
 						rubble->setPosition(state, rubble->position);
 					}
 				}
@@ -1389,6 +1402,7 @@ bool BattleMapPart::isAlive() const
 void BattleMapPart::queueCollapse(unsigned additionalDelay)
 {
 	ticksUntilCollapse = TICKS_MULTIPLIER + additionalDelay;
+	changes++;
 	providesHardSupport = false;
 }
 

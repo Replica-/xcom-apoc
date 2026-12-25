@@ -721,37 +721,26 @@ void BattleUnit::refreshUnitVision(GameState &state, bool forceBlind,
 		}
 	}
 
-	// In turn-based mode during player turn spotted units remain visible until the end of the turn
-	if ((battle.mode == Battle::Mode::RealTime) ||
-	    (battle.currentActiveOrganisation != state.getPlayer()))
+	// How long the side still knows of a unit it lost. In the original a sighting lasts 36 counts,
+	// one for each 2 of the 36 ticks a second (+0x25e, 0x72210), from the last look, and each unit
+	// looks once a second, in the tick of its number (0x65208): a second longer than its next look
+	for (auto &lvu : lastVisibleUnits)
 	{
-		// See if someone else sees a unit we stopped seeing
-		for (auto &lvu : lastVisibleUnits)
+		if (visibleUnits.find(lvu) == visibleUnits.end() && !battle.isSeenBySide(owner, lvu))
 		{
-			if (visibleUnits.find(lvu) == visibleUnits.end())
-			{
-				bool someoneElseSees = false;
-				for (auto &u : state.current_battle->units)
-				{
-					if (u.second->owner != owner)
-					{
-						continue;
-					}
-					if (u.second->visibleUnits.find(lvu) != u.second->visibleUnits.end())
-					{
-						someoneElseSees = true;
-						break;
-					}
-				}
-				if (!someoneElseSees)
-				{
-					battle.visibleUnits[owner].erase(lvu);
-					battle.visibleEnemies[owner].erase(lvu);
-					battle.lastVisibleTime[owner][lvu] = ticks;
-				}
-			}
+			battle.fadingSightings[owner][lvu] =
+			    ticks + getTicksToNextLook(ticks) + TICKS_PER_SECOND;
 		}
 	}
+}
+
+unsigned BattleUnit::getTicksToNextLook(uint64_t now) const
+{
+	const auto digits = id.find_last_of('_');
+	const unsigned number =
+	    digits == UString::npos ? 0 : (unsigned)std::strtoul(id.c_str() + digits + 1, nullptr, 10);
+	const unsigned slot = number % VANILLA_TICKS_PER_SECOND * TICKS_MULTIPLIER;
+	return (slot + TICKS_PER_SECOND - (unsigned)(now % TICKS_PER_SECOND)) % TICKS_PER_SECOND;
 }
 
 void BattleUnit::refreshUnitVisibilityAndVision(GameState &state)
@@ -3399,9 +3388,10 @@ void BattleUnit::updateMovementFalling(GameState &state, unsigned int &moveTicks
 	// Fell into a unit
 	if (isConscious())
 	{
-		auto *newTile = map.getTile(newPosition);
-		if (newTile)
+		// It may be off the map until its bounds are looked at below
+		if (map.tileIsValid(newPosition))
 		{
+			auto *newTile = map.getTile(newPosition);
 			auto presentUnit = newTile->getUnitIfPresent(true, true, false, tileObject);
 			// The head of a unit on stairs or raised ground is on the level above its tile
 			if (!presentUnit && agent->isBrainsucker && newPosition.z >= 1.0f)
@@ -3425,7 +3415,11 @@ void BattleUnit::updateMovementFalling(GameState &state, unsigned int &moveTicks
 		if (newPosition.z >= mapSize.z)
 		{
 			newPosition.z = mapSize.z - 0.01f;
-			velocity = {0.0f, 0.0f, 0.0f};
+			// The top of a Brainsucker's leap may brush it
+			if (!agent->isBrainsucker || !launched)
+			{
+				velocity = {0.0f, 0.0f, 0.0f};
+			}
 		}
 		// Collision with map edge
 		if (newPosition.x < 0 || newPosition.x >= mapSize.x || newPosition.y < 0 ||
@@ -4401,7 +4395,7 @@ void BattleUnit::updateFiring(GameState &state, sp<AEquipment> &weaponLeft,
 				}
 				break;
 			case WeaponStatus::NotFiring:
-				LogError("Weapon fired while not firing!?");
+				// A reaction's one shot has ended the attack already
 				break;
 		}
 	}
@@ -5616,6 +5610,10 @@ void BattleUnit::dropDown(GameState &state)
 void BattleUnit::markUnVisible(GameState &state)
 { // Remove from list of visible units
 	StateRef<BattleUnit> srThis = {&state, id};
+	for (auto &units : state.current_battle->fadingSightings)
+	{
+		units.second.erase(srThis);
+	}
 	for (auto &units : state.current_battle->visibleUnits)
 	{
 		if (units.first != owner)

@@ -983,6 +983,8 @@ class BattleUnit : public StateObject<BattleUnit>, public std::enable_shared_fro
 	// Update unit's vision of other units and terrain
 	void refreshUnitVisibility(GameState &state);
 	// Update other units's vision of this unit
+	// Ticks until this unit looks around again in the original, once a second
+	unsigned getTicksToNextLook(uint64_t now) const;
 	void refreshUnitVision(GameState &state, bool forceBlind = false,
 	                       StateRef<BattleUnit> targetUnit = StateRef<BattleUnit>());
 	// Update both this unit's vision and other unit's vision of this unit

@@ -1983,6 +1983,8 @@ void BattleUnitMission::start(GameState &state, BattleUnit &u)
 			targetUnit->brainSucker = {&state, u.id};
 			targetUnit->refreshUnitVision(state, false, {&state, u.id});
 			u.setBodyState(state, BodyState::Jumping);
+			// At once: with no floor in the tile of the head it would start falling again
+			u.setMovementState(MovementState::Brainsuck);
 			u.falling = false;
 			u.launched = false;
 			u.resetGoal();
@@ -2076,8 +2078,11 @@ void BattleUnitMission::start(GameState &state, BattleUnit &u)
 			targetBodyState = u.target_body_state;
 			return;
 		case Type::ReachGoal:
-			// Reset target body state
-			targetBodyState = u.target_body_state;
+			// Reset target body state. Nobody walks kneeling, so stand up for it
+			targetBodyState = u.target_body_state == BodyState::Kneeling &&
+			                          u.agent->isBodyStateAllowed(BodyState::Standing)
+			                      ? BodyState::Standing
+			                      : u.target_body_state;
 			// If can't move reach immediately
 			if (!u.canMove())
 			{
@@ -2248,6 +2253,13 @@ bool BattleUnitMission::advanceAlongPath(GameState &state, BattleUnit &u, Vec3<f
 		if (targetBodyState == BodyState::Jumping)
 		{
 			targetBodyState = BodyState::Standing;
+		}
+		// Nobody walks kneeling, so stand up first
+		if (u.current_body_state == BodyState::Kneeling &&
+		    u.agent->isBodyStateAllowed(BodyState::Standing))
+		{
+			targetBodyState = BodyState::Standing;
+			return false;
 		}
 		dest = restingPos;
 		return true;

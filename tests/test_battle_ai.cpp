@@ -1429,6 +1429,9 @@ bool runAlienBuilding(const UString &buildingId, int finish)
 		alien->refreshUnitVision(*state);
 		check(alien->visibleUnits.find(giver) == alien->visibleUnits.end(),
 		      "the agent is outside the alien's view cone");
+		// It may have seen the agent as it appeared, and its side remembers for a while
+		battle->visibleEnemies[alien->owner].clear();
+		battle->visibleUnits[alien->owner].clear();
 		battle->giveInterruptChanceToUnits(*state, giver, 0);
 		check(alien->missions.empty(), "an alien whose side doesn't see the agent doesn't turn");
 		battle->visibleEnemies[alien->owner].insert(giver);
@@ -1820,6 +1823,153 @@ bool runMindControl(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
                     sp<BattleUnit> alien);
 
 // A Brainsucker leaps at an enemy on a tile next to it (TACP.EXE 0x6b910), over its head (0x81dc0)
+// How long a side knows of a unit nobody sees any more. TACP.EXE 0x72210, run in an emulator: a
+// sighting of 36 is gone after 72 ticks of 36 a second whatever the speed; in a turn of X-Com's those
+// of all others are held, in one of the aliens' those of X-Com's units are
+bool runSightings(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                  sp<BattleUnit> alien)
+{
+	auto &map = *battle->map;
+	const StateRef<BattleUnit> agentRef{state.get(), agent->id}, alienRef{state.get(), alien->id};
+	for (auto &u : battle->units)
+	{
+		u.second->aiList.aiList.clear();
+	}
+	auto meet = [&](Vec3<int> p)
+	{
+		place(*state, *battle, agent, p, {1, 0});
+		place(*state, *battle, alien, p + Vec3<int>{2, 0, 0}, {-1, 0});
+		agent->refreshUnitVision(*state);
+		alien->refreshUnitVision(*state);
+		return agent->visibleUnits.count(alienRef) > 0 && alien->visibleUnits.count(agentRef) > 0;
+	};
+	Vec3<int> place0{-1, -1, -1};
+	for (int z = 0; z < map.size.z && place0.x < 0; z++)
+	{
+		for (int y = 3; y < map.size.y - 3 && place0.x < 0; y++)
+		{
+			for (int x = 3; x < map.size.x - 5 && place0.x < 0; x++)
+			{
+				const Vec3<int> p{x, y, z};
+				if (freeTile(*battle, p) && freeTile(*battle, p + Vec3<int>{2, 0, 0}) && meet(p))
+				{
+					// Nobody else of theirs is to see them
+					alien->visibleUnits.erase(agentRef);
+					agent->visibleUnits.erase(alienRef);
+					if (!battle->isSeenBySide(agent->owner, alienRef) &&
+					    !battle->isSeenBySide(alien->owner, agentRef))
+					{
+						place0 = p;
+					}
+				}
+			}
+		}
+	}
+	if (place0.x < 0)
+	{
+		return false;
+	}
+	auto known = [&](sp<BattleUnit> by, StateRef<BattleUnit> unit)
+	{
+		return battle->visibleUnits[by->owner].count(unit) > 0 &&
+		       battle->visibleEnemies[by->owner].count(unit) > 0;
+	};
+	// Lets time pass for the sightings alone; how long until the side forgets the unit, or the limit
+	auto wait = [&](sp<BattleUnit> by, StateRef<BattleUnit> unit, unsigned limit)
+	{
+		unsigned t = 0;
+		while (t < limit && known(by, unit))
+		{
+			state->gameTime.addTicks(1);
+			t++;
+			battle->updateSightings(*state);
+		}
+		return t;
+	};
+	battle->mode = Battle::Mode::RealTime;
+	bool kept = true, right = true;
+	unsigned least = 100000, most = 0;
+	for (int i = 0; i < 40; i++)
+	{
+		// Lose it at another point of the second each time
+		state->gameTime.addTicks(7 * i);
+		meet(place0);
+		const unsigned expected =
+		    agent->getTicksToNextLook(state->gameTime.getTicks()) + TICKS_PER_SECOND;
+		agent->setFacing(*state, {-1, 0});
+		agent->refreshUnitVision(*state);
+		kept = kept && agent->visibleUnits.empty() && known(agent, alienRef);
+		const auto t = wait(agent, alienRef, 10 * TICKS_PER_SECOND);
+		right = right && t == expected;
+		least = std::min(least, t);
+		most = std::max(most, t);
+	}
+	printf("    forgotten after %.2f to %.2f seconds\n", (float)least / TICKS_PER_SECOND,
+	       (float)most / TICKS_PER_SECOND);
+	check(kept, "the side still knows of an alien the agent turned away from");
+	check(right, "for a second longer than the agent's next look, 2 seconds from its last");
+	check(least >= TICKS_PER_SECOND && most <= 2 * TICKS_PER_SECOND, "that is 1 to 2 seconds");
+
+	meet(place0);
+	agent->setFacing(*state, {-1, 0});
+	agent->refreshUnitVision(*state);
+	wait(agent, alienRef, TICKS_PER_SECOND / 2);
+	agent->setFacing(*state, {1, 0});
+	agent->refreshUnitVision(*state);
+	check(wait(agent, alienRef, 5 * TICKS_PER_SECOND) == 5 * TICKS_PER_SECOND,
+	      "it isn't forgotten when it is seen again in time");
+
+	battle->mode = Battle::Mode::TurnBased;
+	for (const bool xcom : {true, false})
+	{
+		battle->currentActiveOrganisation = xcom ? state->getPlayer() : state->getAliens();
+		meet(place0);
+		agent->setFacing(*state, {-1, 0});
+		alien->setFacing(*state, {1, 0});
+		agent->refreshUnitVision(*state);
+		alien->refreshUnitVision(*state);
+		// Both at once, the one that is to be held first
+		const auto held = wait(xcom ? agent : alien, xcom ? alienRef : agentRef, 720);
+		const bool other = xcom ? known(alien, agentRef) : known(agent, alienRef);
+		check(held == 720 && !other, xcom ? "in X-Com's turn its sightings are held, the aliens' "
+		                                    "run out"
+		                                  : "in the aliens' turn it is the other way round");
+	}
+	battle->currentActiveOrganisation = state->getPlayer();
+	wait(alien, agentRef, 720);
+	battle->mode = Battle::Mode::RealTime;
+
+	// A loaded game has no record of when a unit was lost
+	battle->fadingSightings.clear();
+	battle->fadingSightingsFound = false;
+	battle->visibleUnits[agent->owner].insert(alienRef);
+	battle->visibleEnemies[agent->owner].insert(alienRef);
+	check(wait(agent, alienRef, 720) <= 2 * TICKS_PER_SECOND, "a loaded game forgets it too");
+	{
+		// Last, as the battle goes on meanwhile. A kneeling unit off the middle of its tile has to
+		// stand up to get there: nobody walks kneeling
+		battle->mode = Battle::Mode::RealTime;
+		meet(place0);
+		const auto middle = agent->position;
+		const auto health = agent->agent->current_stats.health;
+		agent->agent->current_stats.health = 10000;
+		agent->missions.clear();
+		agent->setPosition(*state, middle + Vec3<float>{0.3f, 0.0f, 0.0f});
+		agent->goalPosition = middle;
+		agent->atGoal = false;
+		agent->setBodyState(*state, BodyState::Kneeling);
+		agent->addMission(*state, BattleUnitMission::Type::ReachGoal);
+		for (int i = 0; i < 24; i++)
+		{
+			state->update(TICKS_PER_SECOND / 8);
+		}
+		check(glm::length(agent->position - middle) < 0.01f,
+		      "a kneeling unit gets back to the middle of its tile");
+		agent->agent->current_stats.health = health;
+	}
+	return true;
+}
+
 bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
                     sp<BattleUnit> alien)
 {
@@ -1944,7 +2094,19 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 				check(taken == 4, "it lands on the head from any side");
 				// All over the map, up and down, on stairs and round obstacles: a leap it makes lands,
 				// and the unit it lands on sees it
-				int leaps = 0, landed = 0, seen = 0, high = 0, tries = 0;
+				int leaps = 0, landed = 0, seen = 0, high = 0, tries = 0, steady = 0;
+				// The game shows a box for each of these and waits; here they only go to the log
+				int errors = 0;
+				auto oldLog = getLogCallback();
+				setLogCallback(
+				    [&errors, oldLog](LogLevel level, UString prefix, const UString &text)
+				    {
+					    errors += level == LogLevel::Error;
+					    if (oldLog)
+					    {
+						    oldLog(level, prefix, text);
+					    }
+				    });
 				const Vec3<int> size = map.size;
 				for (int i = 0; i < size.x * size.y * size.z && leaps < 600; i++)
 				{
@@ -1993,12 +2155,23 @@ bool runBrainsucker(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent
 					}
 					landed += (bool)agent->brainSucker;
 					seen += agent->visibleUnits.count({state.get(), sucker->id}) > 0;
+					bool still = (bool)agent->brainSucker;
+					for (int t = 0; t < TICKS_PER_SECOND && still; t++)
+					{
+						sucker->update(*state, 1);
+						still = sucker->current_body_state == BodyState::Jumping &&
+						        sucker->target_body_state == BodyState::Jumping && !sucker->falling;
+					}
+					steady += still;
 					sucker->missions.clear();
 					agent->brainSucker.clear();
 				}
 				printf("    %d places: leaps from %d, lands %d, seen on the head %d\n", tries, leaps,
 				       landed, seen);
 				check(leaps > 50 && landed == leaps, "every leap it makes anywhere lands");
+				check(errors == 0, "nothing on the way logs an error, which would stop the game");
+				check(steady == landed, "it sits still on the head, whichever way it came");
+				setLogCallback(oldLog);
 				check(seen == landed, "the unit it is on sees it (0x84a55)");
 				check(high == 0, "none goes up more than 2 levels");
 				printf("    landed on the head %d of 4 times\n", taken);
@@ -2129,6 +2302,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 11)
 	{
 		return runBrainsucker(state, battle, agent, alien);
+	}
+	if (scenario == 12)
+	{
+		return runSightings(state, battle, agent, alien);
 	}
 	if (scenario == 6)
 	{
@@ -2839,12 +3016,28 @@ bool runSoak(const UString &typeId, bool turnBased)
 		// Rounds: the player's side does nothing and ends its turn after 2 seconds; the other
 		// sides must end theirs within 5 minutes
 		int round = 0;
+		int skippedParts = 0;
+		int partChecks = 0;
+		const int turnLimit = getenv("SOAK_TURN_SECONDS") ? atoi(getenv("SOAK_TURN_SECONDS")) : 300;
 		uint64_t turnStart = state->gameTime.getTicks();
 		auto lastOrg = battle->currentActiveOrganisation;
 		while (round < length)
 		{
-			state->update(TICKS_PER_SECOND / 8);
+			// The game itself takes steps of 4 while the turn is hidden
+			state->update(getenv("SOAK_STEP") ? atoi(getenv("SOAK_STEP")) : TICKS_PER_SECOND / 8);
 			soakWatch(*state, *battle, watch);
+			// What Battle::update skips really has nothing to do
+			if (++partChecks % 32 == 0 && state->current_battle &&
+			    battle->activeMapPartsOf == battle->map_parts.size() &&
+			    battle->activeMapPartsChange == BattleMapPart::changes)
+			{
+				size_t active = 0;
+				for (auto &mp : battle->map_parts)
+				{
+					active += mp->needsUpdate();
+				}
+				skippedParts += active > battle->activeMapParts.size();
+			}
 			auto now = state->gameTime.getTicks();
 			if (battle->currentActiveOrganisation != lastOrg)
 			{
@@ -2869,13 +3062,14 @@ bool runSoak(const UString &typeId, bool turnBased)
 					battle->endTurn(*state);
 				}
 			}
-			else if (now - turnStart > 300 * TICKS_PER_SECOND)
+			else if (now - turnStart > (uint64_t)turnLimit * TICKS_PER_SECOND)
 			{
-				check(false, "the computer's turn ends within 5 minutes");
+				check(false, "the computer's turn ends within 5 minutes (or SOAK_TURN_SECONDS)");
 				printf("    stuck on %s's turn\n", battle->currentActiveOrganisation.id.c_str());
 				break;
 			}
 		}
+		check(skippedParts == 0, "no map part that is animated or falls is left out");
 	}
 	int shots[2] = {0, 0}, deaths[2] = {0, 0}, turns[2] = {0, 0}, moved[2] = {0, 0};
 	for (auto &e : watch)
@@ -3131,6 +3325,9 @@ void runReload()
 }
 } // namespace
 
+// The game shows a box for each of these and waits; here they only go to the log
+int loggedErrors = 0;
+
 int main(int argc, char **argv)
 {
 	config().addPositionalArgument("common", "Common gamestate to load");
@@ -3141,6 +3338,15 @@ int main(int argc, char **argv)
 	}
 	Framework fw("OpenApoc", false);
 	config().set("OpenApoc.NewFeature.SeedRng", false);
+	setLogCallback(
+	    [oldLog = getLogCallback()](LogLevel level, UString prefix, const UString &text)
+	    {
+		    loggedErrors += level == LogLevel::Error;
+		    if (oldLog)
+		    {
+			    oldLog(level, prefix, text);
+		    }
+	    });
 
 	std::vector<UString> ufoTypes;
 	{
@@ -3162,6 +3368,7 @@ int main(int argc, char **argv)
 	{
 		int seconds = getenv("SOAK_SECONDS") ? atoi(getenv("SOAK_SECONDS")) : 120;
 		runRaidOrders(getenv("RAID_ORDERS"), seconds);
+		check(loggedErrors == 0, "no errors logged, which would each stop the game with a box");
 		printf("%d failures\n", failures);
 		return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 	}
@@ -3181,6 +3388,7 @@ int main(int argc, char **argv)
 			}
 			runSoak(t, tb);
 		}
+		check(loggedErrors == 0, "no errors logged, which would each stop the game with a box");
 		printf("%d failures\n", failures);
 		return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 	}
@@ -3192,8 +3400,9 @@ int main(int argc, char **argv)
 	                       "psi: the computer's units attack with a Mind Bender",
 	                       "hazards: escaping fire, and small turns not made",
 	                       "mind control: controlling the last enemy ends the battle",
-	                       "Brainsucker: leaps at the head of an enemy next to it"};
-	const int scenarios = 12;
+	                       "Brainsucker: leaps at the head of an enemy next to it",
+	                       "sightings: a side knows of a unit it lost for a while"};
+	const int scenarios = 13;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

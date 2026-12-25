@@ -110,8 +110,9 @@ sp<VoxelMap> TileObjectBattleMapPart::getVoxelMap(Vec3<int>, bool los) const
 	// Deliberate deviation from the original: a unit can already walk through a gravlift
 	// floor pad, so letting it block gunfire and vision as well is a design wart, not
 	// something worth preserving for faithfulness.
-	if (config().getBool("OpenApoc.NewFeature.GravliftLineOfFire") && owner->type->floor &&
-	    owner->type->gravlift)
+	// The setting last: this runs at every step of a line, and looking it up takes a while
+	if (owner->type->floor && owner->type->gravlift &&
+	    config().getBool("OpenApoc.NewFeature.GravliftLineOfFire"))
 	{
 		return nullptr;
 	}

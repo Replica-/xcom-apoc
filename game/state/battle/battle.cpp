@@ -89,6 +89,7 @@ Battle::~Battle()
 		s->tileObject = nullptr;
 	}
 	this->map_parts.clear();
+	this->activeMapParts.clear();
 	for (auto &u : this->visibleUnits)
 	{
 		u.second.clear();
@@ -1982,6 +1983,13 @@ void Battle::updatePathfinding(GameState &, unsigned int ticks)
 	// How much can resulting path differ from optimal path
 	static const int PATH_COST_LIMIT_MULTIPLIER = 2;
 
+	if (std::find(blockNeedsUpdate.begin(), blockNeedsUpdate.end(), true) ==
+	        blockNeedsUpdate.end() &&
+	    std::find(linkNeedsUpdate.begin(), linkNeedsUpdate.end(), true) == linkNeedsUpdate.end())
+	{
+		return;
+	}
+
 	int lbCount = losBlocks.size();
 	auto &mapRef = *map;
 
@@ -2098,7 +2106,7 @@ void Battle::update(GameState &state, unsigned int ticks)
 	{
 		case Mode::TurnBased:
 		{
-			updateTB(state);
+			updateTB(state, ticks);
 			break;
 		}
 		case Mode::RealTime:
@@ -2129,7 +2137,21 @@ void Battle::update(GameState &state, unsigned int ticks)
 		auto d = *it++;
 		d->update(state, ticks);
 	}
-	for (auto &o : this->map_parts)
+	if (activeMapPartsOf != map_parts.size() ||
+	    activeMapPartsChange != BattleMapPart::changes)
+	{
+		activeMapPartsOf = map_parts.size();
+		activeMapPartsChange = BattleMapPart::changes;
+		activeMapParts.clear();
+		for (auto &o : this->map_parts)
+		{
+			if (o->needsUpdate())
+			{
+				activeMapParts.push_back(o);
+			}
+		}
+	}
+	for (auto &o : activeMapParts)
 	{
 		o->update(state, ticks);
 	}
@@ -2159,15 +2181,139 @@ void Battle::update(GameState &state, unsigned int ticks)
 
 	// Update unit vision for units that see changes in terrain or hazards
 	updateVision(state);
+	updateSightings(state);
 	updatePathfinding(state, ticks);
 }
 
-void Battle::updateTB(GameState &state)
+bool Battle::isSeenBySide(StateRef<Organisation> side, StateRef<BattleUnit> unit) const
 {
-	ticksWithoutAction++;
+	for (auto &u : units)
+	{
+		if (u.second->owner == side && u.second->visibleUnits.count(unit) > 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void Battle::updateSightings(GameState &state)
+{
+	const auto now = state.gameTime.getTicks();
+	if (!fadingSightingsFound)
+	{
+		fadingSightingsFound = true;
+		for (auto &side : visibleUnits)
+		{
+			for (auto &unit : side.second)
+			{
+				if (!isSeenBySide(side.first, unit))
+				{
+					fadingSightings[side.first].emplace(unit, now + TICKS_PER_SECOND);
+				}
+			}
+		}
+	}
+	for (auto &side : fadingSightings)
+	{
+		for (auto it = side.second.begin(); it != side.second.end();)
+		{
+			const auto unit = it->first;
+			// TACP.EXE 0x72277: in a turn of X-Com's the sightings of all others don't run out, and
+			// in one of the aliens' those of X-Com's units don't
+			const bool held =
+			    mode == Mode::TurnBased &&
+			    ((currentActiveOrganisation == state.getPlayer() &&
+			      unit->owner != state.getPlayer()) ||
+			     (currentActiveOrganisation == state.getAliens() &&
+			      unit->owner == state.getPlayer()));
+			if (now < it->second || held)
+			{
+				++it;
+				continue;
+			}
+			if (!isSeenBySide(side.first, unit))
+			{
+				visibleUnits[side.first].erase(unit);
+				visibleEnemies[side.first].erase(unit);
+				lastVisibleTime[side.first][unit] = now;
+			}
+			it = side.second.erase(it);
+		}
+	}
+}
+
+bool Battle::isQuiet() const
+{
+	// TACP.EXE 0xbcc40: a turn is over when no projectile, explosion or thrown item is left and no
+	// unit is busy
+	if (!projectiles.empty() || !explosions.empty())
+	{
+		return false;
+	}
+	for (auto &i : items)
+	{
+		if (i->falling)
+		{
+			return false;
+		}
+	}
+	for (auto &entry : units)
+	{
+		auto &u = *entry.second;
+		if (u.retreated || u.isDead())
+		{
+			continue;
+		}
+		if (u.falling || u.current_body_state != u.target_body_state)
+		{
+			return false;
+		}
+		if (!u.isConscious())
+		{
+			continue;
+		}
+		if (u.isAttacking() || u.isThrowing() || u.psiStatus != PsiStatus::NotEngaged ||
+		    u.facing != u.goalFacing || u.firing_animation_ticks_remaining > 0 ||
+		    (!u.missions.empty() &&
+		     u.missions.front()->type == BattleUnitMission::Type::Snooze &&
+		     u.missions.front()->timeToSnooze > 0))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool Battle::isActionOver() const
+{
+	if (ticksWithoutAction >= TICKS_END_TURN)
+	{
+		return true;
+	}
+	const bool playersOwn = currentActiveOrganisation == currentPlayer && interruptUnits.empty();
+	const unsigned quietTicks = playersOwn ? TICKS_END_TURN_QUIET_PLAYER : TICKS_END_TURN_QUIET;
+	if (ticksWithoutAction < quietTicks)
+	{
+		return false;
+	}
+	// Panicking units take their time between actions
+	for (auto &u : interruptUnits)
+	{
+		if (u.first->moraleState != MoraleState::Normal)
+		{
+			return false;
+		}
+	}
+	return isQuiet();
+}
+
+void Battle::updateTB(GameState &state, unsigned int ticks)
+{
+	ticksWithoutAction += ticks;
 	for (auto &p : participants)
 	{
-		ticksWithoutSeenAction[p]++;
+		ticksWithoutSeenAction[p] += ticks;
 	}
 	// Interrupt for lowmorales
 	if (!lowMoraleProcessed && interruptQueue.empty() && interruptUnits.empty())
@@ -2205,7 +2351,7 @@ void Battle::updateTB(GameState &state)
 		turnEndAllowed = false;
 	}
 	// Turn end condition
-	if (ticksWithoutAction >= TICKS_END_TURN)
+	if (isActionOver())
 	{
 		if (interruptUnits.empty())
 		{

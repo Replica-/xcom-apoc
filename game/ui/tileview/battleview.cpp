@@ -48,6 +48,7 @@
 #include "library/sp.h"
 #include "library/strings_format.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <glm/glm.hpp>
 
@@ -1518,7 +1519,7 @@ void BattleView::update()
 
 		// Confirmation for units that have unfinished movement
 		if (endTurnRequested && !unitPendingConfirmation &&
-		    battle.ticksWithoutAction >= TICKS_TRY_END_TURN)
+		    (battle.isActionOver() || battle.ticksWithoutAction >= TICKS_TRY_END_TURN))
 		{
 			for (auto &u : battle.units)
 			{
@@ -1572,17 +1573,23 @@ void BattleView::update()
 	}
 	unsigned int ticks =
 	    framePacer.ticksForFrame(originalSpeed, std::max(1, Options::targetFPS.get()));
+	// Nothing to see: get through it as fast as the computer can, with a picture now and then
+	const auto hiddenUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(30);
 	if (hideDisplay)
 	{
 		ticks = 16;
 	}
 	while (ticks > 0)
 	{
-		int ticksPerUpdate = UPDATE_EVERY_TICK ? 1 : hideDisplay ? 4 : ticks;
+		int ticksPerUpdate = UPDATE_EVERY_TICK ? 1 : hideDisplay ? 8 : ticks;
 		state->update(ticksPerUpdate);
 		ticks -= ticksPerUpdate;
 		if (hideDisplay)
 		{
+			if (ticks == 0 && std::chrono::steady_clock::now() < hiddenUntil)
+			{
+				ticks = 16;
+			}
 			if (battle.ticksWithoutSeenAction[battle.currentPlayer] == 0)
 			{
 				if (battle.lastSeenActionLocation[battle.currentPlayer] !=

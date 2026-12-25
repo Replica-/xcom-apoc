@@ -92,6 +92,10 @@ class BattleMapPart : public SupportedMapPart, public std::enable_shared_from_th
 
 	// Supported map part code
   public:
+	// Whether update() has anything to do: it is animated, falls or is about to
+	bool needsUpdate() const;
+	// Goes up whenever that may have changed for any map part
+	static unsigned int changes;
 	// Makes mappart stop being valid for support and collapse in 1 vanilla tick
 	void queueCollapse(unsigned additionalDelay = 0) override;
 	// Cancels queued collapse
