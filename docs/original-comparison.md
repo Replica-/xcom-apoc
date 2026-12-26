@@ -1,7 +1,7 @@
 # OpenApoc vs original X-COM: Apocalypse (1997, DOS)
 
 - **Reference install:** `E:\SteamLibrary\steamapps\common\XCom Apocalypse`. This is the Steam re-release (the DOS game running in DOSBox 0.72). Game files are in `XCOMA\`.
-- **Fork:** `Replica-/xcom-apoc` at `6bd98d7`. It is identical to upstream OpenApoc master.
+- **Fork:** `Replica-/openapoc` (`xcom-apoc` until December 2026) at `6bd98d7`. It is identical to upstream OpenApoc master.
 - **Sources:** the upstream open issues (269 as of 2026-12-04), roadmap issues #263, #264 and #265, and `framework/options.cpp`. Numbers like #263 below are upstream OpenApoc issue numbers.
 
 ## 1. Deliberate deviations that are ON by default (quickest wins)

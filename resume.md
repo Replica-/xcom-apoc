@@ -15,7 +15,7 @@ Notes for picking the work up again in a new session. Background is in `docs/ori
 
 - `test_battle_ai` scenario 10, "mind control", covers all of the above.
 - All 23 ctest tests pass, and so do all UFO scenarios and `test_aequip_after_raid`.
-- How to run `test_battle_ai`: put `D:/development/msys64/ucrt64/bin` on PATH, set `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`, and pass `<data>/mods/base/data/submods/org.openapoc.base/difficulty0 <data>/mods/base/base_gamestate --Framework.CD=<data>/cd.iso --Framework.Data=<data>`, where `<data>` is `D:/development/xcom-apoc/data`.
+- How to run `test_battle_ai`: put `D:/development/msys64/ucrt64/bin` on PATH, set `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy`, and pass `<data>/mods/base/data/submods/org.openapoc.base/difficulty0 <data>/mods/base/base_gamestate --Framework.CD=<data>/cd.iso --Framework.Data=<data>`, where `<data>` is `D:/development/openapoc/data`.
   - `SCENARIO=n` starts at scenario n.
   - `UFO_TYPE=VEHICLETYPE_ALIEN_ASSAULT_SHIP` limits it to one UFO.
   - `BUILDING_TRIES=1` shortens the last section, but then "found a building to test it in" fails. That's expected, not a regression.
