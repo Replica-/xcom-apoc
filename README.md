@@ -4,7 +4,18 @@
 
 This fork makes OpenApoc play more like the original X-COM: Apocalypse. Rules are read from the original programs, `UFO2P.EXE` for the city and `TACP.EXE` for battles, and then implemented to match.
 
-Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. `test_more_options`, `test_battle_music`, `test_overspawn` and `test_staff_orders` (the crashes after hiring, firing or transferring staff) also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_battle_stairs`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
+Every rule, with the address it was read from and what OpenApoc did before, is written up in [docs/original-comparison.md](docs/original-comparison.md), section 4. A headless test, `tests/test_original_rules.cpp`, checks the rules that can be tested outside a battle. Several others (`test_formation`, `test_danger_map`, `test_gunfire`, `test_sight_line` and more) compare rules with results recorded from the original's own code. `test_more_options`, `test_battle_music`, `test_overspawn` and `test_staff_orders` (the crashes after hiring, firing or transferring staff) also run with `ctest`. `test_battle_ai`, `test_battle_paths`, `test_battle_stairs`, `test_ready_weapon`, `test_ufo_doors` and `test_point_defence` need the full game data and are run by hand.
+
+**Status (December 2026):** no more work is planned on this fork. The endgame can be won: `test_campaign_end` goes from the first visit to the alien dimension, through a raid on each alien building, to the victory. No whole campaign has been played through by hand. To play this version you have to build it (see [Building](#building), and clone `https://github.com/Replica-/xcom-apoc.git`). The downloads linked further down are upstream OpenApoc's, without these changes.
+
+Known differences from the original that are left:
+* the computer picks its squads' tactics in the proportions the original's trained model gives on made-up situations, not by running the model itself;
+* the computer doesn't learn from its hits which weapons work best;
+* squads go for the nearest enemy they know of, not the nearest group of them;
+* the members of a squad that spreads out don't take different routes, and in turn-based play a unit following another in single file stops when the one ahead runs out of time units;
+* Brainsuckers don't bounce off walls in flight.
+
+The smaller ones are listed rule by rule in the comparison document.
 
 **Vanilla mode.** A switch in More Options turns off OpenApoc's own changes to the rules.
 
@@ -142,6 +153,18 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
 * **Stairs:** a unit can no longer step off the top of a staircase on to the ground under the upper flight or landing, or back up (#1352, #1465, #502). Steps within a level follow the original's rule: a rise of more than 21/40 is refused, and so is a drop of more than that where the head would hit a floor above.
 * **Steps:** a diagonal step needs the floors of all four tiles it cuts across to be level, so units no longer cut corners over kerbs and the edges of stairs. Large units check each pair of tiles of their footprint, flying units keep to the same step rules within a level (and go up or down a level for a bigger step), and a walker stepping off a gravlift can't drop more than 21/40, all as in the original.
 * **Fixes:** several battle crashes, units getting stuck, a destroyed turret's gun turning up in base stores, and falling map parts skipping floors and leaving the map (#782).
+* **What enemies hear and remember:** a side remembers where it last saw or heard each enemy, from shots, footsteps and blasts, for as long as the original does (about 23 seconds for one that stood still or fired). Alien squads usually go to the nearest one.
+* **Turning to gunfire:** your units that stand still turn to face an enemy who fires within 10 tiles, if they have a line to them.
+* **Squad tactics:** alien and guard squads are careful or bold. Careful ones walk and fire snap shots, bold ones run and fire aimed shots.
+* **Squad formations:** squads surround a place, go there in single file or spread out around it, as in the original. Orders you give to a group keep OpenApoc's formation.
+* **Map of danger:** each side rates how dangerous every part of the map is. Squads with nobody to go after keep clear of danger, and so do some of those going after an enemy.
+* **Poppers and Brainsuckers:** near an enemy, a Popper blows up by chance, the sooner the more harm it would do. In turn-based reactions a Popper can blow up and a Brainsucker can leap.
+* **Firing with friends in the line:** a unit decides whether to fire past its own side by the original's rule.
+* **Alien reinforcements** arrive one at a time on a pad, with the original's timing and unit limit.
+* **Guards** carry better weapons as their organisation's technology allows, and the computer's units reload whatever your auto-reload option says.
+* **Aborting a mission:** agents who are knocked out, in a fight, or in an enemy's sight are left behind, as in the original. How far they are from an exit no longer matters.
+* **Dimension Gate:** destroying a corner of the gate brings down the diagonal pieces next to it.
+* **Shorter computer turns:** in turn-based play the computer's hidden turns run as fast as your computer can, and a turn ends sooner after the last action. Several causes of turns that never ended are fixed.
 * **How a battle ends:** as in the original (#1736):
   * Taking control of the last enemy wins the battle, and the controlled unit stays yours to the end.
   * A live Queenspawn keeps the fight going, while eggs, Chrysalises and base turrets don't count.
@@ -149,6 +172,7 @@ Every rule, with the address it was read from and what OpenApoc did before, is w
   * At the end, every unit under mind control is knocked out and returns to its own side. So a controlled alien is captured alive, and an agent the aliens controlled comes home knocked out instead of being lost.
 
 **Controls and window** (conveniences, not from the original):
+* **Selecting units with a box:** in real-time battles, hold the left button and drag to select up to six of your units. They are marked as the box reaches them, and Ctrl adds to the selection.
 * **Zoom:** the mouse wheel zooms the city map in and out around the mouse, from half size to three times. In battle the wheel changes which floors are shown, and Ctrl and the wheel zoom (the wheel alone zooms if the "vertical scroll" option is off).
 * **Alt+Enter** switches between a window and full screen. **Alt+F4** quits.
 * **No console window:** on Windows the game starts without the black console window. The log is still written to the log file.

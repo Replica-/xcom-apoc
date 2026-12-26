@@ -2845,6 +2845,185 @@ bool runKnownEnemies(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agen
 	return true;
 }
 
+// The original's squad formations (TACP.EXE 0x9c600): in single file each goes after the one ahead
+bool runFormations(sp<GameState> state, sp<Battle> battle, sp<BattleUnit> agent,
+                   std::vector<sp<BattleUnit>> squad)
+{
+	takeOff(agent);
+	const auto type = squad[0]->getType();
+	std::vector<Vec3<int>> open;
+	for (size_t i = 0; i < battle->losBlocks.size(); i++)
+	{
+		const auto p = battle->blockCenterPos[type][i];
+		if (battle->blockAvailable[type][i] && freeTile(*battle, p))
+		{
+			open.push_back(p);
+		}
+	}
+	std::list<StateRef<BattleUnit>> units;
+	for (auto &u : squad)
+	{
+		u->aiList.aiList.clear();
+		u->setMovementMode(MovementMode::Walking);
+		units.emplace_back(state.get(), u->id);
+	}
+	// A place with room for the squad, and a way of some length to another one
+	std::vector<Vec3<int>> starts;
+	Vec3<int> goal;
+	size_t length = 0;
+	const BattleUnitTileHelper helper{*battle->map, *squad[0]};
+	int searches = 0;
+	for (int tries = 0; tries < 4000 && searches < 30 && !length && open.size() > 1; tries++)
+	{
+		const auto a = pickRandom(state->rng, open);
+		goal = pickRandom(state->rng, open);
+		starts.clear();
+		// Near enough for a quick search
+		const auto apart = glm::abs(goal - a);
+		if (std::max(apart.x, apart.y) < 12 || std::max(apart.x, apart.y) > 30 || apart.z > 1)
+		{
+			continue;
+		}
+		for (int x = -2; x <= 2; x++)
+		{
+			for (int y = -2; y <= 2; y++)
+			{
+				const Vec3<int> p = a + Vec3<int>{x, y, 0};
+				if (starts.size() == squad.size() || !freeTile(*battle, p))
+				{
+					continue;
+				}
+				const auto way = battle->map->findShortestPath(a, p, 200, helper);
+				if (p == a || (!way.empty() && way.back() == p && way.size() < 6))
+				{
+					starts.push_back(p);
+				}
+			}
+		}
+		if (starts.size() < squad.size())
+		{
+			continue;
+		}
+		searches++;
+		const auto way = battle->map->findShortestPath(a, goal, 5000, helper);
+		if (!way.empty() && way.back() == goal && way.size() > 14)
+		{
+			length = way.size();
+		}
+	}
+	if (!length)
+	{
+		return false;
+	}
+	auto line = [&]()
+	{
+		for (size_t i = 0; i < squad.size(); i++)
+		{
+			place(*state, *battle, squad[i], starts[i], {1, 0});
+		}
+	};
+	auto walk = [&](int seconds)
+	{
+		int steps = 0;
+		while (steps < seconds * 8 && std::any_of(squad.begin(), squad.end(),
+		                                          [](auto &u) { return !u->missions.empty(); }))
+		{
+			state->update(TICKS_PER_SECOND / 8);
+			steps++;
+		}
+		return steps / 8;
+	};
+	const auto far = [](Vec3<int> a, Vec3<int> b)
+	{ return std::max({std::abs(a.x - b.x), std::abs(a.y - b.y), std::abs(a.z - b.z)}); };
+
+	line();
+	battle->squadMove(*state, units, goal, SquadFormation::File, false);
+	std::map<UString, sp<BattleUnit>> ahead;
+	int leaders = 0;
+	for (auto &u : squad)
+	{
+		const auto &m = u->missions.empty() ? nullptr : u->missions.back().get();
+		if (m && m->followed)
+		{
+			ahead[u->id] = m->followed.getSp();
+		}
+		leaders += m && !m->followed;
+	}
+	check(leaders == 1 && ahead.size() + 1 == squad.size(), "one leads and each other one follows");
+	const int took = walk(120);
+	bool stopped = true, arrived = false, close = true;
+	for (auto &u : squad)
+	{
+		stopped = stopped && u->missions.empty();
+		auto it = ahead.find(u->id);
+		if (it == ahead.end())
+		{
+			arrived = (Vec3<int>)u->position == goal;
+		}
+		else
+		{
+			close = close && far(u->position, it->second->position) <= 3;
+		}
+	}
+	printf("    %d in single file over %d tiles: %d seconds\n", (int)squad.size(), (int)length, took);
+	check(arrived, "the one in front gets there");
+	check(stopped, "and the others stop when it has");
+	check(close, "each close to the one ahead of it");
+
+	// The one ahead goes down on the way
+	if (squad.size() > 2)
+	{
+		line();
+		battle->squadMove(*state, units, goal, SquadFormation::File, false);
+		sp<BattleUnit> leader;
+		for (auto &u : squad)
+		{
+			if (!u->missions.empty() && !u->missions.back()->followed)
+			{
+				leader = u;
+			}
+		}
+		state->update(TICKS_PER_SECOND);
+		if (leader)
+		{
+			takeOff(leader);
+			leader->missions.clear();
+		}
+		walk(120);
+		check(std::all_of(squad.begin(), squad.end(), [](auto &u) { return u->missions.empty(); }),
+		      "with its leader gone the file doesn't wait for good");
+		if (leader)
+		{
+			squad.erase(std::find(squad.begin(), squad.end(), leader));
+			units.remove(StateRef<BattleUnit>(state.get(), leader->id));
+		}
+	}
+
+	for (const auto formation : {SquadFormation::Surround, SquadFormation::Spread})
+	{
+		line();
+		battle->squadMove(*state, units, goal, formation, false);
+		std::set<std::tuple<int, int, int>> targets;
+		bool near = true;
+		for (auto &u : squad)
+		{
+			if (!u->missions.empty())
+			{
+				const auto to = u->missions.back()->targetLocation;
+				targets.insert({to.x, to.y, to.z});
+				near = near && std::abs(to.x - goal.x) <= 4 && std::abs(to.y - goal.y) <= 4;
+			}
+		}
+		check(targets.size() == squad.size() && near,
+		      formation == SquadFormation::Surround ? "surrounding a place each has its own tile"
+		                                            : "and spreading out too");
+		walk(120);
+		check(std::all_of(squad.begin(), squad.end(), [](auto &u) { return u->missions.empty(); }),
+		      "and they all finish");
+	}
+	return true;
+}
+
 bool runUfo(const UString &typeId, int scenario)
 {
 	auto state = loadState();
@@ -2889,9 +3068,18 @@ bool runUfo(const UString &typeId, int scenario)
 
 	// One X-COM agent and one alien; everyone else off the map
 	sp<BattleUnit> agent, alien;
+	std::vector<sp<BattleUnit>> squad;
 	for (auto &u : battle->units)
 	{
 		auto &unit = u.second;
+		if (scenario == 16 && squad.size() < 5 && unit->owner == state->getAliens() &&
+		    !unit->isLarge() && !unit->canFly() && unit->canMove() && unit->isConscious() &&
+		    (squad.empty() || unit->agent->type == squad[0]->agent->type))
+		{
+			squad.push_back(unit);
+			alien = squad[0];
+			continue;
+		}
 		if (!agent && unit->owner == state->getPlayer() &&
 		    unit->agent->isBodyStateAllowed(BodyState::Kneeling) && !unit->isLarge())
 		{
@@ -2958,6 +3146,10 @@ bool runUfo(const UString &typeId, int scenario)
 	if (scenario == 15)
 	{
 		return runDanger(state, battle, agent, alien);
+	}
+	if (scenario == 16)
+	{
+		return squad.size() > 2 && runFormations(state, battle, agent, squad);
 	}
 	if (scenario == 13)
 	{
@@ -4146,8 +4338,9 @@ int main(int argc, char **argv)
 	                       "sightings: a side knows of a unit it lost for a while",
 	                       "known enemies: aliens go to where they saw or heard one",
 	                       "own reactions: Poppers blow up, Brainsuckers leap",
-	                       "danger: squads keep clear of it on the way"};
-	const int scenarios = 16;
+	                       "danger: squads keep clear of it on the way",
+	                       "formations: single file, surrounding a place and spreading out"};
+	const int scenarios = 17;
 	int firstScenario = getenv("SCENARIO") ? atoi(getenv("SCENARIO")) : 0;
 	for (int scenario = getenv("SKIP_UFO") ? scenarios : firstScenario; scenario < scenarios;
 	     scenario++)

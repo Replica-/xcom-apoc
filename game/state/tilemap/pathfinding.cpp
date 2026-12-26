@@ -1,6 +1,7 @@
 #include "game/state/battle/battle.h"
 #include "game/state/battle/battleunit.h"
 #include "game/state/battle/battleunitmission.h"
+#include "game/state/battle/formation.h"
 #include "game/state/city/city.h"
 #include "game/state/city/scenery.h"
 #include "game/state/city/vehicle.h"
@@ -1143,6 +1144,116 @@ void Battle::groupMove(GameState &state, std::list<StateRef<BattleUnit>> &select
 	}
 	log += format("\nSuccessfully pathed everybody to target");
 	LogWarning("{0}", log);
+}
+
+void Battle::squadMove(GameState &state, const std::list<StateRef<BattleUnit>> &squad,
+                       Vec3<int> targetLocation, SquadFormation formation, bool avoidDanger)
+{
+	std::vector<StateRef<BattleUnit>> units;
+	for (auto &u : squad)
+	{
+		if (u->isConscious() && u->tileObject && u->canMove())
+		{
+			units.push_back(u);
+		}
+	}
+	auto send = [&](StateRef<BattleUnit> &u, Vec3<int> to, StateRef<BattleUnit> followed)
+	{
+		auto mission = BattleUnitMission::gotoLocation(*u, to);
+		mission->avoidDanger = avoidDanger && !followed;
+		mission->followed = followed;
+		mission->followedTo = to;
+		return u->setMission(state, mission);
+	};
+	if (units.empty())
+	{
+		return;
+	}
+
+	if (formation == SquadFormation::File)
+	{
+		// The one with the shortest way leads, and the others line up behind it by theirs (0xa1dff)
+		std::vector<std::pair<int, size_t>> order;
+		for (size_t i = 0; i < units.size(); i++)
+		{
+			const Vec3<int> from = units[i]->position;
+			const auto path =
+			    findShortestPath(from, targetLocation, BattleUnitTileHelper{*map, *units[i]}, false,
+			                     false, true, map->size.x * map->size.y * map->size.z, true);
+			const bool arrives = from == targetLocation ||
+			                     (!path.empty() && path.back() == targetLocation);
+			order.emplace_back(arrives ? (int)path.size() : INT_MAX, i);
+		}
+		std::sort(order.begin(), order.end());
+		StateRef<BattleUnit> ahead;
+		for (auto &o : order)
+		{
+			auto &u = units[o.second];
+			if (send(u, ahead ? (Vec3<int>)ahead->position : targetLocation, ahead))
+			{
+				ahead = u;
+			}
+		}
+		return;
+	}
+
+	std::vector<Vec2<int>> positions;
+	for (auto &u : units)
+	{
+		const Vec3<int> at = u->position;
+		positions.emplace_back(at.x, at.y);
+	}
+	// Where each spot is for a unit: on the level of the place or, over a drop, below it
+	std::map<std::pair<size_t, int>, Vec3<int>> tiles;
+	auto isFree = [&](size_t unit, int spot)
+	{
+		const auto offset = formationOffset(spot);
+		auto &u = *units[unit];
+		const BattleUnitTileHelper helper{*map, u};
+		for (int z = targetLocation.z; z >= 0; z--)
+		{
+			const Vec3<int> to = {targetLocation.x + offset.x, targetLocation.y + offset.y, z};
+			if (!map->tileIsValid(to))
+			{
+				return false;
+			}
+			auto tile = map->getTile(to);
+			if (!tile->getPassable(u.isLarge(), u.agent->type->bodyType->maxHeight))
+			{
+				return false;
+			}
+			if (!u.canFly() && !tile->getCanStand(u.isLarge()))
+			{
+				continue;
+			}
+			if (spot != -1)
+			{
+				// Not on the far side of a wall
+				const auto across = std::max(std::abs(offset.x), std::abs(offset.y));
+				const float limit = 1.50f * 2.0f *
+				                    (float)(across + std::abs(offset.x) + std::abs(offset.y));
+				const auto path = map->findShortestPath(targetLocation, to, (int)(limit / 2.0f),
+				                                        helper, false, true, true, false, nullptr,
+				                                        limit);
+				if (path.empty() || path.back() != to)
+				{
+					return false;
+				}
+			}
+			tiles[{unit, spot}] = to;
+			return true;
+		}
+		return false;
+	};
+	const auto spots = formationSpots(formation, positions, isFree, [](Vec2<int> from, Vec2<int> to)
+	                                  { return originalDirection(to.x - from.x, to.y - from.y); });
+	for (size_t i = 0; i < units.size(); i++)
+	{
+		if (spots[i] != FORMATION_NONE)
+		{
+			send(units[i], tiles[{i, spots[i]}], {});
+		}
+	}
 }
 
 std::list<Vec3<int>> City::findShortestPath(Vec3<int> origin, Vec3<int> destination,

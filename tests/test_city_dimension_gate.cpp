@@ -1157,6 +1157,21 @@ static bool test_road_hill(sp<GameState> state)
 	}
 	const Vec3<int> below = hill + Vec3<int>{0, 1, 0};
 	const Vec3<int> top = hill + Vec3<int>{0, -1, 1};
+	// Only this car is moved here, so a vehicle that the traffic check above happened to leave near
+	// the hill would hold it up for good
+	std::vector<sp<Vehicle>> inTheWay;
+	for (auto &v : state->vehicles)
+	{
+		if (v.second->city == city && v.second->tileObject && v.second->type->isGround() &&
+		    glm::length(v.second->position - rest(hill)) < 8.0f)
+		{
+			inTheWay.push_back(v.second);
+		}
+	}
+	for (auto &v : inTheWay)
+	{
+		v->die(*state, true);
+	}
 	auto car = city->placeVehicle(*state, carType, police, rest(below), 0.0f);
 	if (!car)
 	{

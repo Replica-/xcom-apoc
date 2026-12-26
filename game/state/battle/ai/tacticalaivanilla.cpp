@@ -204,6 +204,14 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 			// 37 times in 100; the others go straight there
 			result->avoidDanger = randBoundsExclusive(state.rng, 0, 100) < 37;
 			run = aggressive = !result->avoidDanger;
+			// Tactics 2 and 3 surround the place, 4 and 5 go in single file and 6 and 7 spread out
+			// (0x94c5b to 0x94d54). How often each is taken is from the model as well
+			const int tactic = randBoundsExclusive(state.rng, 0, 100);
+			const int surround = result->avoidDanger ? 60 : 23;
+			const int file = result->avoidDanger ? 8 : 26;
+			result->formation = tactic < surround          ? SquadFormation::Surround
+			                    : tactic < surround + file ? SquadFormation::File
+			                                               : SquadFormation::Spread;
 		}
 		else
 		{
@@ -215,6 +223,9 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 				safeBlock = state.current_battle->getSafestBlock(state, u);
 			}
 			run = safeBlock != -1;
+			// 0x98a6e, 0x971e3
+			result->formation =
+			    safeBlock != -1 ? SquadFormation::Surround : SquadFormation::Spread;
 		}
 	}
 
@@ -250,6 +261,7 @@ TacticalAIVanilla::getPatrolMovement(GameState &state, BattleUnit &u)
 			// Neither the enemy nor the safe block: it's a place to look at now
 			run = aggressive = false;
 			result->avoidDanger = true;
+			result->formation = SquadFormation::Spread;
 		}
 		bool canRun = run;
 		for (auto &unit : units)

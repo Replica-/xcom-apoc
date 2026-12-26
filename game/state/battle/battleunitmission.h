@@ -64,6 +64,8 @@ class BattleUnitMission
 
 	// Methods that calculate next action
 	bool advanceAlongPath(GameState &state, BattleUnit &u, Vec3<float> &dest);
+	// Keeps after the unit it follows. Returns false if it doesn't go on now
+	bool keepFollowing(GameState &state, BattleUnit &u);
 	bool advanceBrainsucker(GameState &state, BattleUnit &u, Vec3<float> &dest);
 	bool advanceFacing(GameState &state, BattleUnit &u, Vec2<int> &dest);
 	bool advanceBodyState(GameState &state, BattleUnit &u, BodyState targetState, BodyState &dest);
@@ -176,6 +178,10 @@ class BattleUnitMission
 	bool allowRunningAway = false;
 	// Go round what is dangerous to the unit's side. Not saved: a path once found is
 	bool avoidDanger = false;
+	// The unit ahead in single file, that this one goes after (TACP.EXE 0x401c0), and the tile it
+	// was last sent to for that. Not saved: it goes on to where the other one was
+	StateRef<BattleUnit> followed;
+	Vec3<int> followedTo = {-1, -1, -1};
 	std::list<Vec3<int>> currentPlannedPath;
 	int maxIterations = 0;
 	// Unit will follow its path exactly without trying to skip nodes

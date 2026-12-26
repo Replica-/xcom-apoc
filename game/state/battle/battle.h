@@ -5,6 +5,7 @@
 #include "game/state/battle/battleforces.h"
 #include "game/state/battle/dangermap.h"
 #include "game/state/battle/enemymemory.h"
+#include "game/state/battle/formation.h"
 #include "game/state/city/base.h"
 #include "game/state/gametime.h"
 #include "game/state/rules/agenttype.h"
@@ -261,6 +262,9 @@ class Battle : public std::enable_shared_from_this<Battle>
 	void groupMove(GameState &state, std::list<StateRef<BattleUnit>> &selectedUnits,
 	               Vec3<int> targetLocation, int facingDelta = 0, bool demandGiveWay = false,
 	               bool useTeleporter = false, bool avoidDanger = false);
+	// Send a squad somewhere in one of the original's formations (TACP.EXE 0x9c600)
+	void squadMove(GameState &state, const std::list<StateRef<BattleUnit>> &squad,
+	               Vec3<int> targetLocation, SquadFormation formation, bool avoidDanger);
 
 	int getLosBlockID(int x, int y, int z) const;
 	bool getVisible(StateRef<Organisation> org, int x, int y, int z) const;

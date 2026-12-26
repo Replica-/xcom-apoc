@@ -3,6 +3,7 @@
 #include "framework/sound.h"
 #include "game/state/battle/battleitem.h"
 #include "game/state/battle/battleunit.h"
+#include "game/state/battle/formation.h"
 #include "game/state/gamestate.h"
 #include "game/state/rules/aequipmenttype.h"
 #include "game/state/rules/battle/battlecommonsamplelist.h"
@@ -2077,6 +2078,13 @@ void BattleUnitMission::start(GameState &state, BattleUnit &u)
 			}
 			if (currentPlannedPath.empty())
 			{
+				if (followed)
+				{
+					// The way is planned as it goes, see keepFollowing
+					followedTo = {-1, -1, -1};
+					currentPlannedPath.push_back(u.goalPosition);
+					return;
+				}
 				this->setPathTo(state, u, targetLocation);
 			}
 			return;
@@ -2255,6 +2263,92 @@ void BattleUnitMission::setPathTo(GameState &state, BattleUnit &u, Vec3<int> tar
 	}
 }
 
+namespace
+{
+// Whether a unit that others follow is still going somewhere. One that waits for the unit ahead of
+// it is if that one is
+bool isOnTheWay(BattleUnit &unit)
+{
+	const int LONGEST_FILE = 12;
+	auto u = &unit;
+	for (int i = 0; i < LONGEST_FILE; i++)
+	{
+		if (!u->isConscious() || u->missions.empty())
+		{
+			return false;
+		}
+		const BattleUnitMission *going = nullptr;
+		for (auto &m : u->missions)
+		{
+			if (!m->cancelled && (m->type == BattleUnitMission::Type::GotoLocation ||
+			                      m->type == BattleUnitMission::Type::ReachGoal))
+			{
+				going = m.get();
+				break;
+			}
+		}
+		const auto front = u->missions.front()->type;
+		if (!going || front == BattleUnitMission::Type::AcquireTU)
+		{
+			return false;
+		}
+		const bool waits = front == BattleUnitMission::Type::Snooze ||
+		                   front == BattleUnitMission::Type::RestartNextMission;
+		if (!waits || !going->followed)
+		{
+			return true;
+		}
+		u = going->followed.getSp().get();
+	}
+	return false;
+}
+} // namespace
+
+bool BattleUnitMission::keepFollowing(GameState &state, BattleUnit &u)
+{
+	if (!followed->isConscious() || followed->retreated || !followed->tileObject)
+	{
+		// It goes on to where the other one was (TACP.EXE 0x66f33)
+		followed.clear();
+		return true;
+	}
+	const Vec3<int> here = u.position;
+	const Vec3<int> there = followed->position;
+	const bool moving = isOnTheWay(*followed);
+	if (!moving && formationCloseEnough(here, there))
+	{
+		followed.clear();
+		currentPlannedPath.clear();
+		return false;
+	}
+	const auto apart = glm::abs(there - here);
+	const bool behind = std::max({apart.x, apart.y, apart.z}) <= 1;
+	if (moving && (behind || (currentPlannedPath.size() == 1 && there == followedTo)))
+	{
+		// Right behind it: wait until it has gone on
+		u.setMovementState(MovementState::None);
+		u.addMission(state, snooze(u, TICKS_PER_SECOND / 8));
+		return false;
+	}
+	if (there != followedTo)
+	{
+		followedTo = there;
+		currentPlannedPath.clear();
+		setPathTo(state, u, there);
+		if (cancelled && moving)
+		{
+			// Others of the squad may stand in the way: try again when they have gone on
+			cancelled = false;
+			currentPlannedPath = {here};
+			followedTo = {-1, -1, -1};
+			u.addMission(state, snooze(u, TICKS_PER_SECOND / 8));
+			return false;
+		}
+		return !cancelled && !currentPlannedPath.empty();
+	}
+	return true;
+}
+
 bool BattleUnitMission::advanceAlongPath(GameState &state, BattleUnit &u, Vec3<float> &dest)
 {
 	bool realTime = state.current_battle->mode == Battle::Mode::RealTime;
@@ -2282,6 +2376,11 @@ bool BattleUnitMission::advanceAlongPath(GameState &state, BattleUnit &u, Vec3<f
 		}
 		dest = restingPos;
 		return true;
+	}
+
+	if (followed && !keepFollowing(state, u))
+	{
+		return false;
 	}
 
 	// Reached end of path

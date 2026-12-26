@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/state/battle/formation.h"
 #include "game/state/stateobject.h"
 #include "library/sp.h"
 #include "library/strings.h"
@@ -105,6 +106,8 @@ class AIMovement
 	KneelingMode kneelingMode;
 	// Go round what is dangerous to the unit's side (only for Patrol)
 	bool avoidDanger = false;
+	// How a squad spreads over the tiles there (only for Patrol)
+	SquadFormation formation = SquadFormation::Default;
 	// Whether movement is only useful to achieve the action
 	// Means, if action is finished, movement is finished too
 	bool subordinate = false;

@@ -5234,6 +5234,13 @@ void BattleUnit::executeGroupAIDecision(GameState &state, AIDecision &decision,
 					u->setKneelingMode(decision.movement->kneelingMode);
 					u->setMovementMode(decision.movement->movementMode);
 				}
+				if (decision.movement->formation != SquadFormation::Default)
+				{
+					state.current_battle->squadMove(state, units, decision.movement->targetLocation,
+					                                decision.movement->formation,
+					                                decision.movement->avoidDanger);
+					break;
+				}
 				state.current_battle->groupMove(state, units, decision.movement->targetLocation, 0,
 				                                false, false, decision.movement->avoidDanger);
 				break;
@@ -5351,6 +5358,7 @@ void BattleUnit::executeAIMovement(GameState &state, AIMovement &movement)
 				if (m->type == BattleUnitMission::Type::GotoLocation)
 				{
 					// Soft cancel
+					m->followed.clear();
 					m->targetLocation = goalPosition;
 					m->currentPlannedPath.clear();
 				}
